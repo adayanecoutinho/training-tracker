@@ -46,34 +46,38 @@ Requirements: Python 3.12+ and any Postgres 13+ (local Supabase, or a plain cont
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -e .                                     # installs the `treino` command
 
 # A throwaway Postgres for the demo
 docker run -d --name treino-demo -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17
 export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
 
-python init_db.py                         # apply supabase/migrations/*.sql
+treino init-db                            # apply supabase/migrations/*.sql
 mkdir -p data/raw && cp examples/hevy/* data/raw/
-python import_hevy.py                     # fictional Hevy backup -> Postgres
-python apply_aliases.py                   # reviewed canonical exercise names
-python import_obsidian.py                 # fictional Obsidian logs (examples/obsidian)
-python import_hevy.py                     # run again: counts do not change
-python verify.py                          # views vs. independent recount
-python report.py --all                    # reports/relatorio-YYYY-MM-DD.md
-python load_steps.py                      # reports/cargas-*.md
+treino import-hevy                        # fictional Hevy backup -> Postgres
+treino aliases apply                      # reviewed canonical exercise names
+treino import-obsidian                    # fictional Obsidian logs (examples/obsidian)
+treino import-hevy                        # run again: counts do not change
+treino verify                             # views vs. independent recount
+treino report --all                       # reports/relatorio-YYYY-MM-DD.md
+treino load-steps                         # reports/cargas-*.md
 ```
 
 With a local Supabase instead (`npx --yes supabase start`), migrations are applied automatically and the default `DATABASE_URL` (port 58322) already points to it.
 
-With real accounts: copy `.env.example` to `.env`, fill `HEVY_API_KEY` (and `STRAVA_CLIENT_ID` / `STRAVA_CLIENT_SECRET`), then `python check.py`, `python dump.py`, `python sync.py`, `python strava_auth.py` once and `python sync_strava.py`. Scheduled runs: `python job.py sync` and `python job.py relatorio`, with `HEALTHCHECK_URL_SYNC` / `HEALTHCHECK_URL_RELATORIO` set.
+With real accounts: copy `.env.example` to `.env`, fill `HEVY_API_KEY` (and `STRAVA_CLIENT_ID` / `STRAVA_CLIENT_SECRET`), then `treino check`, `treino dump`, `treino sync-hevy`, `treino setup strava` once and `treino sync-strava`. Scheduled runs: `treino job sync` and `treino job relatorio`, with `HEALTHCHECK_URL_SYNC` / `HEALTHCHECK_URL_RELATORIO` set.
+
+### Old script names
+
+The code lives in the `src/treino_evolucao/` package. During the transition the old scripts at the root (`python sync.py`, `python job.py sync`, `python report.py --weeks 8`, ...) are thin wrappers over the same modules and behave exactly as before, so existing schedules keep working without installing the package. `treino --help` lists every subcommand; errors exit with code 1 and a one-line message (`--debug` shows the traceback).
 
 ## Tests
 
 ```bash
-python -m unittest discover -p "test_*.py" -v
+python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-The tests need no network and no database. CI runs them plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push.
+The tests live in `tests/` and need no network and no database (install the package first, `pip install -e .`). CI runs them plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push.
 
 ## Notes
 

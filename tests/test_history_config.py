@@ -4,8 +4,8 @@ import unittest
 from datetime import date
 from unittest.mock import patch
 
-import history_config
-from history_config import DEFAULT_HISTORY_START, VALID_HISTORY_START, period_start
+from treino_evolucao import history_config
+from treino_evolucao.history_config import DEFAULT_HISTORY_START, VALID_HISTORY_START, period_start
 
 
 class HistoryConfigTests(unittest.TestCase):

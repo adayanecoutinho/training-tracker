@@ -10,3 +10,4 @@ __pycache__/
 supabase/.temp/
 supabase/.branches/
 .coach-skill*
+*.egg-info/

@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import strava_client as sc
-from sync_strava import is_hevy
+from treino_evolucao import strava_client as sc
+from treino_evolucao.sync_strava import is_hevy
 
 (sc.ROOT / 'data').mkdir(exist_ok=True)
 
