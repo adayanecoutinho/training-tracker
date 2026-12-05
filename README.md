@@ -1,6 +1,6 @@
 # training-tracker
 
-A small, honest training-data pipeline: strength workouts from **Hevy**, cardio from **Strava** and older hand-written logs from **Obsidian** are merged into **Postgres**, summarized by SQL views into a weekly report, and read by an **AI coach** prompt that runs with strict guardrails.
+A small, honest training-data pipeline: strength workouts from **Hevy**, cardio from **Strava** and older hand-written logs from **Obsidian** are merged into **Postgres**, summarized by SQL views into a weekly report, and offered as read-only context to an **AI chat**, without a coach persona.
 
 > This is the public version of a personal project. Real training data, notes and infrastructure stay private; everything under `examples/` is fictional.
 
@@ -13,7 +13,7 @@ Training history was scattered: months of workouts in a markdown table, newer on
 - **One schema, many sources.** Idempotent importers load each source into the same Postgres tables, with a natural key per record so re-running never duplicates anything.
 - **Analytics in SQL views.** Session summary, weekly volume per muscle and per-exercise progression (Epley e1RM) live in versioned SQL views that the report reads and `verify.py` checks against an independent recount.
 - **Human-reviewed exercise names.** The same movement has different names across apps; a reviewed alias CSV maps them to one canonical name and uncertain matches stay unmapped until a person decides.
-- **Descriptive reports, guarded coach.** `report.py` only describes what happened. The coach prompt (`agents/coach.md`) reads the report and the methodology notes read-only, cites its sources, never changes a rule without confirmation and writes only to an inbox.
+- **Descriptive reports, context for any chat.** `report.py` only describes what happened. There is no coach persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)): a chat gets the numbers and the methodology notes read-only, and is expected to cite them and never change a rule without confirmation. `agents/coach.md` is kept as history.
 - **Scheduled and monitored.** `job.py` runs the sync and the weekly report and pings an external health check on start, success and failure.
 
 ## Result
@@ -32,7 +32,7 @@ flowchart LR
     PG --> V[SQL views<br/>session summary, weekly volume,<br/>progression, weekly cardio]
     V --> CHK[verify.py<br/>independent recount]
     V --> R[report.py / load_steps.py<br/>weekly report]
-    R --> C[AI coach prompt<br/>read-only sources, cites them,<br/>no diagnosis, writes to inbox only]
+    R --> C[AI chat<br/>reads the report and the<br/>methodology notes read-only]
     J[job.py<br/>scheduler] -.runs.-> ETL
     J -.runs.-> R
     J -.ping start/success/fail.-> HC[External health check]
@@ -77,7 +77,7 @@ The tests need no network and no database. CI runs them plus a [gitleaks](https:
 
 ## Notes
 
-- Code comments, reports and the coach prompt are in Brazilian Portuguese; the top-level docs are in English.
+- Code comments, reports and the historical coach notes (`agents/coach.md`) are in Brazilian Portuguese; the top-level docs are in English.
 - Next steps: [docs/next-steps.md](docs/next-steps.md).
 
 ## License

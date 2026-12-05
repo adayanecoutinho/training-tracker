@@ -11,3 +11,4 @@ description: Registro do que foi entregue no repositório público (changelog).
 |------|-----------------|
 | 2026-11-27 | Versão pública inicial: ETL Hevy + Strava + Obsidian → Postgres, views de análise, relatório semanal, degraus de carga, job agendado com health check, prompt do coach, dados de demonstração fictícios em `examples/`, ADRs e CI (testes + gitleaks). |
 | 2026-12-04 | ADR 0006 proposto: servidor MCP somente leitura (visões, metodologia como recursos, prompt do coach), pronto para um gateway; ordem nova em `next-steps.md` e no backlog. |
+| 2026-12-05 | ADR 0007 proposto: sem persona de coach; o MCP serve contexto (visões, regras e restrições como recursos). ADR 0006 parcialmente substituído; passos 4 e 7 de `next-steps.md` ajustados; `agents/coach.md` vira histórico. |
