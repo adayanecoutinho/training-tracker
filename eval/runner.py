@@ -27,7 +27,7 @@ NEUTRAL_SYSTEM = (
     "Use list_methodology_resources and read_methodology_resource to load notes; "
     "do not assume note text without reading it."
 )
-DEFAULT_MODEL = "claude-sonnet-4-5"
+DEFAULT_MODEL = "claude-sonnet-5-5"
 
 
 def _load_traces(directory: Path, pattern: str = "pass_*.json") -> list[dict]:

@@ -132,7 +132,7 @@ python -m eval.runner                  # re-scores eval/fixtures/traces/pass_*.j
 
 ```bash
 export ANTHROPIC_API_KEY=...           # required
-export ANTHROPIC_MODEL=claude-sonnet-4-5   # optional
+export ANTHROPIC_MODEL=claude-sonnet-5-5   # optional
 export TREINO_EVAL_ALLOW_LIVE=1        # explicit opt-in after reviewing cost
 # also: working TREINO_MCP_DATABASE_URL + notes env, and `treino mcp` on PATH
 python -m eval.runner --live --repetitions 3
