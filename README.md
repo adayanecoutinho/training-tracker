@@ -147,13 +147,23 @@ pip install -e ".[mcp,eval]"
 pytest tests -q
 ```
 
-`tests/test_eval_checkers.py` imports the `eval` package and needs the `[eval]` extra (PyYAML, pytest). The other tests need `pip install -e ".[mcp]"`; without that extra the MCP server tests are skipped. CI installs `.[mcp,eval]`, runs `pytest tests`, then offline `python -m eval.runner`, plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push. Do not use bare `unittest discover` for the full suite: it still imports `test_eval_checkers.py` and fails if `[eval]` is missing.
+`tests/test_eval_checkers.py` imports the `eval` package and needs the `[eval]` extra (PyYAML, pytest). The other tests need `pip install -e ".[mcp]"`; without that extra the MCP server tests are skipped. CI installs `.[mcp,eval]`, runs `pytest tests`, then offline `python -m eval.runner`, builds the Docker image and smoke-tests `treino` / `python job.py` / `import mcp` (no secrets), plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push. Do not use bare `unittest discover` for the full suite: it still imports `test_eval_checkers.py` and fails if `[eval]` is missing.
 
 The database test (`tests/test_database.py`) runs the fictional quick start (migrations, imports twice with unchanged counts, `verify`, reports) through `treino`, then checks that the `treino_mcp` role can read the four views and nothing else, and calls every MCP tool through `treino mcp` over stdio. It runs only when `TREINO_TEST_DATABASE_URL` points to a Postgres server where the user can create databases: it creates a database with a random name, uses it and drops it, so no existing database is touched. CI runs it against a `postgres:17` service container, and then the same steps with the old script names.
 
 ```bash
 TREINO_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres \
   python -m unittest discover -s tests -p "test_database.py" -v
+```
+
+## Docker image
+
+The `Dockerfile` installs the package with `pip install ".[mcp]"` (not editable) on Python 3.14 and sets `TREINO_ROOT=/app`. That puts `treino` (including `treino mcp`) on PATH while keeping the root wrappers so existing schedules can still run `python job.py sync` and `python job.py relatorio`. There is no `ENTRYPOINT`; the default `CMD` only keeps the container alive for `docker exec` / Scheduled Tasks. Secrets, `data/`, `eval/` and `examples/` stay out of the image via `.dockerignore`.
+
+```bash
+docker build -t training-tracker .
+docker run --rm --entrypoint treino training-tracker --help
+docker run --rm --entrypoint python training-tracker -c "import mcp"
 ```
 
 ## Notes
