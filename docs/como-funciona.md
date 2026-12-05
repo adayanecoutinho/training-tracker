@@ -67,6 +67,8 @@ O código mora no pacote `src/treino_evolucao/` (`pyproject.toml`, Python 3.12+)
 
 **Agente coach** (`agents/coach.md`): histórico, sem uso ([ADR 0007](adr/0007-no-coach-prompt.md)). Era o prompt de um bot externo, que foi descontinuado; o servidor MCP não terá persona, só contexto.
 
+**Testes e CI** (`.github/workflows/ci.yml`): testes de unidade sem rede e sem banco; `tests/test_database.py` roda o quick start fictício (migrations, imports duas vezes com as mesmas contagens, `verify`, relatórios) num banco criado e apagado pelo teste, só com `TREINO_TEST_DATABASE_URL` definida; no CI, contra um Postgres de serviço, seguido dos mesmos passos com os nomes antigos dos scripts; e o gitleaks no histórico inteiro.
+
 **Apoio:** `env.py`, `db.py`, `hevy.py`, `strava_client.py`, testes em `tests/test_*.py`. `migrate_to_supabase.py` copia dados entre dois Postgres locais.
 
 ## Regras de dados que o código assume

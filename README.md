@@ -79,6 +79,13 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 The tests live in `tests/` and need no network and no database (install the package first, `pip install -e .`). CI runs them plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push.
 
+The database test (`tests/test_database.py`) runs the fictional quick start (migrations, imports twice with unchanged counts, `verify`, reports) through `treino`. It runs only when `TREINO_TEST_DATABASE_URL` points to a Postgres server where the user can create databases: it creates a database with a random name, uses it and drops it, so no existing database is touched. CI runs it against a `postgres:17` service container, and then the same steps with the old script names.
+
+```bash
+TREINO_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres \
+  python -m unittest discover -s tests -p "test_database.py" -v
+```
+
 ## Notes
 
 - Code comments, reports and the historical coach notes (`agents/coach.md`) are in Brazilian Portuguese; the top-level docs are in English.
