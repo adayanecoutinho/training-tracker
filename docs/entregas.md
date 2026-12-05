@@ -13,3 +13,4 @@ description: Registro do que foi entregue no repositório público (changelog).
 | 2026-12-04 | ADR 0006 proposto: servidor MCP somente leitura (visões, metodologia como recursos, prompt do coach), pronto para um gateway; ordem nova em `next-steps.md` e no backlog. |
 | 2026-12-05 | ADR 0007 proposto: sem persona de coach; o MCP serve contexto (visões, regras e restrições como recursos). ADR 0006 parcialmente substituído; passos 4 e 7 de `next-steps.md` ajustados; `agents/coach.md` vira histórico. |
 | 2026-12-05 | CLI única `treino` e pacote `src/treino_evolucao/` com `pyproject.toml`; testes em `tests/`; scripts da raiz viram invólucros finos (jobs sem mudança). Passos 1 e 2 de `next-steps.md`. |
+| 2026-12-05 | Testes de banco no CI: quick start fictício (migrations, imports duas vezes, `verify`, relatórios) contra um Postgres de serviço, pela CLI e pelos scripts antigos. Passo 3 de `next-steps.md`. |

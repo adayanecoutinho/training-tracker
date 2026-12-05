@@ -8,7 +8,7 @@ The order after step 3 follows [ADR 0006](adr/0006-read-only-mcp-server.md), wit
 
 1. **Done (2026-12-05): one CLI.** `treino <subcommand>`; see [como-funciona](como-funciona.md).
 2. **Done (2026-12-05): code in `src/treino_evolucao/`** with `pyproject.toml` and tests in `tests/`; the root scripts are thin wrappers until the schedules move to `treino job`.
-3. **Database tests in CI.** Run the fictional quick start (migrations, imports twice, `verify.py`) against a Postgres service container.
+3. **Done (2026-12-05): database tests in CI.** `tests/test_database.py` runs the fictional quick start against a Postgres service container.
 4. **Read-only MCP server over an SSH tunnel.** Tools over the four views with a read-only Postgres role and descriptions that say what each view shows, its units, its source and when it was updated; methodology rules and operational restrictions as resources. No MCP prompt and no persona (ADR 0007). No public port.
 5. **MCP gateway.** In its own repository; the server checks the signed caller identity and the `training:read` / `training:write` scopes. Phone access starts here.
 6. **Hevy routine writes with confirmation.** Propose, store, approve in the conversation, then send.

@@ -46,7 +46,7 @@ The code is the `treino_evolucao` package in `src/treino_evolucao/`; the module 
 
 When the data moved between databases, per-table counts were compared between source and target: 152 workouts, 3,031 sets, 488 exercises and 101 cardio sessions, all matching.
 
-The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client, the fictional examples, the CLI and the root wrappers, with no network and no database.
+The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client, the fictional examples, the CLI and the root wrappers, with no network and no database. `tests/test_database.py` runs the fictional quick start against a throwaway Postgres database; CI runs it on every push with a Postgres service container.
 
 ## Scheduled job and monitoring
 
