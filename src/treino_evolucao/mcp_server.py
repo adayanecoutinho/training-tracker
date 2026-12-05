@@ -88,9 +88,10 @@ def build_server(connect=None, notes=None):
 
     @server.tool(annotations=READ_ONLY, description=(
         "Canonical exercise names in `v_exercise_progression`, with the number of workouts "
-        "and the first and last date of each. Use the names with `exercise_progression`."))
-    def list_exercises() -> dict:
-        return query(mcp_data.list_exercises)
+        "and the first and last date of each. Use the names with `exercise_progression`. "
+        f"`limit` caps the rows returned (default 200, max {mcp_data.MAX_ROWS})."))
+    def list_exercises(limit: int = 200) -> dict:
+        return query(lambda conn: mcp_data.list_exercises(conn, limit=limit))
 
     for note in (mcp_notes.allowed_notes() if notes is None else notes):
         server.add_resource(FunctionResource(

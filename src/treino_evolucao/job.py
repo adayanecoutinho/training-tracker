@@ -1,10 +1,13 @@
 """Executa uma tarefa agendada e avisa o Healthchecks.io (início, sucesso ou falha).
 
 Uso: python job.py sync | relatorio
+     treino job sync | relatorio
 
-A URL de ping é segredo: vem só de variável de ambiente e nunca é impressa.
-Falha ao avisar o Healthchecks não derruba a tarefa; falha da tarefa vira o código
-de saída e um aviso /fail sem o texto da saída (ela fica nos logs do agendador).
+Os passos rodam com cwd na raiz do projeto (ROOT), para `treino job` funcionar
+fora do checkout; `python job.py sync` na raiz continua igual. A URL de ping é
+segredo: vem só de variável de ambiente e nunca é impressa. Falha ao avisar o
+Healthchecks não derruba a tarefa; falha da tarefa vira o código de saída e um
+aviso /fail sem o texto da saída (ela fica nos logs do agendador).
 """
 
 import os
@@ -13,6 +16,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+from .env import ROOT
 
 JOBS = {
     "sync": ("HEALTHCHECK_URL_SYNC", [["sync.py"], ["sync_strava.py"]]),
@@ -44,7 +49,7 @@ def run(name, runner=subprocess.run):
     ping(base, "/start")
     for step in steps:
         print(f"[{name}] python {' '.join(step)}", flush=True)
-        result = runner([sys.executable, *step])
+        result = runner([sys.executable, *step], cwd=str(ROOT))
         if result.returncode != 0:
             ping(base, "/fail", f"{name}: {step[0]} terminou com código {result.returncode}")
             return result.returncode or 1

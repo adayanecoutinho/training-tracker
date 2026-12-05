@@ -1,6 +1,6 @@
 # 0007. No coach prompt: the MCP serves context, not a persona
 
-Status: proposed. Merging accepts it. Supersedes the coach part of [0006](0006-read-only-mcp-server.md): decision 4 and "one coach prompt" in its consequences.
+Status: accepted. Supersedes the coach part of [0006](0006-read-only-mcp-server.md): decision 4 and "one coach prompt" in its consequences.
 
 ## Context
 

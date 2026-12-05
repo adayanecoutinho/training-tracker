@@ -1,9 +1,11 @@
 """Notas de metodologia servidas como recursos MCP, por lista de permissão.
 
 Só entram as notas que casam com um padrão de TREINO_NOTES_ALLOW (padrão:
-as notas de regras e a do ciclo atual). Mesmo que um padrão amplo as inclua,
-ficam fora: pastas de arquivo, inbox e logs, qualquer caminho com "saude" ou
-"health", arquivos que não sejam .md e links que saiam da pasta montada.
+as notas de regras e a do ciclo atual). A lista de bloqueio é só uma segunda
+camada: o padrão TREINO_NOTES_ALLOW do deploy deve ser estreito. Mesmo que um
+padrão amplo as inclua, ficam fora: pastas de arquivo, inbox e logs, caminhos
+com termos de saúde (pt/en), arquivos que não sejam .md, links que saiam da
+pasta montada e links cujo caminho resolvido caia numa pasta bloqueada.
 """
 
 import os
@@ -19,7 +21,10 @@ ALLOW_VAR = "TREINO_NOTES_ALLOW"
 DEFAULT_DIR = ROOT / "examples" / "notes"
 DEFAULT_ALLOW = ("rules/*.md", "current-cycle.md")
 DENIED_PREFIXES = ("arquivo", "archive", "inbox", "log")
-DENIED_ANYWHERE = ("saude", "health")
+# Termos normalizados (sem acento); a checagem usa _plain no caminho.
+DENIED_ANYWHERE = (
+    "saude", "health", "medical", "exame", "lesao", "injury", "perfil",
+)
 MAX_BYTES = 256 * 1024
 
 
@@ -55,6 +60,14 @@ def settings():
     return root, patterns
 
 
+def _resolved_relative(path, base):
+    """Caminho relativo à raiz depois de resolver symlinks; None se sair da pasta."""
+    resolved = path.resolve()
+    if not resolved.is_relative_to(base):
+        return None
+    return resolved.relative_to(base).as_posix()
+
+
 def allowed_notes(root=None, patterns=None):
     if root is None or patterns is None:
         default_root, default_patterns = settings()
@@ -66,20 +79,32 @@ def allowed_notes(root=None, patterns=None):
     base = root.resolve()
     found = {}
     for pattern in patterns:
-        if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+        parsed = Path(pattern)
+        # Âncora (/, \, C:\) ou "..": rejeita em todo SO; no Windows "/etc/*"
+        # não é is_absolute() e o glob do 3.12+ levanta NotImplementedError.
+        if parsed.anchor or parsed.is_absolute() or ".." in parsed.parts:
             continue
         for path in root.glob(pattern):
-            resolved = path.resolve()
-            if not resolved.is_relative_to(base) or not path.is_file() or path.suffix.lower() != ".md":
+            if not path.is_file() or path.suffix.lower() != ".md":
                 continue
             relative = path.relative_to(root).as_posix()
-            if denied(relative) or path.stat().st_size > MAX_BYTES:
+            resolved_rel = _resolved_relative(path, base)
+            if resolved_rel is None:
+                continue
+            if denied(relative) or denied(resolved_rel) or path.stat().st_size > MAX_BYTES:
                 continue
             found[relative] = Note(relative, path)
     return [found[key] for key in sorted(found)]
 
 
-def read_note(note):
+def read_note(note, root=None):
+    """Lê a nota; recusa de novo se o caminho ou o alvo do symlink forem bloqueados."""
+    if root is None:
+        root, _ = settings()
+    base = Path(root).resolve()
+    resolved_rel = _resolved_relative(note.path, base)
+    if resolved_rel is None or denied(note.relative) or denied(resolved_rel):
+        raise PermissionError("note path is not allowed")
     text = note.path.read_text(encoding="utf-8")
     header = f"> Methodology note `{note.relative}`, last updated {note.updated} (file modification time, UTC).\n\n"
     return header + text

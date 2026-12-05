@@ -78,8 +78,8 @@ The code lives in the `src/treino_evolucao/` package. During the transition the 
 
 `treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. It speaks stdio only: it opens no port, and a client reaches it by running it over SSH. There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
 
-- **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises`. Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text.
-- **Resources:** the methodology notes in `TREINO_NOTES_DIR` that match the allow-list `TREINO_NOTES_ALLOW` (default `rules/*.md,current-cycle.md`). Archive, inbox, log and health paths are refused even if a pattern matches them. Each note starts with the time it was last updated.
+- **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises` (with `limit`, like the other tools). Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text. The `treino_mcp` role has column-level `SELECT` on those same columns only.
+- **Resources:** the methodology notes in `TREINO_NOTES_DIR` that match the allow-list `TREINO_NOTES_ALLOW` (default `rules/*.md,current-cycle.md`). Keep `TREINO_NOTES_ALLOW` narrow in deploy: the deny list (archive, inbox, logs, health/medical terms in Portuguese and English, and symlinks that resolve into those paths) is only a second layer. Each note starts with the time it was last updated.
 - **No health-profile tool.**
 
 Try it with the fictional data after the quick start:
@@ -87,7 +87,7 @@ Try it with the fictional data after the quick start:
 ```bash
 pip install -e ".[mcp]"
 export TREINO_MCP_PASSWORD='<at least 16 characters>'
-treino init-db                            # creates the treino_mcp role (SELECT on the views only)
+treino init-db                            # creates the treino_mcp role (column SELECT on the views only)
 treino setup mcp-role                     # sets its password from TREINO_MCP_PASSWORD
 export TREINO_MCP_DATABASE_URL="postgresql://treino_mcp:${TREINO_MCP_PASSWORD}@127.0.0.1:5432/postgres"
 npx @modelcontextprotocol/inspector treino mcp   # or any MCP client that launches a command
@@ -95,7 +95,7 @@ npx @modelcontextprotocol/inspector treino mcp   # or any MCP client that launch
 
 ### Over an SSH tunnel
 
-On the host that runs the database, keep `TREINO_MCP_DATABASE_URL`, `TREINO_NOTES_DIR` and `TREINO_NOTES_ALLOW` in the project's `.env` (never the admin `DATABASE_URL` for this). On the client, the MCP server command is `ssh`, so stdio travels inside the SSH session and nothing listens on a port:
+On the host that runs the database, keep `TREINO_MCP_DATABASE_URL`, `TREINO_NOTES_DIR` and a narrow `TREINO_NOTES_ALLOW` in the project's `.env` (never the admin `DATABASE_URL` for this). On the client, the MCP server command is `ssh`, so stdio travels inside the SSH session and nothing listens on a port:
 
 ```json
 {

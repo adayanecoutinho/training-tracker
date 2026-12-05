@@ -105,13 +105,25 @@ class QuickStartDatabaseTests(unittest.TestCase):
         params.update(user="treino_mcp", password=password)
         mcp_url = make_conninfo(**params)
 
+        allowed = {
+            "v_session_summary": ("date", "source", "duration_minutes", "effective_sets",
+                                  "tonnage_kg", "avg_rpe"),
+            "v_weekly_volume_by_muscle": ("week_start", "iso_week", "muscle", "effective_sets"),
+            "v_exercise_progression": ("date", "canonical_name", "best_weight_kg", "best_reps",
+                                       "best_e1rm", "max_weight_kg", "reps_at_max_weight"),
+            "v_weekly_cardio": ("week_start", "sessions", "sessions_20min", "minutes", "km"),
+        }
         with self.psycopg.connect(mcp_url, autocommit=True) as conn:
-            for view in VIEWS:
-                conn.execute(f"SELECT * FROM {view} LIMIT 1")
+            for view, columns in allowed.items():
+                conn.execute(f"SELECT {', '.join(columns)} FROM {view} LIMIT 1")
+            with self.assertRaises(errors.InsufficientPrivilege):
+                conn.execute("SELECT title FROM v_session_summary LIMIT 1")
+            # Só privilégios: desliga o read-only da sessão e exige InsufficientPrivilege.
+            conn.execute("SET default_transaction_read_only = off")
             for statement in ("SELECT * FROM workouts LIMIT 1", "SELECT * FROM sync_state",
+                              "INSERT INTO workouts DEFAULT VALUES", "UPDATE workouts SET title = 'x'",
                               "DELETE FROM workouts", "CREATE TABLE x (id int)"):
-                with self.assertRaises((errors.InsufficientPrivilege, errors.ReadOnlySqlTransaction),
-                                       msg=statement):
+                with self.assertRaises(errors.InsufficientPrivilege, msg=statement):
                     conn.execute(statement)
 
         try:

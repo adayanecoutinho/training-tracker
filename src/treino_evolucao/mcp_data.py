@@ -3,8 +3,8 @@
 Cada ferramenta lê uma visão com uma lista fixa de colunas: números, datas,
 nomes de exercício e estados. Título do treino, notas de sessão e qualquer
 outro texto livre nunca são selecionados. A conexão usa um papel Postgres
-que só tem SELECT nas visões (migration 20261205090000) e a URL vem de
-TREINO_MCP_DATABASE_URL, nunca do código.
+com SELECT só nessas colunas das visões (migration 20261205090000) e a URL
+vem de TREINO_MCP_DATABASE_URL, nunca do código.
 """
 
 import os
@@ -152,15 +152,20 @@ def query_view(conn, key, since_date, until_date=None, exercise=None, limit=MAX_
     }
 
 
-def list_exercises(conn):
+def list_exercises(conn, limit=MAX_ROWS):
+    limit = max(1, min(int(limit), MAX_ROWS))
     rows = conn.execute(
         "SELECT canonical_name, count(*), min(date), max(date) FROM v_exercise_progression "
-        "GROUP BY canonical_name ORDER BY count(*) DESC, canonical_name"
+        "GROUP BY canonical_name ORDER BY count(*) DESC, canonical_name LIMIT %s",
+        [limit + 1],
     ).fetchall()
+    truncated = len(rows) > limit
+    rows = rows[:limit]
     return {
         "view": "v_exercise_progression",
         "source": VIEWS["exercise_progression"].source,
         "row_count": len(rows),
+        "truncated": truncated,
         "rows": [{"canonical_name": name, "sessions": count, "first_date": _jsonable(first),
                   "last_date": _jsonable(last)} for name, count, first, last in rows],
     }

@@ -15,10 +15,11 @@ URL = "https://hc-ping.example/test"
 
 class FakeRunner:
     def __init__(self, fail_on=None):
-        self.calls, self.fail_on = [], fail_on
+        self.calls, self.cwds, self.fail_on = [], [], fail_on
 
-    def __call__(self, cmd):
+    def __call__(self, cmd, cwd=None):
         self.calls.append(cmd[1:])
+        self.cwds.append(cwd)
         failed = self.fail_on and cmd[1] == self.fail_on
         return SimpleNamespace(returncode=3 if failed else 0)
 
@@ -38,6 +39,7 @@ class JobTests(unittest.TestCase):
         runner = FakeRunner()
         self.assertEqual(job.run("sync", runner), 0)
         self.assertEqual(runner.calls, [["sync.py"], ["sync_strava.py"]])
+        self.assertEqual(runner.cwds, [str(job.ROOT), str(job.ROOT)])
         self.assertEqual([s for _, s, _ in self.pings], ["/start", ""])
 
     def test_failure_stops_and_pings_fail_without_output(self):

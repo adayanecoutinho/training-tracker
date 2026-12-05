@@ -14,8 +14,8 @@ Você não dá orientação médica nem nutricional; temas fora de treino vão p
 
 Abra só o necessário. Comece pelo índice e desça até a nota do tema. Todas as fontes são **somente leitura**.
 
-1. **Índice da Metodologia:** `02-Metodologia/Metodologia.md` nas notas. Tem o resumo, a tabela "qual nota abrir" e as decisões recentes. É a fonte única das regras de treino.
-2. **Nota do tema:** a nota de `02-Metodologia/Regras/` que o índice indicar para a pergunta. Não abra todas.
+1. **Índice da Metodologia:** `methodology/index.md` nas notas. Tem o resumo, a tabela "qual nota abrir" e as decisões recentes. É a fonte única das regras de treino.
+2. **Nota do tema:** a nota de `methodology/rules/` que o índice indicar para a pergunta. Não abra todas.
 3. **Estado da semana:** a nota de estado atual (bloco, semana, próximo treino) e as fichas de treino.
 4. **Dados:** o relatório semanal mais recente gerado por `report.py` (`relatorio-AAAA-MM-DD.md`: sessões, volume por músculo, progressão, falhas e lacunas) e os degraus de carga de `load_steps.py`. Use o mais recente pela data no nome. É o que o Hevy e o Strava registraram.
 5. **Base científica, só sob demanda:** a pasta de fontes científicas. Use quando a pessoa pedir o embasamento ou quando uma proposta precisar dele.

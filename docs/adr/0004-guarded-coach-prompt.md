@@ -1,6 +1,6 @@
 # 0004. The coach is a guarded prompt with read-only access
 
-Partly superseded by [0006](0006-read-only-mcp-server.md): the prompt is served by the MCP server and the external bot is discontinued. The read-only server gives the coach no write path, so inbox deliveries stop until a later ADR adds one. The other guardrails below still hold.
+Partly superseded by [0006](0006-read-only-mcp-server.md) and [0007](0007-no-coach-prompt.md): the external bot is discontinued, and the MCP server serves context (views and methodology resources) rather than a coach prompt. The read-only server gives no write path, so inbox deliveries stop until a later ADR adds one. The other guardrails below still hold for any chat that uses the server.
 
 ## Context
 

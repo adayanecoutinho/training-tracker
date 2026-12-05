@@ -54,6 +54,14 @@ class ColumnTests(unittest.TestCase):
         self.assertEqual((result["row_count"], result["truncated"]), (2, True))
         self.assertEqual(conn.sql[0][1][-1], 3)
 
+    def test_list_exercises_respects_limit_and_truncation(self):
+        conn = FakeConn([("Agachamento livre", i, date(2026, 1, 1), date(2026, 3, i))
+                         for i in range(1, 4)])
+        result = mcp_data.list_exercises(conn, limit=2)
+        self.assertEqual((result["row_count"], result["truncated"]), (2, True))
+        self.assertEqual(conn.sql[0][1], [3])
+        self.assertEqual(len(result["rows"]), 2)
+
 
 class PeriodTests(unittest.TestCase):
     def test_default_and_explicit_periods(self):

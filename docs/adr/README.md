@@ -9,5 +9,5 @@ Short records of the decisions behind the current design. Format: Context / Deci
 | [0003](0003-canonical-exercise-aliases.md) | Canonical exercise names through a human-reviewed alias file |
 | [0004](0004-guarded-coach-prompt.md) | The coach is a guarded prompt with read-only access |
 | [0005](0005-scheduled-job-external-health-check.md) | Scheduled job monitored by an external health check |
-| [0006](0006-read-only-mcp-server.md) | A read-only MCP server for training data and methodology (partly superseded by 0007) |
-| [0007](0007-no-coach-prompt.md) | No prompt for a coach: the MCP serves context, not a persona (proposed) |
+| [0006](0006-read-only-mcp-server.md) | A read-only MCP server for training data and methodology (partly superseded by 0007; accepted) |
+| [0007](0007-no-coach-prompt.md) | No prompt for a coach: the MCP serves context, not a persona (accepted) |
