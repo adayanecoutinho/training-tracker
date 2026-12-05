@@ -4,7 +4,7 @@ description: Painel único de acompanhamento e o pré-requisito de normalizar o 
 
 # Painel e peso por haltere
 
-> Parte do [backlog](README.md).
+> Parte do [backlog](README.md). Pelo [ADR 0006](../adr/0006-read-only-mcp-server.md), o painel vem depois do servidor MCP, do gateway e da escrita no Hevy.
 
 ## Pré-requisito: peso por haltere (fazer junto com o painel)
 

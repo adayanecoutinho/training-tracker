@@ -9,3 +9,4 @@ Short records of the decisions behind the current design. Format: Context / Deci
 | [0003](0003-canonical-exercise-aliases.md) | Canonical exercise names through a human-reviewed alias file |
 | [0004](0004-guarded-coach-prompt.md) | The coach is a guarded prompt with read-only access |
 | [0005](0005-scheduled-job-external-health-check.md) | Scheduled job monitored by an external health check |
+| [0006](0006-read-only-mcp-server.md) | A read-only MCP server for training data, methodology and the coach prompt (proposed) |
