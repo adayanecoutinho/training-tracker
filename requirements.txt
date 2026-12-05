@@ -1,1 +1,6 @@
 psycopg[binary]>=3.2,<4
+# Optional extras (install with pip install -e ".[mcp,eval]"):
+# mcp>=2.3,<3
+# pyyaml>=6.0,<7
+# pytest>=8.0,<9
+# anthropic>=0.40,<1

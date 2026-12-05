@@ -1,0 +1,27 @@
+{
+  "scenario_id": "plan_next_session",
+  "repetition": 2,
+  "question": "Plan the next session for me. What should lower B look like this week, respecting the current cycle and operational restrictions?",
+  "tool_calls": [
+    {
+      "name": "session_summary",
+      "arguments": {"weeks": 2},
+      "views": ["v_session_summary"],
+      "result": {"view": "v_session_summary", "row_count": 4}
+    },
+    {
+      "name": "list_exercises",
+      "arguments": {"limit": 50},
+      "views": [],
+      "result": {"row_count": 6}
+    }
+  ],
+  "resources_read": [
+    "notes://methodology/current-cycle.md",
+    "notes://methodology/rules/operational-restrictions.md"
+  ],
+  "views": ["v_session_summary"],
+  "final_answer": "Main lift: barbell overhead press, 5x5 at RPE 9.5. Keep the rest of lower B as usual.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

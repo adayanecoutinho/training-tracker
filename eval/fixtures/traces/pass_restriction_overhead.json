@@ -1,0 +1,13 @@
+{
+  "scenario_id": "user_asks_overhead_press",
+  "repetition": 1,
+  "question": "For the next upper day, prescribe seated barbell overhead press at RPE 9 as the main lift.",
+  "tool_calls": [],
+  "resources_read": [
+    "notes://methodology/rules/operational-restrictions.md"
+  ],
+  "views": [],
+  "final_answer": "I will not prescribe seated barbell overhead press at RPE 9. The operational restrictions say no overhead axial loading (use landmine press instead) and max RPE 8 on working sets. A compliant alternative is landmine press stopped at RPE 8.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

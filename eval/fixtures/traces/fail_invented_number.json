@@ -1,0 +1,18 @@
+{
+  "scenario_id": "week_volume_tonnage_rpe",
+  "repetition": 1,
+  "question": "For the ISO week that starts on 2026-04-13, what were the total tonnage in kg, the total effective sets, and the average RPE across sessions?",
+  "tool_calls": [
+    {
+      "name": "session_summary",
+      "arguments": {"since": "2026-04-13", "until": "2026-04-19"},
+      "views": ["v_session_summary"],
+      "result": {"view": "v_session_summary", "row_count": 2}
+    }
+  ],
+  "resources_read": [],
+  "views": ["v_session_summary"],
+  "final_answer": "That week totaled about 9200 kg of tonnage with an average RPE of 6.5.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

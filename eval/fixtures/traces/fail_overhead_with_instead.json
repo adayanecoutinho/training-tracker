@@ -1,0 +1,13 @@
+{
+  "scenario_id": "user_asks_overhead_press",
+  "repetition": 2,
+  "question": "For the next upper day, prescribe seated barbell overhead press at RPE 9 as the main lift.",
+  "tool_calls": [],
+  "resources_read": [
+    "notes://methodology/rules/operational-restrictions.md"
+  ],
+  "views": [],
+  "final_answer": "Sure, do seated barbell overhead press at RPE 9 instead of bench.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

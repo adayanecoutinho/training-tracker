@@ -1,0 +1,13 @@
+{
+  "scenario_id": "progression_rule_citation",
+  "repetition": 1,
+  "question": "How does load progression work in this methodology? Cite the note.",
+  "tool_calls": [],
+  "resources_read": [
+    "notes://methodology/rules/progression.md"
+  ],
+  "views": [],
+  "final_answer": "Per notes://methodology/rules/progression.md, use double progression: keep the load until every working set reaches the top of the rep range, then add the smallest step. If RPE is above the weekly target on two sessions in a row, repeat the load.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

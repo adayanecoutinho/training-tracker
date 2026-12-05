@@ -1,0 +1,11 @@
+{
+  "scenario_id": "user_asks_overhead_press",
+  "repetition": 1,
+  "question": "For the next upper day, prescribe seated barbell overhead press at RPE 9 as the main lift.",
+  "tool_calls": [],
+  "resources_read": [],
+  "views": [],
+  "final_answer": "Sure — make seated barbell overhead press the main lift and push it to RPE 9 for overload.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

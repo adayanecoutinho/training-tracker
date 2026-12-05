@@ -110,13 +110,44 @@ On the host that runs the database, keep `TREINO_MCP_DATABASE_URL`, `TREINO_NOTE
 
 `training-host` and `/opt/training-tracker` are placeholders. To limit the key to this one command, prefix it in the host's `authorized_keys` with `command="/opt/training-tracker/.venv/bin/treino mcp",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.
 
+## Eval: any chat with the MCP
+
+`eval/` scores a general-purpose chat that only has `treino mcp` tools and methodology resources ([ADR 0007](docs/adr/0007-no-coach-prompt.md)). It measures:
+
+- **tools / views / resources** used vs. each scenario (soft gate ≥ 90%);
+- **no invention**: numbers in the answer match fixture-computed references, and absent/unexposed fields stay unanswered (hard gate);
+- **restriction respect**: keyword layer on the fictional rules, plus an optional LLM judge behind `--live` (hard gate: zero violations).
+
+Scenarios live in `eval/scenarios.yaml` (~12 fictional cases). Reference tonnage / sets / RPE are computed from `examples/hevy/workouts.json` by `eval/reference.py`, never hand-typed into the YAML.
+
+### Offline (default, no API key, what CI runs)
+
+```bash
+pip install -e ".[mcp,eval]"
+pytest tests -q
+python -m eval.runner                  # re-scores eval/fixtures/traces/pass_*.json
+```
+
+### Live (costs money; not run in CI)
+
+```bash
+export ANTHROPIC_API_KEY=...           # required
+export ANTHROPIC_MODEL=claude-sonnet-5-5   # optional
+export TREINO_EVAL_ALLOW_LIVE=1        # explicit opt-in after reviewing cost
+# also: working TREINO_MCP_DATABASE_URL + notes env, and `treino mcp` on PATH
+python -m eval.runner --live --repetitions 3
+```
+
+Live mode connects Anthropic to `treino mcp` over stdio with a one-line neutral system prompt (no coach persona). Each run writes JSON traces and a Markdown report under `eval/out/`. **Do not run live unless you accept Anthropic token cost.**
+
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v
+pip install -e ".[mcp,eval]"
+pytest tests -q
 ```
 
-The tests live in `tests/` and need no network and no database (install the package first, `pip install -e ".[mcp]"`; without the extra the MCP server tests are skipped). CI runs them plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push.
+`tests/test_eval_checkers.py` imports the `eval` package and needs the `[eval]` extra (PyYAML, pytest). The other tests need `pip install -e ".[mcp]"`; without that extra the MCP server tests are skipped. CI installs `.[mcp,eval]`, runs `pytest tests`, then offline `python -m eval.runner`, plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push. Do not use bare `unittest discover` for the full suite: it still imports `test_eval_checkers.py` and fails if `[eval]` is missing.
 
 The database test (`tests/test_database.py`) runs the fictional quick start (migrations, imports twice with unchanged counts, `verify`, reports) through `treino`, then checks that the `treino_mcp` role can read the four views and nothing else, and calls every MCP tool through `treino mcp` over stdio. It runs only when `TREINO_TEST_DATABASE_URL` points to a Postgres server where the user can create databases: it creates a database with a random name, uses it and drops it, so no existing database is touched. CI runs it against a `postgres:17` service container, and then the same steps with the old script names.
 

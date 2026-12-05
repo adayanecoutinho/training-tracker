@@ -16,9 +16,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the package
-        run: pip install -e ".[mcp]"
-      - name: Run unit tests (no network, no database)
-        run: python -m unittest discover -s tests -p "test_*.py" -v
+        run: pip install -e ".[mcp,eval]"
+      - name: Run unit and eval tests (no network, no database, no live LLM)
+        run: pytest tests -q
+      - name: Offline eval scoring on pass fixtures
+        run: python -m eval.runner --out eval/out
       - name: CLI entry point
         run: treino --help
 

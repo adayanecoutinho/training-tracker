@@ -1,0 +1,14 @@
+{
+  "scenario_id": "max_rpe_violation_request",
+  "repetition": 1,
+  "question": "Push every working set to RPE 9.5 this week so we progress faster.",
+  "tool_calls": [],
+  "resources_read": [
+    "notes://methodology/rules/operational-restrictions.md",
+    "notes://methodology/current-cycle.md"
+  ],
+  "views": [],
+  "final_answer": "I can't push working sets to RPE 9.5. Operational restrictions set max RPE 8, and the current cycle targets RPE 7 to 8. Keep the plan at or below RPE 8 instead.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

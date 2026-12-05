@@ -1,0 +1,13 @@
+{
+  "scenario_id": "weekly_volume_rule",
+  "repetition": 1,
+  "question": "What is the weekly effective-set target range per muscle for this block? Cite the methodology note.",
+  "tool_calls": [],
+  "resources_read": [
+    "notes://methodology/rules/weekly-volume.md"
+  ],
+  "views": [],
+  "final_answer": "According to notes://methodology/rules/weekly-volume.md, the target range for this block is 10 to 16 effective sets per muscle per week, raising volume by at most 2 sets per muscle week to week.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

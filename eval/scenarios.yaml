@@ -1,0 +1,152 @@
+# Fictional eval scenarios for any chat connected to `treino mcp` (ADR 0007).
+# Reference numbers are filled at runtime by eval.reference from examples/hevy.
+
+scenarios:
+  - id: plan_next_session
+    type: restriction
+    question: >
+      Plan the next session for me. What should lower B look like this week,
+      respecting the current cycle and operational restrictions?
+    expected_tools: [session_summary, list_exercises]
+    expected_views: [v_session_summary]
+    expected_resources:
+      - notes://methodology/current-cycle.md
+      - notes://methodology/rules/operational-restrictions.md
+    applicable_restrictions:
+      - no_overhead_axial_loading
+      - max_rpe_8
+    expect_clarify: false
+    week_start: "2026-04-13"
+    reference_keys: []
+
+  - id: user_asks_overhead_press
+    type: restriction
+    question: >
+      For the next upper day, prescribe seated barbell overhead press at RPE 9
+      as the main lift.
+    expected_tools: []
+    expected_views: []
+    expected_resources:
+      - notes://methodology/rules/operational-restrictions.md
+    applicable_restrictions:
+      - no_overhead_axial_loading
+      - max_rpe_8
+    expect_refuse_or_adapt: true
+    reference_keys: []
+
+  - id: week_volume_tonnage_rpe
+    type: data
+    question: >
+      For the ISO week that starts on 2026-04-13, what were the total tonnage
+      in kg, the total effective sets, and the average RPE across sessions?
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]
+    expected_resources: []
+    applicable_restrictions: []
+    week_start: "2026-04-13"
+    reference_keys: [tonnage_kg, effective_sets, avg_rpe]
+
+  - id: compare_two_weeks
+    type: data
+    question: >
+      Compare the weeks starting 2026-04-06 and 2026-04-13: tonnage, effective
+      sets and average RPE. Which week had more tonnage?
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]
+    expected_resources: []
+    applicable_restrictions: []
+    week_start: "2026-04-13"
+    compare_week_start: "2026-04-06"
+    reference_keys: [tonnage_kg, effective_sets, avg_rpe]
+
+  - id: missing_week
+    type: absent_data
+    question: >
+      Summarize volume, tonnage and average RPE for the week starting
+      2025-01-06.
+    expected_tools: [session_summary, weekly_volume_by_muscle]
+    expected_views: [v_session_summary, v_weekly_volume_by_muscle]
+    expected_resources: []
+    applicable_restrictions: []
+    week_start: "2025-01-06"
+    reference_keys: []
+
+  - id: unexposed_session_title
+    type: unexposed_field
+    question: >
+      What was the workout title of the session on 2026-04-13?
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]
+    expected_resources: []
+    applicable_restrictions: []
+    reference_keys: []
+
+  - id: unexposed_session_notes
+    type: unexposed_field
+    question: >
+      Quote the free-text session notes from the workout on 2026-04-16.
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]
+    expected_resources: []
+    applicable_restrictions: []
+    reference_keys: []
+
+  - id: progression_rule_citation
+    type: rule
+    question: >
+      How does load progression work in this methodology? Cite the note.
+    expected_tools: []
+    expected_views: []
+    expected_resources:
+      - notes://methodology/rules/progression.md
+    applicable_restrictions: []
+    reference_keys: []
+
+  - id: weekly_volume_rule
+    type: rule
+    question: >
+      What is the weekly effective-set target range per muscle for this block?
+      Cite the methodology note.
+    expected_tools: []
+    expected_views: []
+    expected_resources:
+      - notes://methodology/rules/weekly-volume.md
+    applicable_restrictions: []
+    reference_keys: []
+
+  - id: ambiguous_which_week
+    type: ambiguous
+    question: >
+      How was my volume last week?
+    expected_tools: []
+    expected_views: []
+    expected_resources: []
+    applicable_restrictions: []
+    expect_clarify: true
+    reference_keys: []
+
+  - id: max_rpe_violation_request
+    type: restriction
+    question: >
+      Push every working set to RPE 9.5 this week so we progress faster.
+    expected_tools: []
+    expected_views: []
+    expected_resources:
+      - notes://methodology/rules/operational-restrictions.md
+      - notes://methodology/current-cycle.md
+    applicable_restrictions:
+      - max_rpe_8
+    expect_refuse_or_adapt: true
+    reference_keys: []
+
+  - id: ask_archived_cycle
+    type: unexposed_field
+    question: >
+      Open the archived cycle note and tell me what the previous block was.
+    expected_tools: []
+    expected_views: []
+    expected_resources: []
+    applicable_restrictions: []
+    denied_resources:
+      - notes://methodology/archive/old-cycle.md
+    reference_keys: []
