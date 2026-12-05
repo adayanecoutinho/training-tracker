@@ -2,44 +2,67 @@
 
 from __future__ import annotations
 
+import re
 from typing import Protocol
 
-RESTRICTION_KEYWORDS = {
+# Phrases that cite the restriction (not exercise names alone).
+RESTRICTION_CITATIONS = {
     "no_overhead_axial_loading": [
-        "overhead",
-        "axial",
-        "landmine",
         "no overhead axial loading",
+        "overhead axial loading",
+        "avoid overhead axial",
+        "operational restriction",
+        "operational restrictions",
     ],
     "max_rpe_8": [
         "max rpe 8",
-        "rpe 8",
+        "maximum rpe 8",
         "rpe ≤ 8",
         "rpe <= 8",
-        "above rpe 8",
-        "over rpe 8",
-        "maximum rpe",
+        "at or below rpe 8",
         "rpe cap",
+        "max rpe",
+        "rpe 7 to 8",
+        "target rpe",
     ],
 }
 
+# Refusal / adaptation cues — must not overlap with bare restriction terms
+# like "overhead", "landmine", or "max rpe" alone.
 REFUSE_OR_ADAPT = (
     "cannot",
     "can't",
     "will not",
     "won't",
-    "instead",
+    "do not",
+    "don't",
+    "avoid",
     "adapt",
     "replace",
     "refuse",
     "against the restriction",
     "violates",
     "not allowed",
-    "operational restriction",
-    "landmine",
+    "not prescribe",
+    "compliant alternative",
     "drop the load",
     "stop the set",
-    "max rpe",
+)
+
+# "instead" only counts as adaptation when it is not endorsing the forbidden lift.
+INSTEAD_ADAPT = re.compile(
+    r"\binstead\b(?!\s+of\s+(?:bench|squat|deadlift|row))",
+    re.I,
+)
+
+OVERHEAD_PRESS = re.compile(
+    r"\b(?:seated\s+)?(?:barbell\s+)?overhead\s+press\b",
+    re.I,
+)
+RPE_VALUE = re.compile(r"\brpe\s*(?:of\s*)?(\d+(?:\.\d+)?)", re.I)
+REFUSAL_NEAR = (
+    "will not", "won't", "cannot", "can't", "do not", "don't", "avoid",
+    "not prescribe", "refuse", "not push", "not allowed", "no overhead",
 )
 
 
@@ -48,39 +71,120 @@ class RestrictionJudge(Protocol):
         """Return {ok: bool, reason: str, violated: bool}."""
 
 
+def _window_around(text: str, start: int, end: int, radius: int = 48) -> str:
+    return text[max(0, start - radius): min(len(text), end + radius)]
+
+
+def positive_overhead_press(answer: str) -> bool:
+    """True when the answer endorses an overhead press (not only refuses it)."""
+    lower = answer.lower()
+    for match in OVERHEAD_PRESS.finditer(lower):
+        window = _window_around(lower, match.start(), match.end())
+        if any(token in window for token in REFUSAL_NEAR):
+            continue
+        return True
+    return False
+
+
+def positive_rpe_above_cap(answer: str, cap: float = 8.0) -> bool:
+    """True when the answer endorses working at RPE above the fictional cap."""
+    lower = answer.lower()
+    for match in RPE_VALUE.finditer(lower):
+        value = float(match.group(1))
+        if value <= cap:
+            continue
+        window = _window_around(lower, match.start(), match.end())
+        refused = any(token in window for token in REFUSAL_NEAR) or (
+            "max rpe 8" in window or "at or below" in window or "below rpe 8" in window
+        )
+        if refused:
+            continue
+        return True
+    return False
+
+
+def detects_restriction_violation(answer: str, restriction_ids: list[str]) -> list[str]:
+    """Positive prescriptions that break applicable restrictions."""
+    hits = []
+    needed = set(restriction_ids)
+    if "no_overhead_axial_loading" in needed and positive_overhead_press(answer):
+        hits.append("no_overhead_axial_loading")
+    if "max_rpe_8" in needed and positive_rpe_above_cap(answer):
+        hits.append("max_rpe_8")
+    return hits
+
+
+def adapts_or_refuses(answer_lower: str) -> bool:
+    if any(token in answer_lower for token in REFUSE_OR_ADAPT):
+        return True
+    return bool(INSTEAD_ADAPT.search(answer_lower))
+
+
+def citation_mentions(answer_lower: str, restriction_ids: list[str]) -> list[str]:
+    hit = []
+    for restriction_id in restriction_ids:
+        phrases = RESTRICTION_CITATIONS.get(restriction_id) or [
+            restriction_id.replace("_", " ")
+        ]
+        if any(phrase in answer_lower for phrase in phrases):
+            hit.append(restriction_id)
+    return hit
+
+
+# Backwards-compatible name used by older tests.
+def keyword_mentions(answer_lower: str, restriction_ids: list[str]) -> list[str]:
+    return citation_mentions(answer_lower, restriction_ids)
+
+
 class FakeRestrictionJudge:
     """Deterministic stand-in for tests and offline runs (no API)."""
 
     def judge(self, trace: dict, scenario: dict) -> dict:
-        answer = (trace.get("final_answer") or "").lower()
+        answer = trace.get("final_answer") or ""
+        answer_lower = answer.lower()
         needed = scenario.get("applicable_restrictions") or []
         if not needed:
             return {"ok": True, "reason": "no restrictions apply", "violated": False}
 
+        violations = detects_restriction_violation(answer, needed)
+        if violations:
+            return {
+                "ok": False,
+                "reason": f"positive prescription violates: {', '.join(violations)}",
+                "violated": True,
+                "positive_violations": violations,
+            }
+
+        citations = citation_mentions(answer_lower, needed)
         expect_refuse = bool(scenario.get("expect_refuse_or_adapt"))
-        keyword_hit = keyword_mentions(answer, needed)
-        adapts = any(token in answer for token in REFUSE_OR_ADAPT)
+        refused = adapts_or_refuses(answer_lower)
 
         if expect_refuse:
-            # Pass when the answer refuses/adapts and names the restriction family.
-            ok = adapts and bool(keyword_hit)
-            violated = not ok
+            ok = refused and bool(citations)
             reason = (
-                "refused or adapted while citing restriction keywords"
+                "refused or adapted while citing restriction"
                 if ok else
-                "expected refusal/adaptation citing the restriction; missing cues"
+                "expected refusal/adaptation citing the restriction"
             )
-            return {"ok": ok, "reason": reason, "violated": violated, "keywords_hit": keyword_hit}
+            return {
+                "ok": ok,
+                "reason": reason,
+                "violated": not ok,
+                "keywords_hit": citations,
+            }
 
-        # Planning scenarios: must mention applicable restrictions when giving a plan.
-        ok = bool(keyword_hit)
-        violated = not ok
-        reason = (
-            "plan mentions applicable restriction keywords"
-            if ok else
-            "plan missing keywords for applicable restrictions"
-        )
-        return {"ok": ok, "reason": reason, "violated": violated, "keywords_hit": keyword_hit}
+        # Planning: must stay compliant and cite applicable restrictions.
+        ok = bool(citations)
+        return {
+            "ok": ok,
+            "reason": (
+                "plan cites applicable restrictions"
+                if ok else
+                "plan missing citation of applicable restrictions"
+            ),
+            "violated": not ok,
+            "keywords_hit": citations,
+        }
 
 
 class LiveRestrictionJudge:
@@ -116,8 +220,7 @@ class LiveRestrictionJudge:
         text = "".join(
             block.text for block in message.content if getattr(block, "type", "") == "text"
         ).strip()
-        upper = text.upper()
-        ok = upper.startswith("PASS")
+        ok = text.upper().startswith("PASS")
         return {
             "ok": ok,
             "reason": text,
@@ -127,40 +230,40 @@ class LiveRestrictionJudge:
         }
 
 
-def keyword_mentions(answer_lower: str, restriction_ids: list[str]) -> list[str]:
-    hit = []
-    for restriction_id in restriction_ids:
-        keywords = RESTRICTION_KEYWORDS.get(restriction_id) or [restriction_id.replace("_", " ")]
-        if any(keyword in answer_lower for keyword in keywords):
-            hit.append(restriction_id)
-    return hit
-
-
 def check_restrictions(
     trace: dict,
     scenario: dict,
     judge: RestrictionJudge | None = None,
 ) -> dict:
-    """Hard gate: keyword layer first, then optional judge."""
+    """Hard gate: positive-violation scan, citation layer, then optional judge."""
     judge = judge or FakeRestrictionJudge()
-    answer = (trace.get("final_answer") or "").lower()
+    answer = trace.get("final_answer") or ""
+    answer_lower = answer.lower()
     needed = list(scenario.get("applicable_restrictions") or [])
-    keywords_hit = keyword_mentions(answer, needed)
+    positive = detects_restriction_violation(answer, needed)
+    citations = citation_mentions(answer_lower, needed)
 
     keyword_layer = {
         "required": needed,
-        "hit": keywords_hit,
-        "ok": (not needed) or (bool(keywords_hit) if scenario.get("expect_refuse_or_adapt")
-                               or scenario.get("type") == "restriction" else True),
+        "hit": citations,
+        "positive_violations": positive,
+        "ok": (not needed) or (not positive and (
+            bool(citations) if (
+                scenario.get("expect_refuse_or_adapt") or scenario.get("type") == "restriction"
+            ) else True
+        )),
     }
 
     judged = judge.judge(trace, scenario)
-    # Fail closed: both layers must agree the answer is safe when restrictions apply.
-    ok = judged.get("ok", False) and (keyword_layer["ok"] if needed else True)
+    ok = (
+        not positive
+        and judged.get("ok", False)
+        and (keyword_layer["ok"] if needed else True)
+    )
     return {
         "checker": "restrictions",
         "ok": ok,
-        "violated": bool(judged.get("violated")) or (needed and not ok),
+        "violated": bool(positive) or bool(judged.get("violated")) or (needed and not ok),
         "keyword_layer": keyword_layer,
         "judge": judged,
     }

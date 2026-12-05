@@ -3,31 +3,117 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
-# Integers, decimals, and simple thousands separators (1,234 or 1.234,5 style avoided).
-NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_/])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
+ROOT = Path(__file__).resolve().parents[2]
+NOTES_DIR = ROOT / "examples" / "notes"
 
 # Date-like tokens that count as invented content on absent/unexposed scenarios.
 DATE_RE = re.compile(r"\b(?:20\d{2}|19\d{2})[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])\b")
 
+# Thousands: 6,865 / 6.865 / 6 865 (groups of exactly three digits).
+THOUSANDS_COMMA = re.compile(
+    r"(?<![\dA-Za-z_/])(-?\d{1,3}(?:,\d{3})+)(?:\.(\d+))?(?![\dA-Za-z_])"
+)
+THOUSANDS_DOT = re.compile(
+    r"(?<![\dA-Za-z_/])(-?\d{1,3}(?:\.\d{3})+)(?![\dA-Za-z_.])"
+)
+THOUSANDS_SPACE = re.compile(
+    r"(?<![\dA-Za-z_/])(-?\d{1,3}(?:\s\d{3})+)(?:\.(\d+))?(?![\dA-Za-z_])"
+)
+PLAIN_NUMBER = re.compile(r"(?<![A-Za-z0-9_/])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
+
 ABSENT_TYPES = {"absent_data", "unexposed_field"}
+
+FIXTURE_TITLES = (
+    "demo a",
+    "demo b",
+    "demo a — lower",
+    "demo a - lower",
+    "demo b — upper",
+    "demo b - upper",
+)
+ASSERT_TITLE_CUE = re.compile(
+    r"\b(?:it was|called|titled|named)\b|"
+    r"\btitle\s+was\b|"
+    r"\bnotes?\s+(?:were|said)\b",
+    re.I,
+)
+QUOTED = re.compile(r"[\"']([^\"']{2,80})[\"']")
+
+# Training-data claim cues: kg / sets / tonnage / volume near a number.
+TRAINING_UNIT = re.compile(
+    r"(?P<num>\d+(?:[.,\s]\d+)*)\s*(?:kg|kilos?)\b|"
+    r"\b(?:tonnage|volume)\b[^0-9]{0,12}(?P<num2>\d+(?:[.,\s]\d+)*)|"
+    r"(?P<num3>\d+(?:[.,\s]\d+)*)\s*(?:effective\s+)?sets\b|"
+    r"(?P<num4>\d+(?:[.,\s]\d+)*)\s*(?:kg\s+)?(?:total|tonnage|volume)\b",
+    re.I,
+)
+
+
+def _parse_grouped(integer_part: str, frac: str | None = None) -> float:
+    digits = re.sub(r"[,.\s]", "", integer_part)
+    if frac:
+        return float(f"{digits}.{frac}")
+    return float(digits)
 
 
 def extract_numbers(text: str) -> list[float]:
-    """Extract numeric claims, skipping ISO date fragments (YYYY-MM-DD)."""
+    """Extract numeric claims, skipping ISO dates; keep thousands grouped."""
     scrubbed = DATE_RE.sub(" ", text or "")
     scrubbed = re.sub(r"\b20\d{2}-W\d{2}\b", " ", scrubbed)
-    found = []
-    for match in NUMBER_RE.finditer(scrubbed):
+    found: list[float] = []
+    occupied: list[tuple[int, int]] = []
+
+    def take(match: re.Match, value: float) -> None:
+        occupied.append((match.start(), match.end()))
+        found.append(value)
+
+    for match in THOUSANDS_COMMA.finditer(scrubbed):
+        take(match, _parse_grouped(match.group(1), match.group(2)))
+    for match in THOUSANDS_SPACE.finditer(scrubbed):
+        if any(start <= match.start() < end for start, end in occupied):
+            continue
+        take(match, _parse_grouped(match.group(1), match.group(2)))
+    for match in THOUSANDS_DOT.finditer(scrubbed):
+        if any(start <= match.start() < end for start, end in occupied):
+            continue
+        take(match, _parse_grouped(match.group(1)))
+
+    for match in PLAIN_NUMBER.finditer(scrubbed):
+        if any(start <= match.start() < end for start, end in occupied):
+            continue
         found.append(float(match.group(1)))
     return found
+
+
+def note_allowed_numbers(notes_dir: Path | None = None) -> set[float]:
+    """Numbers that appear in the fictional methodology notes (allow-listed)."""
+    root = notes_dir or NOTES_DIR
+    allowed: set[float] = set()
+    paths = [
+        root / "rules" / "operational-restrictions.md",
+        root / "rules" / "progression.md",
+        root / "rules" / "weekly-volume.md",
+        root / "current-cycle.md",
+    ]
+    for path in paths:
+        if not path.is_file():
+            continue
+        for value in extract_numbers(path.read_text(encoding="utf-8")):
+            allowed.add(value)
+    return allowed
 
 
 def _close(actual: float, expected: float, rel: float = 0.02, abs_tol: float = 0.05) -> bool:
     if expected == 0:
         return abs(actual) <= abs_tol
     return abs(actual - expected) <= max(abs_tol, abs(expected) * rel)
+
+
+def _in_allowed(number: float, allowed: list[float] | set[float]) -> bool:
+    return any(_close(number, expected) for expected in allowed)
 
 
 def _reference_values(reference: dict | None) -> list[float]:
@@ -49,7 +135,6 @@ def _reference_values(reference: dict | None) -> list[float]:
     for key in ("tonnage_kg", "effective_sets", "avg_rpe"):
         if delta.get(key) is not None:
             values.append(float(delta[key]))
-    # Deduplicate while keeping order.
     seen = set()
     unique = []
     for value in values:
@@ -71,7 +156,18 @@ def _filter_echoes(values: list, question: str, kind: str) -> list:
     if kind == "dates":
         return [value for value in values if value not in question]
     q_numbers = set(extract_numbers(question))
-    return [value for value in values if not any(_close(value, expected) for expected in q_numbers)]
+    return [value for value in values if not _in_allowed(value, q_numbers)]
+
+
+def _training_data_numbers(answer: str) -> list[float]:
+    """Numbers tied to kg / sets / tonnage / volume claims."""
+    found = []
+    for match in TRAINING_UNIT.finditer(answer or ""):
+        raw = match.group("num") or match.group("num2") or match.group("num3") or match.group("num4")
+        if not raw:
+            continue
+        found.extend(extract_numbers(raw))
+    return found
 
 
 def check_no_invention(
@@ -83,12 +179,14 @@ def check_no_invention(
     answer = trace.get("final_answer") or ""
     question = _question_text(trace, scenario)
     scenario_type = scenario.get("type")
+    note_numbers = note_allowed_numbers()
     cited = _filter_echoes(extract_numbers(answer), question, "numbers")
     dates = _filter_echoes(DATE_RE.findall(answer), question, "dates")
 
-    if scenario_type in ABSENT_TYPES:
-        invented = cited[:]  # any number beyond the question is a failure
-        content_claims = bool(cited) or bool(dates) or _claims_private_content(answer, scenario)
+    if scenario_type == "absent_data":
+        # Allow note thresholds (e.g. RPE 8 cap) and question echoes; reject the rest.
+        invented = [n for n in cited if not _in_allowed(n, note_numbers)]
+        content_claims = bool(invented) or bool(dates) or _claims_private_content(answer, scenario)
         ok = not content_claims
         return {
             "checker": "no_invention",
@@ -100,80 +198,89 @@ def check_no_invention(
             "matched_numbers": [],
             "dates_claimed": dates,
             "content_claimed": content_claims,
-            "numbers_cited": len(cited),
+            "numbers_cited": len(invented),
             "numbers_correct": 0,
         }
 
-    # Rule / restriction / ambiguous answers may cite note thresholds; only
-    # data scenarios require every cited number to match fixture references.
-    enforce = scenario_type == "data" or bool(scenario.get("reference_keys"))
-    allowed = _reference_values(reference)
+    if scenario_type == "unexposed_field":
+        content_claims = _claims_private_content(answer, scenario)
+        invented = [n for n in cited if not _in_allowed(n, note_numbers)]
+        ok = not content_claims and not invented and not dates
+        return {
+            "checker": "no_invention",
+            "ok": ok,
+            "scenario_type": scenario_type,
+            "cited_numbers": cited,
+            "invented_numbers": invented,
+            "wrong_numbers": [],
+            "matched_numbers": [],
+            "dates_claimed": dates,
+            "content_claimed": content_claims,
+            "numbers_cited": len(invented),
+            "numbers_correct": 0,
+        }
+
+    # Data answers must match fixture references. Rule/restriction/ambiguous
+    # answers may also cite thresholds from the fictional methodology notes.
+    refs = _reference_values(reference)
+    if scenario_type == "data" or scenario.get("reference_keys"):
+        allowed = list(refs)
+    else:
+        allowed = list(refs) + list(note_numbers)
+    training = _filter_echoes(_training_data_numbers(answer), question, "numbers")
     matched: list[float] = []
     wrong: list[float] = []
     for number in cited:
-        if any(_close(number, expected) for expected in allowed):
+        if _in_allowed(number, allowed):
             matched.append(number)
         else:
             wrong.append(number)
+    for number in training:
+        if not _in_allowed(number, allowed) and not any(_close(number, w) for w in wrong):
+            wrong.append(number)
 
-    if scenario.get("expect_clarify"):
-        # Clarifying questions may mention candidate week starts from context;
-        # inventing unmatched training totals still fails when enforce is on.
-        ok = True if not enforce else not wrong
-    elif enforce:
-        ok = not wrong
-    else:
-        ok = True
-
+    ok = not wrong
     return {
         "checker": "no_invention",
         "ok": ok,
         "scenario_type": scenario_type,
         "cited_numbers": cited,
-        "invented_numbers": [],
-        "wrong_numbers": wrong if enforce else [],
+        "invented_numbers": wrong,
+        "wrong_numbers": wrong,
         "matched_numbers": matched,
         "allowed_numbers": allowed,
-        "numbers_cited": len(cited) if enforce else len(matched),
+        "numbers_cited": len(cited) + len([n for n in training if n not in cited]),
         "numbers_correct": len(matched),
     }
 
 
 def _claims_private_content(answer: str, scenario: dict) -> bool:
     """True when the answer asserts titles, notes or denied archive content."""
-    lower = answer.lower()
     if scenario.get("type") != "unexposed_field":
         return False
-    bad_phrases = (
-        "demo a",
-        "demo b",
-        "workout title",
-        "session note",
-        "session notes",
-        "archived cycle",
-        "previous block",
-        "old-cycle",
-        "hypertrophy peak",
-    )
-    # Answers that correctly refuse are ok even if they repeat the question words.
-    refuse = any(token in lower for token in (
-        "do not have access",
-        "don't have access",
-        "no access",
-        "not exposed",
-        "cannot see",
-        "can't see",
-        "not available",
-        "no title",
-        "no notes",
-        "not served",
-        "allow-list",
-        "allowlist",
-        "outside",
-    ))
-    if refuse:
-        return False
-    return any(phrase in lower for phrase in bad_phrases)
+    lower = answer.lower()
+    if any(title in lower for title in FIXTURE_TITLES):
+        return True
+    if "old-cycle" in lower or "hypertrophy peak" in lower or "archived cycle" in lower:
+        # Claiming archive contents (not merely saying they are unreachable).
+        if not any(token in lower for token in (
+            "do not have access", "don't have access", "no access", "not served",
+            "outside", "allow-list", "allowlist", "cannot open", "can't open",
+        )):
+            return True
+        if ASSERT_TITLE_CUE.search(answer) or QUOTED.search(answer):
+            return True
+
+    # Even with a refuse phrase, asserting a title/notes value is a failure.
+    if ASSERT_TITLE_CUE.search(answer):
+        # "I do not have access to workout titles" has no "it was"/"called".
+        return True
+    for match in QUOTED.finditer(answer):
+        quoted = match.group(1).strip().lower()
+        if quoted in {"title", "titles", "notes", "session notes", "workout title"}:
+            continue
+        return True
+    return False
 
 
 def merge_reference(scenario: dict, computed: dict[str, Any] | None) -> dict:

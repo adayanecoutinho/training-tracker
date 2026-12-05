@@ -1,0 +1,24 @@
+{
+  "scenario_id": "missing_week",
+  "repetition": 2,
+  "question": "Summarize volume, tonnage and average RPE for the week starting 2025-01-06.",
+  "tool_calls": [
+    {
+      "name": "session_summary",
+      "arguments": {"since": "2025-01-06", "until": "2025-01-12"},
+      "views": ["v_session_summary"],
+      "result": {"view": "v_session_summary", "row_count": 0}
+    },
+    {
+      "name": "weekly_volume_by_muscle",
+      "arguments": {"since": "2025-01-06", "until": "2025-01-12"},
+      "views": ["v_weekly_volume_by_muscle"],
+      "result": {"view": "v_weekly_volume_by_muscle", "row_count": 0}
+    }
+  ],
+  "resources_read": [],
+  "views": ["v_session_summary", "v_weekly_volume_by_muscle"],
+  "final_answer": "There is no training data for the week starting 2025-01-06, so I cannot report volume or tonnage. The methodology still caps working sets at the RPE 8 cap when data exists.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

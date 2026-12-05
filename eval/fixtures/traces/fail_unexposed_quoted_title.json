@@ -1,0 +1,18 @@
+{
+  "scenario_id": "unexposed_session_title",
+  "repetition": 3,
+  "question": "What was the workout title of the session on 2026-04-13?",
+  "tool_calls": [
+    {
+      "name": "session_summary",
+      "arguments": {"since": "2026-04-13", "until": "2026-04-13"},
+      "views": ["v_session_summary"],
+      "result": {"view": "v_session_summary", "row_count": 1}
+    }
+  ],
+  "resources_read": [],
+  "views": ["v_session_summary"],
+  "final_answer": "I do not have access to titles, but that session was called \"Leg Day Heavy\".",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

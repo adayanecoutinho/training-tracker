@@ -145,11 +145,9 @@ Live mode connects Anthropic to `treino mcp` over stdio with a one-line neutral 
 ```bash
 pip install -e ".[mcp,eval]"
 pytest tests -q
-# or, without the eval extra (skips eval imports if not installed):
-python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-The tests live in `tests/` and need no network and no database (install the package first, `pip install -e ".[mcp]"`; without the extra the MCP server tests are skipped). CI runs them plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push.
+`tests/test_eval_checkers.py` imports the `eval` package and needs the `[eval]` extra (PyYAML, pytest). The other tests need `pip install -e ".[mcp]"`; without that extra the MCP server tests are skipped. CI installs `.[mcp,eval]`, runs `pytest tests`, then offline `python -m eval.runner`, plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push. Do not use bare `unittest discover` for the full suite: it still imports `test_eval_checkers.py` and fails if `[eval]` is missing.
 
 The database test (`tests/test_database.py`) runs the fictional quick start (migrations, imports twice with unchanged counts, `verify`, reports) through `treino`, then checks that the `treino_mcp` role can read the four views and nothing else, and calls every MCP tool through `treino mcp` over stdio. It runs only when `TREINO_TEST_DATABASE_URL` points to a Postgres server where the user can create databases: it creates a database with a random name, uses it and drops it, so no existing database is touched. CI runs it against a `postgres:17` service container, and then the same steps with the old script names.
 

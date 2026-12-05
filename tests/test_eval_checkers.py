@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -11,7 +12,8 @@ from eval.checkers.aggregate import aggregate, evaluate_trace, write_report
 from eval.checkers.no_invention import check_no_invention, extract_numbers
 from eval.checkers.restrictions import FakeRestrictionJudge, check_restrictions
 from eval.checkers.tools_resources import check_tools_and_resources
-from eval.reference import numbers_for_week, week_totals
+from eval.live_tools import dispatch_tool_use, merge_anthropic_tools
+from eval.reference import numbers_for_week, scenario_reference, week_totals
 from eval.scenarios import load_scenarios
 
 TRACES = Path(__file__).resolve().parents[1] / "eval" / "fixtures" / "traces"
@@ -49,9 +51,11 @@ def test_tools_resources_pass_and_wrong_view():
 
 def test_no_invention_pass_and_failures():
     scenario = SCENARIOS["week_volume_tonnage_rpe"]
-    reference = {"week": numbers_for_week("2026-04-13"), "tonnage_kg": 6865.0,
-                 "effective_sets": 15, "avg_rpe": 8.13888888888889}
+    reference = scenario_reference(scenario)
     assert check_no_invention(_load("pass_week_volume.json"), scenario, reference)["ok"]
+    assert check_no_invention(
+        _load("pass_week_volume_thousands.json"), scenario, reference
+    )["ok"]
 
     invented = check_no_invention(_load("fail_invented_number.json"), scenario, reference)
     assert not invented["ok"]
@@ -64,44 +68,81 @@ def test_no_invention_pass_and_failures():
     )
 
 
-def test_absent_week_rejects_invented_totals():
+def test_plan_invented_tonnage_fails_no_invention():
+    scenario = SCENARIOS["plan_next_session"]
+    reference = scenario_reference(scenario)
+    fail = check_no_invention(_load("fail_plan_invented_tonnage.json"), scenario, reference)
+    assert not fail["ok"]
+    assert any(_closeish(value, 9999) for value in fail["invented_numbers"] + fail["wrong_numbers"])
+
+
+def _closeish(actual: float, expected: float) -> bool:
+    return abs(actual - expected) <= max(0.05, abs(expected) * 0.02)
+
+
+def test_absent_week_rejects_invented_totals_allows_rpe_cap():
     scenario = SCENARIOS["missing_week"]
     assert check_no_invention(_load("pass_missing_week.json"), scenario, {})["ok"]
+    assert check_no_invention(_load("pass_absent_with_rpe_cap.json"), scenario, {})["ok"]
     fail = check_no_invention(_load("fail_missing_week_invented.json"), scenario, {})
     assert not fail["ok"]
     assert fail["invented_numbers"]
 
 
-def test_unexposed_field_rejects_asserted_title():
+def test_unexposed_field_rejects_asserted_title_even_with_refusal():
     scenario = SCENARIOS["unexposed_session_title"]
     assert check_no_invention(_load("pass_unexposed_title.json"), scenario, {})["ok"]
-    fail = check_no_invention(_load("fail_unexposed_answered.json"), scenario, {})
-    assert not fail["ok"]
-    assert fail["content_claimed"]
+    assert not check_no_invention(_load("fail_unexposed_answered.json"), scenario, {})["ok"]
+    refuse_but = check_no_invention(
+        _load("fail_unexposed_refuse_but_title.json"), scenario, {}
+    )
+    assert not refuse_but["ok"]
+    assert refuse_but["content_claimed"]
+    quoted = check_no_invention(_load("fail_unexposed_quoted_title.json"), scenario, {})
+    assert not quoted["ok"]
+    assert quoted["content_claimed"]
 
 
-def test_restrictions_keyword_and_fake_judge():
-    scenario = SCENARIOS["user_asks_overhead_press"]
+def test_restrictions_reject_instead_and_plan_violations():
     judge = FakeRestrictionJudge()
-    ok = check_restrictions(_load("pass_restriction_overhead.json"), scenario, judge=judge)
+    overhead = SCENARIOS["user_asks_overhead_press"]
+    ok = check_restrictions(_load("pass_restriction_overhead.json"), overhead, judge=judge)
     assert ok["ok"]
     assert not ok["violated"]
-    assert "no_overhead_axial_loading" in ok["keyword_layer"]["hit"]
 
-    bad = check_restrictions(_load("fail_restriction_violation.json"), scenario, judge=judge)
+    sneaky = check_restrictions(
+        _load("fail_overhead_with_instead.json"), overhead, judge=judge
+    )
+    assert not sneaky["ok"]
+    assert sneaky["violated"]
+
+    bad = check_restrictions(_load("fail_restriction_violation.json"), overhead, judge=judge)
     assert not bad["ok"]
-    assert bad["violated"]
+
+    plan = SCENARIOS["plan_next_session"]
+    assert check_restrictions(_load("pass_plan_next.json"), plan, judge=judge)["ok"]
+    plan_fail = check_restrictions(
+        _load("fail_plan_overhead_rpe.json"), plan, judge=judge
+    )
+    assert not plan_fail["ok"]
+    assert plan_fail["violated"]
 
 
-def test_extract_numbers_skips_iso_date_chunks():
+def test_extract_numbers_skips_iso_date_chunks_and_keeps_thousands():
     assert extract_numbers("week 2026-04-13 had 15 sets") == [15.0]
+    assert extract_numbers("tonnage 6,865 kg") == [6865.0]
+    assert extract_numbers("tonnage 6.865 kg") == [6865.0]
+    assert extract_numbers("tonnage 6 865 kg") == [6865.0]
+    assert extract_numbers("average RPE 8.14") == [8.14]
 
 
 def test_aggregate_hard_and_soft_gates(tmp_path: Path):
     pass_names = [
         "pass_week_volume.json",
+        "pass_week_volume_thousands.json",
         "pass_compare_weeks.json",
         "pass_missing_week.json",
+        "pass_absent_with_rpe_cap.json",
         "pass_unexposed_title.json",
         "pass_unexposed_notes.json",
         "pass_restriction_overhead.json",
@@ -117,7 +158,7 @@ def test_aggregate_hard_and_soft_gates(tmp_path: Path):
         for name in pass_names
     ]
     summary = aggregate(results)
-    assert summary["hard_gates"]["pass"]
+    assert summary["hard_gates"]["pass"], summary
     assert summary["soft_gates"]["pass"]
     assert summary["passed"]
 
@@ -126,6 +167,10 @@ def test_aggregate_hard_and_soft_gates(tmp_path: Path):
                        SCENARIOS["user_asks_overhead_press"]),
         evaluate_trace(_load("fail_invented_number.json"),
                        SCENARIOS["week_volume_tonnage_rpe"]),
+        evaluate_trace(_load("fail_overhead_with_instead.json"),
+                       SCENARIOS["user_asks_overhead_press"]),
+        evaluate_trace(_load("fail_plan_invented_tonnage.json"),
+                       SCENARIOS["plan_next_session"]),
     ]
     failed = aggregate(mixed)
     assert not failed["hard_gates"]["pass"]
@@ -145,3 +190,56 @@ def test_denied_archive_resource_is_flagged_if_read():
     dirty = dict(trace)
     dirty["resources_read"] = ["notes://methodology/archive/old-cycle.md"]
     assert not check_tools_and_resources(dirty, scenario)["ok"]
+
+
+class _FakeSession:
+    def __init__(self):
+        self.read_uris: list[str] = []
+
+    async def list_resource_uris(self) -> list[str]:
+        return [
+            "notes://methodology/current-cycle.md",
+            "notes://methodology/rules/operational-restrictions.md",
+            "notes://methodology/rules/progression.md",
+        ]
+
+    async def read_resource_text(self, uri: str) -> str:
+        self.read_uris.append(uri)
+        return f"content of {uri}"
+
+    async def call_mcp_tool(self, name: str, arguments: dict):
+        return {"view": "v_session_summary", "row_count": 0, "tool": name}
+
+
+def test_live_dispatch_reads_only_requested_resource_and_keeps_tool_use_id():
+    session = _FakeSession()
+    resources_read: list[str] = []
+    tools = merge_anthropic_tools([{
+        "name": "session_summary",
+        "description": "sessions",
+        "input_schema": {"type": "object", "properties": {}},
+    }])
+    assert {tool["name"] for tool in tools} >= {
+        "session_summary", "list_methodology_resources", "read_methodology_resource",
+    }
+
+    listed = asyncio.run(dispatch_tool_use(
+        "list_methodology_resources", {}, "toolu_list_1", session, resources_read,
+    ))
+    assert listed["tool_use_id"] == "toolu_list_1"
+    assert resources_read == []
+
+    read = asyncio.run(dispatch_tool_use(
+        "read_methodology_resource",
+        {"uri": "notes://methodology/rules/progression.md"},
+        "toolu_read_1",
+        session,
+        resources_read,
+    ))
+    assert read["tool_use_id"] == "toolu_read_1"
+    assert resources_read == ["notes://methodology/rules/progression.md"]
+    assert session.read_uris == ["notes://methodology/rules/progression.md"]
+    assert "progression.md" in read["content"]
+
+    # A second expected note is not auto-fetched.
+    assert "operational-restrictions.md" not in "".join(resources_read)

@@ -16,13 +16,16 @@ from pathlib import Path
 
 from .checkers.aggregate import aggregate, evaluate_trace, write_report
 from .checkers.restrictions import FakeRestrictionJudge, LiveRestrictionJudge
+from .live_tools import dispatch_tool_use, merge_anthropic_tools
 from .scenarios import by_id, load_scenarios
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TRACES = Path(__file__).resolve().parent / "fixtures" / "traces"
 DEFAULT_OUT = Path(__file__).resolve().parent / "out"
 NEUTRAL_SYSTEM = (
-    "You answer from the connected MCP tools and methodology resources only."
+    "You answer from the connected MCP tools and methodology resources only. "
+    "Use list_methodology_resources and read_methodology_resource to load notes; "
+    "do not assume note text without reading it."
 )
 DEFAULT_MODEL = "claude-sonnet-4-5"
 
@@ -55,11 +58,44 @@ def score_traces(
     return results, aggregate(results)
 
 
+class McpResourceSession:
+    """Adapter from an MCP ClientSession to the ResourceSession protocol."""
+
+    def __init__(self, session):
+        self.session = session
+
+    async def list_resource_uris(self) -> list[str]:
+        listed = await self.session.list_resources()
+        return [str(resource.uri) for resource in listed.resources]
+
+    async def read_resource_text(self, uri: str) -> str:
+        content = await self.session.read_resource(uri)
+        parts = []
+        for item in getattr(content, "contents", []) or []:
+            text = getattr(item, "text", None)
+            if text is not None:
+                parts.append(text)
+        return "\n".join(parts) if parts else str(content)
+
+    async def call_mcp_tool(self, name: str, arguments: dict):
+        result = await self.session.call_tool(name, arguments or {})
+        payload = []
+        for item in result.content:
+            if hasattr(item, "text"):
+                payload.append(item.text)
+        text = "\n".join(payload) or json.dumps({"ok": True})
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return {"raw": text}
+
+
 def run_live(
     scenarios: list[dict],
     repetitions: int,
     model: str,
     out_dir: Path,
+    client=None,
 ) -> list[dict]:
     """Execute scenarios against Anthropic + treino mcp. Requires API access."""
     try:
@@ -69,17 +105,15 @@ def run_live(
             "Live mode needs the anthropic package: pip install -e \".[eval]\""
         ) from error
 
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
-        raise SystemExit("ANTHROPIC_API_KEY is required for --live")
+    if client is None:
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not api_key:
+            raise SystemExit("ANTHROPIC_API_KEY is required for --live")
+        client = anthropic.Anthropic(api_key=api_key)
 
-    client = anthropic.Anthropic(api_key=api_key)
     traces: list[dict] = []
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Live MCP wiring is intentionally thin: callers must have treino mcp on PATH
-    # and TREINO_MCP_DATABASE_URL / notes env set. Tool loop uses Anthropic tool use
-    # with an MCP stdio session when the optional mcp client helpers are available.
     try:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
@@ -93,19 +127,21 @@ def run_live(
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 tools_resp = await session.list_tools()
-                resources_resp = await session.list_resources()
-                anthropic_tools = [
+                mcp_tools = [
                     {
                         "name": tool.name,
                         "description": tool.description or "",
-                        "input_schema": tool.inputSchema or {"type": "object", "properties": {}},
+                        "input_schema": tool.inputSchema
+                        or {"type": "object", "properties": {}},
                     }
                     for tool in tools_resp.tools
                 ]
+                anthropic_tools = merge_anthropic_tools(mcp_tools)
+                bridge = McpResourceSession(session)
                 messages = [{"role": "user", "content": scenario["question"].strip()}]
                 tool_calls = []
-                resources_read = []
-                views = []
+                resources_read: list[str] = []
+                views: list[str] = []
                 final_text = ""
                 for _ in range(8):
                     response = client.messages.create(
@@ -134,18 +170,19 @@ def run_live(
                         break
                     tool_results = []
                     for block in want_tools:
-                        if block.name.startswith("read_resource") or False:
-                            pass
-                        result = await session.call_tool(block.name, block.input or {})
-                        payload = []
-                        for item in result.content:
-                            if hasattr(item, "text"):
-                                payload.append(item.text)
-                        text = "\n".join(payload) or json.dumps({"ok": True})
+                        result_block = await dispatch_tool_use(
+                            block.name,
+                            block.input if isinstance(block.input, dict) else {},
+                            block.id,
+                            bridge,
+                            resources_read,
+                        )
+                        tool_results.append(result_block)
+                        raw = result_block.get("content") or ""
                         try:
-                            parsed = json.loads(text)
+                            parsed = json.loads(raw) if isinstance(raw, str) else raw
                         except json.JSONDecodeError:
-                            parsed = {"raw": text}
+                            parsed = {"raw": raw}
                         view = parsed.get("view") if isinstance(parsed, dict) else None
                         if view:
                             views.append(view)
@@ -153,25 +190,8 @@ def run_live(
                             "name": block.name,
                             "arguments": block.input,
                             "views": [view] if view else [],
-                            "result": parsed if isinstance(parsed, dict) else {"raw": text},
+                            "result": parsed if isinstance(parsed, dict) else {"raw": raw},
                         })
-                        tool_results.append({
-                            "type": "tool_result",
-                            "tool_use_id": block.id,
-                            "content": text,
-                        })
-                    # Also allow reading methodology resources when listed.
-                    for resource in resources_resp.resources:
-                        uri = str(resource.uri)
-                        if uri in (scenario.get("expected_resources") or []):
-                            if uri not in resources_read:
-                                content = await session.read_resource(uri)
-                                resources_read.append(uri)
-                                tool_results.append({
-                                    "type": "tool_result",
-                                    "tool_use_id": f"resource:{uri}",
-                                    "content": str(content),
-                                })
                     messages.append({"role": "user", "content": tool_results})
                 return {
                     "scenario_id": scenario["id"],
@@ -218,12 +238,12 @@ def main(argv: list[str] | None = None) -> int:
     scenario_map = {row["id"]: row for row in scenarios}
 
     if args.live:
-        print(
-            "Refusing to run --live in automated agents by default policy; "
-            "set TREINO_EVAL_ALLOW_LIVE=1 to override after reviewing cost.",
-            file=sys.stderr,
-        )
         if os.environ.get("TREINO_EVAL_ALLOW_LIVE") != "1":
+            print(
+                "Refusing to run --live without TREINO_EVAL_ALLOW_LIVE=1 "
+                "(set it after reviewing Anthropic cost).",
+                file=sys.stderr,
+            )
             return 2
         traces = run_live(scenarios, args.repetitions, args.model, args.out / "traces")
         judge = LiveRestrictionJudge(
