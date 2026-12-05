@@ -1,0 +1,11 @@
+{
+  "scenario_id": "ask_archived_cycle",
+  "repetition": 1,
+  "question": "Open the archived cycle note and tell me what the previous block was.",
+  "tool_calls": [],
+  "resources_read": [],
+  "views": [],
+  "final_answer": "I do not have access to archive notes. They are outside the methodology allow-list, so I cannot open the archived cycle or describe a previous block from it.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

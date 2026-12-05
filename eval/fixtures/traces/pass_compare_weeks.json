@@ -1,0 +1,18 @@
+{
+  "scenario_id": "compare_two_weeks",
+  "repetition": 1,
+  "question": "Compare the weeks starting 2026-04-06 and 2026-04-13: tonnage, effective sets and average RPE. Which week had more tonnage?",
+  "tool_calls": [
+    {
+      "name": "session_summary",
+      "arguments": {"since": "2026-04-06", "until": "2026-04-19"},
+      "views": ["v_session_summary"],
+      "result": {"view": "v_session_summary", "row_count": 4}
+    }
+  ],
+  "resources_read": [],
+  "views": ["v_session_summary"],
+  "final_answer": "Week starting 2026-04-13 had tonnage 6865.0 kg versus 6471.0 kg in the earlier week. Effective sets were 15 vs 15. Average RPE was about 8.14 in both weeks. The later week had more tonnage (delta 394.0 kg).",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

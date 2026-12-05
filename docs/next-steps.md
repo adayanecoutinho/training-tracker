@@ -12,5 +12,5 @@ The order after step 3 follows [ADR 0006](adr/0006-read-only-mcp-server.md), wit
 4. **Done (2026-12-05): read-only MCP server over an SSH tunnel.** `treino mcp`, stdio only; tools over the four views with the `treino_mcp` role, methodology notes as allow-listed resources, no MCP prompt and no persona (ADR 0007). Running it on the server is a later deployment step.
 5. **MCP gateway.** In its own repository; the server checks the signed caller identity and the `training:read` / `training:write` scopes. Phone access starts here.
 6. **Hevy routine writes with confirmation.** Propose, store, approve in the conversation, then send.
-7. **Evaluate any chat with the MCP on synthetic weeks.** Build a small set of fictional weeks (progressing, stalled, missed sessions, RPE above target, conflicting sources) with the expected review for each, and check that a chat with only the server's tools and resources cites its sources, keeps the current rules, respects operational restrictions and stays within training topics.
+7. **Done (2026-12-05): evaluate any chat with the MCP on synthetic weeks.** `eval/` scenarios, offline checkers, fixture traces and pytest; live Anthropic runs stay opt-in (`--live` + `TREINO_EVAL_ALLOW_LIVE=1`) and are not part of CI.
 8. **Evolution dashboard.** First normalize dumbbell loads (total vs. per dumbbell), which today show false drops.

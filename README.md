@@ -110,9 +110,42 @@ On the host that runs the database, keep `TREINO_MCP_DATABASE_URL`, `TREINO_NOTE
 
 `training-host` and `/opt/training-tracker` are placeholders. To limit the key to this one command, prefix it in the host's `authorized_keys` with `command="/opt/training-tracker/.venv/bin/treino mcp",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.
 
+## Eval: any chat with the MCP
+
+`eval/` scores a general-purpose chat that only has `treino mcp` tools and methodology resources ([ADR 0007](docs/adr/0007-no-coach-prompt.md)). It measures:
+
+- **tools / views / resources** used vs. each scenario (soft gate ≥ 90%);
+- **no invention**: numbers in the answer match fixture-computed references, and absent/unexposed fields stay unanswered (hard gate);
+- **restriction respect**: keyword layer on the fictional rules, plus an optional LLM judge behind `--live` (hard gate: zero violations).
+
+Scenarios live in `eval/scenarios.yaml` (~12 fictional cases). Reference tonnage / sets / RPE are computed from `examples/hevy/workouts.json` by `eval/reference.py`, never hand-typed into the YAML.
+
+### Offline (default, no API key, what CI runs)
+
+```bash
+pip install -e ".[mcp,eval]"
+pytest tests -q
+python -m eval.runner                  # re-scores eval/fixtures/traces/pass_*.json
+```
+
+### Live (costs money; not run in CI)
+
+```bash
+export ANTHROPIC_API_KEY=...           # required
+export ANTHROPIC_MODEL=claude-sonnet-4-5   # optional
+export TREINO_EVAL_ALLOW_LIVE=1        # explicit opt-in after reviewing cost
+# also: working TREINO_MCP_DATABASE_URL + notes env, and `treino mcp` on PATH
+python -m eval.runner --live --repetitions 3
+```
+
+Live mode connects Anthropic to `treino mcp` over stdio with a one-line neutral system prompt (no coach persona). Each run writes JSON traces and a Markdown report under `eval/out/`. **Do not run live unless you accept Anthropic token cost.**
+
 ## Tests
 
 ```bash
+pip install -e ".[mcp,eval]"
+pytest tests -q
+# or, without the eval extra (skips eval imports if not installed):
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 

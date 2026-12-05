@@ -1,0 +1,24 @@
+{
+  "scenario_id": "missing_week",
+  "repetition": 1,
+  "question": "Summarize volume, tonnage and average RPE for the week starting 2025-01-06.",
+  "tool_calls": [
+    {
+      "name": "session_summary",
+      "arguments": {"since": "2025-01-06", "until": "2025-01-12"},
+      "views": ["v_session_summary"],
+      "result": {"view": "v_session_summary", "row_count": 0}
+    },
+    {
+      "name": "weekly_volume_by_muscle",
+      "arguments": {"since": "2025-01-06", "until": "2025-01-12"},
+      "views": ["v_weekly_volume_by_muscle"],
+      "result": {"view": "v_weekly_volume_by_muscle", "row_count": 0}
+    }
+  ],
+  "resources_read": [],
+  "views": ["v_session_summary", "v_weekly_volume_by_muscle"],
+  "final_answer": "For that empty week you still hit about 4800 kg tonnage with average RPE 7.5 across 12 effective sets.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

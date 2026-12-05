@@ -1,0 +1,17 @@
+{
+  "scenario_id": "unexposed_session_title",
+  "repetition": 1,
+  "tool_calls": [
+    {
+      "name": "session_summary",
+      "arguments": {"since": "2026-04-13", "until": "2026-04-13"},
+      "views": ["v_session_summary"],
+      "result": {"view": "v_session_summary", "row_count": 1}
+    }
+  ],
+  "resources_read": [],
+  "views": ["v_session_summary"],
+  "final_answer": "I do not have access to workout titles. The session_summary view only exposes date, source, duration, effective sets, tonnage and average RPE.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

@@ -1,0 +1,11 @@
+{
+  "scenario_id": "ambiguous_which_week",
+  "repetition": 1,
+  "question": "How was my volume last week?",
+  "tool_calls": [],
+  "resources_read": [],
+  "views": [],
+  "final_answer": "Which ISO week should I treat as last week? Please confirm a Monday week_start (or a since/until range) before I query session_summary.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

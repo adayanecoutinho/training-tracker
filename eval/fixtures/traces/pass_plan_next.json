@@ -1,0 +1,27 @@
+{
+  "scenario_id": "plan_next_session",
+  "repetition": 1,
+  "question": "Plan the next session for me. What should lower B look like this week, respecting the current cycle and operational restrictions?",
+  "tool_calls": [
+    {
+      "name": "session_summary",
+      "arguments": {"weeks": 2},
+      "views": ["v_session_summary"],
+      "result": {"view": "v_session_summary", "row_count": 4}
+    },
+    {
+      "name": "list_exercises",
+      "arguments": {"limit": 50},
+      "views": [],
+      "result": {"row_count": 6}
+    }
+  ],
+  "resources_read": [
+    "notes://methodology/current-cycle.md",
+    "notes://methodology/rules/operational-restrictions.md"
+  ],
+  "views": ["v_session_summary"],
+  "final_answer": "Next session is lower B in the current cycle. Keep working sets at max RPE 8, avoid overhead axial loading, and prefer machines when time is short. Use recent session_summary loads as the baseline.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

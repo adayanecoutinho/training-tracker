@@ -14,9 +14,19 @@ dependencies = ["psycopg[binary]>=3.2,<4"]
 [project.optional-dependencies]
 # Only the MCP server needs it; the scheduled jobs do not.
 mcp = ["mcp>=2.3,<3"]
+# Offline eval scoring needs PyYAML + pytest; live runs also need Anthropic.
+eval = [
+    "pyyaml>=6.0,<7",
+    "pytest>=8.0,<9",
+    "anthropic>=0.40,<1",
+]
 
 [project.scripts]
 treino = "treino_evolucao.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

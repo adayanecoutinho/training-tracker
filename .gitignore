@@ -4,6 +4,8 @@
 data/
 reports/
 routines/
+eval/out/*
+!eval/out/.gitkeep
 *.db
 __pycache__/
 .venv/
