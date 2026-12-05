@@ -25,6 +25,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.parse("aliases", "apply").action, "apply")
         self.assertEqual(self.parse("setup", "strava").source, "strava")
         self.assertEqual(self.parse("job", "sync").name, "sync")
+        self.assertEqual(self.parse("mcp").command, "mcp")
+        self.assertEqual(self.parse("setup", "mcp-role").source, "mcp-role")
+
+    def test_setup_mcp_role_never_prints_a_short_password(self):
+        err = io.StringIO()
+        with patch.dict("os.environ", {"TREINO_MCP_PASSWORD": "curta"}), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["setup", "mcp-role"]), 1)
+        self.assertNotIn("curta", err.getvalue())
 
     def test_report_keeps_the_old_arguments(self):
         args = self.parse("report", "--weeks", "8")

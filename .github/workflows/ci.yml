@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the package
-        run: pip install -e .
+        run: pip install -e ".[mcp]"
       - name: Run unit tests (no network, no database)
         run: python -m unittest discover -s tests -p "test_*.py" -v
       - name: CLI entry point
@@ -46,8 +46,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the package
-        run: pip install -e .
-      - name: Quick start (migrations, imports twice, verify)
+        run: pip install -e ".[mcp]"
+      - name: Quick start, read-only role and MCP server over stdio
         run: python -m unittest discover -s tests -p "test_database.py" -v
       - name: Old script names on the same database
         env:

@@ -33,6 +33,9 @@ flowchart LR
     V --> CHK[verify.py<br/>independent recount]
     V --> R[report.py / load_steps.py<br/>weekly report]
     R --> C[AI chat<br/>reads the report and the<br/>methodology notes read-only]
+    V -->|read-only role| M[treino mcp<br/>MCP server, stdio]
+    N[Methodology notes<br/>allow-list] --> M
+    M -->|SSH, no public port| C
     J[job.py<br/>scheduler] -.runs.-> ETL
     J -.runs.-> R
     J -.ping start/success/fail.-> HC[External health check]
@@ -71,15 +74,51 @@ With real accounts: copy `.env.example` to `.env`, fill `HEVY_API_KEY` (and `STR
 
 The code lives in the `src/treino_evolucao/` package. During the transition the old scripts at the root (`python sync.py`, `python job.py sync`, `python report.py --weeks 8`, ...) are thin wrappers over the same modules and behave exactly as before, so existing schedules keep working without installing the package. `treino --help` lists every subcommand; errors exit with code 1 and a one-line message (`--debug` shows the traceback).
 
+## Read-only MCP server
+
+`treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. It speaks stdio only: it opens no port, and a client reaches it by running it over SSH. There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
+
+- **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises`. Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text.
+- **Resources:** the methodology notes in `TREINO_NOTES_DIR` that match the allow-list `TREINO_NOTES_ALLOW` (default `rules/*.md,current-cycle.md`). Archive, inbox, log and health paths are refused even if a pattern matches them. Each note starts with the time it was last updated.
+- **No health-profile tool.**
+
+Try it with the fictional data after the quick start:
+
+```bash
+pip install -e ".[mcp]"
+export TREINO_MCP_PASSWORD='<at least 16 characters>'
+treino init-db                            # creates the treino_mcp role (SELECT on the views only)
+treino setup mcp-role                     # sets its password from TREINO_MCP_PASSWORD
+export TREINO_MCP_DATABASE_URL="postgresql://treino_mcp:${TREINO_MCP_PASSWORD}@127.0.0.1:5432/postgres"
+npx @modelcontextprotocol/inspector treino mcp   # or any MCP client that launches a command
+```
+
+### Over an SSH tunnel
+
+On the host that runs the database, keep `TREINO_MCP_DATABASE_URL`, `TREINO_NOTES_DIR` and `TREINO_NOTES_ALLOW` in the project's `.env` (never the admin `DATABASE_URL` for this). On the client, the MCP server command is `ssh`, so stdio travels inside the SSH session and nothing listens on a port:
+
+```json
+{
+  "mcpServers": {
+    "training": {
+      "command": "ssh",
+      "args": ["-T", "training-host", "/opt/training-tracker/.venv/bin/treino", "mcp"]
+    }
+  }
+}
+```
+
+`training-host` and `/opt/training-tracker` are placeholders. To limit the key to this one command, prefix it in the host's `authorized_keys` with `command="/opt/training-tracker/.venv/bin/treino mcp",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.
+
 ## Tests
 
 ```bash
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-The tests live in `tests/` and need no network and no database (install the package first, `pip install -e .`). CI runs them plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push.
+The tests live in `tests/` and need no network and no database (install the package first, `pip install -e ".[mcp]"`; without the extra the MCP server tests are skipped). CI runs them plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push.
 
-The database test (`tests/test_database.py`) runs the fictional quick start (migrations, imports twice with unchanged counts, `verify`, reports) through `treino`. It runs only when `TREINO_TEST_DATABASE_URL` points to a Postgres server where the user can create databases: it creates a database with a random name, uses it and drops it, so no existing database is touched. CI runs it against a `postgres:17` service container, and then the same steps with the old script names.
+The database test (`tests/test_database.py`) runs the fictional quick start (migrations, imports twice with unchanged counts, `verify`, reports) through `treino`, then checks that the `treino_mcp` role can read the four views and nothing else, and calls every MCP tool through `treino mcp` over stdio. It runs only when `TREINO_TEST_DATABASE_URL` points to a Postgres server where the user can create databases: it creates a database with a random name, uses it and drops it, so no existing database is touched. CI runs it against a `postgres:17` service container, and then the same steps with the old script names.
 
 ```bash
 TREINO_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres \

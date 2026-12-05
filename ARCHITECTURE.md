@@ -15,6 +15,7 @@ The code is the `treino_evolucao` package in `src/treino_evolucao/`; the module 
 | Verification | `verify.py` | Recompute view results independently and compare. |
 | Reports | `report.py`, `load_steps.py` | Descriptive weekly report and observed load steps per exercise. No recommendations. |
 | Scheduling | `job.py`, `Dockerfile` | Run the `sync` and `relatorio` jobs and ping an external health check. |
+| MCP server | `mcp_server.py`, `mcp_data.py`, `mcp_notes.py`, `mcp_role.py` | `treino mcp`: read-only MCP server over stdio. Tools over the four views through the `treino_mcp` role; methodology notes as resources through an allow-list. No prompt, no persona, no port. |
 | Coach (history) | `agents/coach.md` | Former prompt of an external coach bot. Not used: a chat gets context, not a persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)). |
 
 ## Data flow
@@ -25,7 +26,7 @@ The code is the `treino_evolucao` package in `src/treino_evolucao/`; the module 
 4. **Catalogue.** `apply_aliases.py` applies the reviewed CSV and merges exercises that share a canonical name, re-pointing their sets.
 5. **Analytics.** Views compute effective sets (everything except warm-ups), tonnage, average RPE, weekly volume per muscle (primary 1, each distinct secondary 0.5), best set by Epley e1RM and weekly cardio. Soft-deleted workouts are excluded.
 6. **Report.** `report.py` reads `v_session_summary`, `v_exercise_progression` and `v_weekly_cardio` (plus a few direct queries on the tables), `load_steps.py` aggregates `sets` directly, and both write markdown to `reports/`.
-7. **Chat.** An AI chat reads the latest report and the methodology notes, read-only. The former coach bot that wrote reviews to an inbox is discontinued.
+7. **Chat.** An AI chat reads the views and the methodology notes through `treino mcp`, read-only (see below). The former coach bot that wrote reviews to an inbox is discontinued.
 
 ## Idempotency and deduplication
 
@@ -46,11 +47,21 @@ The code is the `treino_evolucao` package in `src/treino_evolucao/`; the module 
 
 When the data moved between databases, per-table counts were compared between source and target: 152 workouts, 3,031 sets, 488 exercises and 101 cardio sessions, all matching.
 
-The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client, the fictional examples, the CLI and the root wrappers, with no network and no database. `tests/test_database.py` runs the fictional quick start against a throwaway Postgres database; CI runs it on every push with a Postgres service container.
+The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client, the fictional examples, the CLI and the root wrappers, with no network and no database. `tests/test_database.py` runs the fictional quick start against a throwaway Postgres database, checks the `treino_mcp` role privileges and calls every MCP tool over stdio; CI runs it on every push with a Postgres service container. `tests/test_mcp_*.py` cover the allow-list with the fictional notes in `examples/notes/`, the selected columns and the in-memory server.
 
 ## Scheduled job and monitoring
 
 `job.py sync` runs `sync.py` then `sync_strava.py`; `job.py relatorio` runs `report.py --weeks 8` then `load_steps.py`. Each job pings `<url>/start`, then `<url>` on success or `<url>/fail` with only the step name and exit code. The URL comes from the environment and is never printed; a failed ping never fails the job; a failed step stops the job with its exit code. A missed or failed run is therefore visible from outside, through the health-check service.
+
+## MCP server
+
+`treino mcp` ([ADR 0006](docs/adr/0006-read-only-mcp-server.md), without a persona per [ADR 0007](docs/adr/0007-no-coach-prompt.md)) uses the official MCP Python SDK with the stdio transport only. A client launches it through SSH (`ssh -T <host> treino mcp`), so the stdio stream travels inside the SSH session and no port is opened; the README shows the client configuration and an `authorized_keys` restriction.
+
+- **Data.** `mcp_data.py` connects with `TREINO_MCP_DATABASE_URL`, the URL of the `treino_mcp` role, never the admin `DATABASE_URL`. The migration `20261205090000_mcp_readonly_role.sql` creates the role with `SELECT` on the four views only, `default_transaction_read_only` and a statement timeout; the views run with their owner's rights, so the role has no access to the tables. `treino setup mcp-role` sets its password from `TREINO_MCP_PASSWORD`. Each tool selects a fixed list of columns: numbers, dates, canonical exercise names and states. Workout titles, session notes and every other free-text field are never selected. The connection is also opened read-only on the client side.
+- **Context, not a persona.** Tool descriptions and results state the view, units, source and `data_through` (the most recent date in the view). There is no MCP prompt.
+- **Methodology.** `mcp_notes.py` serves the notes in `TREINO_NOTES_DIR` that match `TREINO_NOTES_ALLOW` (default `rules/*.md,current-cycle.md`) as `notes://methodology/<path>` resources. It refuses archive, inbox and log folders and any path with "saude" or "health", even when a pattern matches them, plus non-Markdown files, links that leave the folder and files over 256 KB. Each note starts with its last update time.
+- **No health profile.** There is no tool for it.
+- **Errors and logs.** Tool errors are fixed messages (missing configuration, invalid date, query failed with the exception type). No URL, argument, note name or content is logged.
 
 ## Guardrails expected of a chat
 
