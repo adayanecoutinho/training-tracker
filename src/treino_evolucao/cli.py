@@ -28,7 +28,7 @@ COMMANDS = {
     "load-steps": ("load_steps", "degraus de carga por exercício em reports/"),
 }
 ALIASES = {"generate": "generate_aliases", "apply": "apply_aliases"}
-SETUP = {"strava": "strava_auth"}
+SETUP = {"strava": "strava_auth", "mcp-role": "mcp_role"}
 
 
 def _module(name):
@@ -55,6 +55,8 @@ def build_parser():
     setup = sub.add_parser("setup", help="configuração única de uma fonte")
     setup.add_argument("source", choices=sorted(SETUP))
 
+    sub.add_parser("mcp", help="servidor MCP só leitura em stdio (para túnel SSH; sem porta)")
+
     from .job import JOBS  # só stdlib; barato de importar
 
     job = sub.add_parser("job", help="tarefa agendada com aviso ao health check")
@@ -69,6 +71,8 @@ def dispatch(args):
         return _module(SETUP[args.source]).main()
     if args.command == "job":
         return _module("job").run(args.name)
+    if args.command == "mcp":
+        return _module("mcp_server").main()
     module = _module(args.module)
     if getattr(args, "with_args", False):
         return module.run(args)

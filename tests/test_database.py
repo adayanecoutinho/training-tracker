@@ -6,7 +6,10 @@ nome aleatório, roda tudo nele e apaga no fim: nenhum banco existente é tocado
 Os dados são os fictícios de examples/.
 """
 
+import asyncio
+import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -48,10 +51,14 @@ class QuickStartDatabaseTests(unittest.TestCase):
         with cls.psycopg.connect(SERVER_URL, autocommit=True) as conn:
             conn.execute(f'DROP DATABASE IF EXISTS "{cls.dbname}" WITH (FORCE)')
 
-    def treino(self, *args):
-        env = {**os.environ, "DATABASE_URL": self.url, "TREINO_ROOT": str(self.root),
-               "OBSIDIAN_LOGS_DIR": str(self.root / "examples" / "obsidian"),
-               "PYTHONIOENCODING": "utf-8"}
+    def env(self, **extra):
+        return {**os.environ, "DATABASE_URL": self.url, "TREINO_ROOT": str(self.root),
+                "OBSIDIAN_LOGS_DIR": str(self.root / "examples" / "obsidian"),
+                "TREINO_NOTES_DIR": str(self.root / "examples" / "notes"),
+                "PYTHONIOENCODING": "utf-8", **extra}
+
+    def treino(self, *args, **extra):
+        env = self.env(**extra)
         result = subprocess.run([sys.executable, "-m", "treino_evolucao", *args],
                                 env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, f"treino {' '.join(args)}:\n{result.stderr}")
@@ -84,6 +91,57 @@ class QuickStartDatabaseTests(unittest.TestCase):
         self.treino("report", "--all")
         self.treino("load-steps")
         self.assertTrue(list((self.root / "reports").glob("relatorio-*.md")))
+
+        self.check_mcp_read_only_role()
+
+    def check_mcp_read_only_role(self):
+        from psycopg import errors
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+        password = secrets.token_urlsafe(24)
+        out = self.treino("setup", "mcp-role", TREINO_MCP_PASSWORD=password)
+        self.assertNotIn(password, out)
+        params = conninfo_to_dict(self.url)
+        params.update(user="treino_mcp", password=password)
+        mcp_url = make_conninfo(**params)
+
+        with self.psycopg.connect(mcp_url, autocommit=True) as conn:
+            for view in VIEWS:
+                conn.execute(f"SELECT * FROM {view} LIMIT 1")
+            for statement in ("SELECT * FROM workouts LIMIT 1", "SELECT * FROM sync_state",
+                              "DELETE FROM workouts", "CREATE TABLE x (id int)"):
+                with self.assertRaises((errors.InsufficientPrivilege, errors.ReadOnlySqlTransaction),
+                                       msg=statement):
+                    conn.execute(statement)
+
+        try:
+            from mcp.client import Client
+            from mcp.client.stdio import StdioServerParameters
+        except ImportError:
+            self.skipTest("SDK mcp não instalado: o servidor por stdio não foi testado")
+        server = StdioServerParameters(
+            command=sys.executable, args=["-m", "treino_evolucao", "mcp"],
+            env=self.env(TREINO_MCP_DATABASE_URL=mcp_url, DATABASE_URL=""))
+
+        async def run():
+            async with Client(server) as client:
+                tools = {t.name for t in (await client.list_tools()).tools}
+                results = {name: await client.call_tool(name, {"since": "2000-01-01"})
+                           for name in ("session_summary", "weekly_volume_by_muscle",
+                                        "exercise_progression", "weekly_cardio")}
+                results["list_exercises"] = await client.call_tool("list_exercises", {})
+                resources = (await client.list_resources()).resources
+                return tools, results, resources
+
+        tools, results, resources = asyncio.run(run())
+        self.assertEqual(len(tools), 5)
+        for name, result in results.items():
+            self.assertFalse(result.is_error, f"{name}: {result.content[0].text}")
+            payload = json.loads(result.content[0].text)
+            self.assertNotIn("title", json.dumps(payload["rows"]))
+        sessions = json.loads(results["session_summary"].content[0].text)
+        self.assertEqual(sessions["row_count"], self.counts()["v_session_summary"])
+        self.assertEqual(len(resources), 4)
 
 
 if __name__ == "__main__":

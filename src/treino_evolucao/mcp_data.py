@@ -1,0 +1,166 @@
+"""Consultas só leitura sobre as quatro visões, para o servidor MCP.
+
+Cada ferramenta lê uma visão com uma lista fixa de colunas: números, datas,
+nomes de exercício e estados. Título do treino, notas de sessão e qualquer
+outro texto livre nunca são selecionados. A conexão usa um papel Postgres
+que só tem SELECT nas visões (migration 20261205090000) e a URL vem de
+TREINO_MCP_DATABASE_URL, nunca do código.
+"""
+
+import os
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+from .env import load_env
+
+URL_VAR = "TREINO_MCP_DATABASE_URL"
+MAX_ROWS = 1000
+MAX_WEEKS = 520
+
+
+@dataclass(frozen=True)
+class View:
+    name: str
+    columns: tuple[str, ...]
+    date_column: str
+    order: str
+    units: dict
+    source: str
+
+
+VIEWS = {
+    "session_summary": View(
+        name="v_session_summary",
+        columns=("date", "source", "duration_minutes", "effective_sets", "tonnage_kg", "avg_rpe"),
+        date_column="date",
+        order="date",
+        units={"date": "local date (America/Sao_Paulo)", "duration_minutes": "minutes",
+               "effective_sets": "sets, warm-ups excluded", "tonnage_kg": "kg (weight x reps, all sets)",
+               "avg_rpe": "RPE 1-10, warm-ups excluded", "source": "hevy | obsidian"},
+        source="Hevy workouts (sync) and old Obsidian logs; soft-deleted workouts excluded",
+    ),
+    "weekly_volume_by_muscle": View(
+        name="v_weekly_volume_by_muscle",
+        columns=("week_start", "iso_week", "muscle", "effective_sets"),
+        date_column="week_start",
+        order="week_start, muscle",
+        units={"week_start": "Monday of the ISO week", "effective_sets":
+               "sets: primary muscle 1, each distinct secondary muscle 0.5, warm-ups excluded"},
+        source="Hevy and Obsidian sets joined with the exercise catalogue muscles",
+    ),
+    "exercise_progression": View(
+        name="v_exercise_progression",
+        columns=("date", "canonical_name", "best_weight_kg", "best_reps", "best_e1rm",
+                 "max_weight_kg", "reps_at_max_weight"),
+        date_column="date",
+        order="date, canonical_name",
+        units={"best_weight_kg": "kg of the set with the best e1RM", "best_e1rm":
+               "kg, Epley estimate weight x (1 + reps / 30)", "max_weight_kg": "kg, heaviest set",
+               "canonical_name": "canonical exercise name (reviewed alias file)"},
+        source="best set per exercise and workout, warm-ups excluded",
+    ),
+    "weekly_cardio": View(
+        name="v_weekly_cardio",
+        columns=("week_start", "sessions", "sessions_20min", "minutes", "km"),
+        date_column="week_start",
+        order="week_start",
+        units={"week_start": "Monday of the week", "sessions_20min": "sessions with >= 20 min moving",
+               "minutes": "moving time, minutes", "km": "distance, km"},
+        source="Strava activities (summary fields only); Hevy copies in Strava are skipped",
+    ),
+}
+
+FORBIDDEN_COLUMNS = {"title", "notes", "note", "description", "name", "comment"}
+
+
+class ConfigError(RuntimeError):
+    """Configuração ausente; a mensagem nunca contém a URL."""
+
+
+def connect_readonly():
+    import psycopg
+
+    load_env()
+    url = os.environ.get(URL_VAR, "").strip()
+    if not url:
+        raise ConfigError(f"{URL_VAR} não definida (URL do papel só leitura)")
+    conn = psycopg.connect(url, connect_timeout=10)
+    conn.read_only = True
+    conn.execute("SET statement_timeout = '10s'")
+    return conn
+
+
+def _jsonable(value):
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    return value
+
+
+def _day(value, label):
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        # Sem ecoar o valor recebido: mensagens de erro podem ir para logs.
+        raise ValueError(f"{label} must be a YYYY-MM-DD date") from None
+
+
+def period(weeks=None, since=None, until=None, today=None):
+    """Recorte de datas: `since`/`until` explícitos ou as últimas `weeks` semanas (padrão 8)."""
+    today = today or date.today()
+    until_date = _day(until, "until") if until else None
+    if since:
+        since_date = _day(since, "since")
+    else:
+        weeks = 8 if weeks is None else int(weeks)
+        if not 1 <= weeks <= MAX_WEEKS:
+            raise ValueError(f"weeks must be between 1 and {MAX_WEEKS}")
+        since_date = (until_date or today) - timedelta(weeks=weeks)
+    if until_date and until_date < since_date:
+        raise ValueError("until is before since")
+    return since_date, until_date
+
+
+def query_view(conn, key, since_date, until_date=None, exercise=None, limit=MAX_ROWS):
+    view = VIEWS[key]
+    limit = max(1, min(int(limit), MAX_ROWS))
+    where, params = [f"{view.date_column} >= %s"], [since_date]
+    if until_date:
+        where.append(f"{view.date_column} <= %s")
+        params.append(until_date)
+    if exercise:
+        where.append("lower(canonical_name) = lower(%s)")
+        params.append(exercise)
+    sql = (f"SELECT {', '.join(view.columns)} FROM {view.name} WHERE {' AND '.join(where)} "
+           f"ORDER BY {view.order} LIMIT %s")
+    rows = conn.execute(sql, [*params, limit + 1]).fetchall()
+    through = conn.execute(f"SELECT max({view.date_column}) FROM {view.name}").fetchone()[0]
+    truncated = len(rows) > limit
+    rows = rows[:limit]
+    return {
+        "view": view.name,
+        "source": view.source,
+        "units": view.units,
+        "period": {"from": since_date.isoformat(), "to": until_date.isoformat() if until_date else None},
+        "data_through": _jsonable(through),
+        "data_through_meaning": "date of the most recent record in the whole view (last sync that brought data)",
+        "row_count": len(rows),
+        "truncated": truncated,
+        "rows": [dict(zip(view.columns, map(_jsonable, row))) for row in rows],
+    }
+
+
+def list_exercises(conn):
+    rows = conn.execute(
+        "SELECT canonical_name, count(*), min(date), max(date) FROM v_exercise_progression "
+        "GROUP BY canonical_name ORDER BY count(*) DESC, canonical_name"
+    ).fetchall()
+    return {
+        "view": "v_exercise_progression",
+        "source": VIEWS["exercise_progression"].source,
+        "row_count": len(rows),
+        "rows": [{"canonical_name": name, "sessions": count, "first_date": _jsonable(first),
+                  "last_date": _jsonable(last)} for name, count, first, last in rows],
+    }
