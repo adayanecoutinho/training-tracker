@@ -63,7 +63,7 @@ O schema mora nas migrations em `supabase/migrations/` (SQL puro, fonte única; 
 
 **Imagem** (`Dockerfile`): Python + psycopg, sem porta, usuário sem privilégio; o processo principal só mantém o container vivo e os scripts rodam como tarefas agendadas. O healthcheck só confere que o Python e as dependências carregam, sem testar o banco. O `strava_tokens.json` é gravado com permissão 600. `init_db.py` aplica as migrations num Postgres sem Supabase.
 
-**Agente coach** (`agents/coach.md`): prompt do agente (identidade, fontes em ordem, limites, rotinas, formato para celular). Não copia regras: aponta para as notas de metodologia, só leitura, e escreve apenas na inbox.
+**Agente coach** (`agents/coach.md`): histórico, sem uso ([ADR 0007](adr/0007-no-coach-prompt.md)). Era o prompt de um bot externo, que foi descontinuado; o servidor MCP não terá persona, só contexto.
 
 **Apoio:** `env.py`, `db.py`, `hevy.py`, `strava_client.py`, testes em `test_*.py`. `migrate_to_supabase.py` copia dados entre dois Postgres locais.
 
