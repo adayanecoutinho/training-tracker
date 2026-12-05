@@ -8,7 +8,7 @@ import urllib.error
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import job
+from treino_evolucao import job
 
 URL = "https://hc-ping.example/test"
 

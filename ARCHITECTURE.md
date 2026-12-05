@@ -2,8 +2,11 @@
 
 ## Components
 
+The code is the `treino_evolucao` package in `src/treino_evolucao/`; the module names below are files in that package. `cli.py` is the single entry point (`treino <subcommand>`), and the scripts with the same names at the repository root are thin wrappers kept during the transition.
+
 | Component | Files | Role |
 |---|---|---|
+| Entry point | `cli.py`, `pyproject.toml` | `treino` command: one subcommand per job, shared argument parsing, error output and exit codes (0 ok, 1 failure, 2 usage). |
 | Source clients | `hevy.py`, `strava_client.py`, `strava_auth.py`, `obsidian_parser.py` | Read-only access to the Hevy API, the Strava API (OAuth on loopback, auto refresh, rate-limit aware) and the Obsidian markdown logs. |
 | Configuration | `env.py`, `db.py`, `history_config.py` | Load `.env` with the stdlib; connect to Postgres through `DATABASE_URL`; define the start of comparable history (`TRAINING_HISTORY_START`). |
 | Importers | `dump.py`, `import_hevy.py`, `sync.py`, `sync_strava.py`, `import_obsidian.py` | Full backup, incremental sync and log import, all idempotent. |
@@ -43,7 +46,7 @@
 
 When the data moved between databases, per-table counts were compared between source and target: 152 workouts, 3,031 sets, 488 exercises and 101 cardio sessions, all matching.
 
-The unit tests (`test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client and the fictional examples, with no network and no database.
+The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client, the fictional examples, the CLI and the root wrappers, with no network and no database.
 
 ## Scheduled job and monitoring
 

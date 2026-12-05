@@ -39,6 +39,8 @@ O schema mora nas migrations em `supabase/migrations/` (SQL puro, fonte única; 
 
 ## Scripts
 
+O código mora no pacote `src/treino_evolucao/` (`pyproject.toml`, Python 3.12+). Ponto de entrada único: `treino <subcomando>` (`pip install -e .`), com os subcomandos `check`, `dump`, `import-hevy`, `sync-hevy`, `import-obsidian`, `sync-strava`, `init-db`, `aliases generate|apply`, `verify`, `report`, `load-steps`, `setup strava` e `job sync|relatorio`. Erros saem com código 1 e uma linha em stderr (`--debug` mostra o traceback); uso inválido, código 2. Os scripts da raiz com os nomes abaixo continuam funcionando, como invólucros finos do mesmo módulo; `job.py` ainda chama esses scripts, então os agendamentos não mudam. A raiz do projeto (`.env`, `data/`, `reports/`, `examples/`, `supabase/`) é a pasta do checkout, ou `TREINO_ROOT`.
+
 **Coleta**
 - `check.py`: testa a API do Hevy sem gravar nada.
 - `dump.py`: baixa todo o histórico do Hevy e os `exercise_templates` para `data/raw/`.
@@ -59,13 +61,13 @@ O schema mora nas migrations em `supabase/migrations/` (SQL puro, fonte única; 
 **Tarefas agendadas**
 - `job.py sync | relatorio`: executa a tarefa e avisa um serviço de health check compatível com Healthchecks.io (`/start`, sucesso ou `/fail`). `sync` = `sync.py` + `sync_strava.py`; `relatorio` = `report.py --weeks 8` + `load_steps.py`. A URL de ping vem das variáveis `HEALTHCHECK_URL_SYNC` e `HEALTHCHECK_URL_RELATORIO`, nunca é impressa e a saída da tarefa não vai no aviso. Falha ao avisar não derruba a tarefa.
 
-**Hook de pre-commit** (`.githooks/pre-commit`, ativo com `git config core.hooksPath .githooks`): bloqueia commit que mexe em `.py` (exceto `test_*.py`), migrations ou `requirements.txt` sem `docs/como-funciona.md` e `docs/entregas.md` juntos. Pular uma vez: `SKIP_DOCS_CHECK=1 git commit`.
+**Hook de pre-commit** (`.githooks/pre-commit`, ativo com `git config core.hooksPath .githooks`): bloqueia commit que mexe em `.py` da raiz ou de `src/`, migrations, `requirements.txt` ou `pyproject.toml` sem `docs/como-funciona.md` e `docs/entregas.md` juntos. Pular uma vez: `SKIP_DOCS_CHECK=1 git commit`.
 
 **Imagem** (`Dockerfile`): Python + psycopg, sem porta, usuário sem privilégio; o processo principal só mantém o container vivo e os scripts rodam como tarefas agendadas. O healthcheck só confere que o Python e as dependências carregam, sem testar o banco. O `strava_tokens.json` é gravado com permissão 600. `init_db.py` aplica as migrations num Postgres sem Supabase.
 
 **Agente coach** (`agents/coach.md`): histórico, sem uso ([ADR 0007](adr/0007-no-coach-prompt.md)). Era o prompt de um bot externo, que foi descontinuado; o servidor MCP não terá persona, só contexto.
 
-**Apoio:** `env.py`, `db.py`, `hevy.py`, `strava_client.py`, testes em `test_*.py`. `migrate_to_supabase.py` copia dados entre dois Postgres locais.
+**Apoio:** `env.py`, `db.py`, `hevy.py`, `strava_client.py`, testes em `tests/test_*.py`. `migrate_to_supabase.py` copia dados entre dois Postgres locais.
 
 ## Regras de dados que o código assume
 

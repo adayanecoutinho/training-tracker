@@ -1,16 +1,9 @@
-"""Conexão ao Postgres. DATABASE_URL (ambiente ou .env) define o banco."""
+"""Invólucro de transição: o código mora em src/treino_evolucao/db.py."""
 
-import os
+import sys
 
-import psycopg
+import _src_path  # noqa: F401
 
-from env import load_env
+from treino_evolucao import db as _module
 
-
-def connect():
-    load_env()
-    return psycopg.connect(
-        os.environ.get(
-            "DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:58322/postgres"
-        )
-    )
+sys.modules[__name__] = _module

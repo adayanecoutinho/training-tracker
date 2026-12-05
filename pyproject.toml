@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "training-tracker"
+version = "0.2.0"
+description = "Hevy, Strava and Obsidian training logs merged into Postgres, with SQL views and a weekly report."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["psycopg[binary]>=3.2,<4"]
+
+[project.scripts]
+treino = "treino_evolucao.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
