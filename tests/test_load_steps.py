@@ -3,8 +3,8 @@ import unittest
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from load_steps import SINCE, SCALE_WARNING, render_load_steps, scale_changes
-from report import cardio_fmt
+from treino_evolucao.load_steps import SINCE, SCALE_WARNING, render_load_steps, scale_changes
+from treino_evolucao.report import cardio_fmt
 
 
 def row(name, day, weight, count=1):

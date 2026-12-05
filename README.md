@@ -33,6 +33,9 @@ flowchart LR
     V --> CHK[verify.py<br/>independent recount]
     V --> R[report.py / load_steps.py<br/>weekly report]
     R --> C[AI chat<br/>reads the report and the<br/>methodology notes read-only]
+    V -->|read-only role| M[treino mcp<br/>MCP server, stdio]
+    N[Methodology notes<br/>allow-list] --> M
+    M -->|SSH, no public port| C
     J[job.py<br/>scheduler] -.runs.-> ETL
     J -.runs.-> R
     J -.ping start/success/fail.-> HC[External health check]
@@ -46,34 +49,81 @@ Requirements: Python 3.12+ and any Postgres 13+ (local Supabase, or a plain cont
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -e .                                     # installs the `treino` command
 
 # A throwaway Postgres for the demo
 docker run -d --name treino-demo -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17
 export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
 
-python init_db.py                         # apply supabase/migrations/*.sql
+treino init-db                            # apply supabase/migrations/*.sql
 mkdir -p data/raw && cp examples/hevy/* data/raw/
-python import_hevy.py                     # fictional Hevy backup -> Postgres
-python apply_aliases.py                   # reviewed canonical exercise names
-python import_obsidian.py                 # fictional Obsidian logs (examples/obsidian)
-python import_hevy.py                     # run again: counts do not change
-python verify.py                          # views vs. independent recount
-python report.py --all                    # reports/relatorio-YYYY-MM-DD.md
-python load_steps.py                      # reports/cargas-*.md
+treino import-hevy                        # fictional Hevy backup -> Postgres
+treino aliases apply                      # reviewed canonical exercise names
+treino import-obsidian                    # fictional Obsidian logs (examples/obsidian)
+treino import-hevy                        # run again: counts do not change
+treino verify                             # views vs. independent recount
+treino report --all                       # reports/relatorio-YYYY-MM-DD.md
+treino load-steps                         # reports/cargas-*.md
 ```
 
 With a local Supabase instead (`npx --yes supabase start`), migrations are applied automatically and the default `DATABASE_URL` (port 58322) already points to it.
 
-With real accounts: copy `.env.example` to `.env`, fill `HEVY_API_KEY` (and `STRAVA_CLIENT_ID` / `STRAVA_CLIENT_SECRET`), then `python check.py`, `python dump.py`, `python sync.py`, `python strava_auth.py` once and `python sync_strava.py`. Scheduled runs: `python job.py sync` and `python job.py relatorio`, with `HEALTHCHECK_URL_SYNC` / `HEALTHCHECK_URL_RELATORIO` set.
+With real accounts: copy `.env.example` to `.env`, fill `HEVY_API_KEY` (and `STRAVA_CLIENT_ID` / `STRAVA_CLIENT_SECRET`), then `treino check`, `treino dump`, `treino sync-hevy`, `treino setup strava` once and `treino sync-strava`. Scheduled runs: `treino job sync` and `treino job relatorio`, with `HEALTHCHECK_URL_SYNC` / `HEALTHCHECK_URL_RELATORIO` set.
+
+### Old script names
+
+The code lives in the `src/treino_evolucao/` package. During the transition the old scripts at the root (`python sync.py`, `python job.py sync`, `python report.py --weeks 8`, ...) are thin wrappers over the same modules and behave exactly as before, so existing schedules keep working without installing the package. `treino --help` lists every subcommand; errors exit with code 1 and a one-line message (`--debug` shows the traceback).
+
+## Read-only MCP server
+
+`treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. It speaks stdio only: it opens no port, and a client reaches it by running it over SSH. There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
+
+- **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises` (with `limit`, like the other tools). Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text. The `treino_mcp` role has column-level `SELECT` on those same columns only.
+- **Resources:** the methodology notes in `TREINO_NOTES_DIR` that match the allow-list `TREINO_NOTES_ALLOW` (default `rules/*.md,current-cycle.md`). Keep `TREINO_NOTES_ALLOW` narrow in deploy: the deny list (archive, inbox, logs, health/medical terms in Portuguese and English, and symlinks that resolve into those paths) is only a second layer. Each note starts with the time it was last updated.
+- **No health-profile tool.**
+
+Try it with the fictional data after the quick start:
+
+```bash
+pip install -e ".[mcp]"
+export TREINO_MCP_PASSWORD='<at least 16 characters>'
+treino init-db                            # creates the treino_mcp role (column SELECT on the views only)
+treino setup mcp-role                     # sets its password from TREINO_MCP_PASSWORD
+export TREINO_MCP_DATABASE_URL="postgresql://treino_mcp:${TREINO_MCP_PASSWORD}@127.0.0.1:5432/postgres"
+npx @modelcontextprotocol/inspector treino mcp   # or any MCP client that launches a command
+```
+
+### Over an SSH tunnel
+
+On the host that runs the database, keep `TREINO_MCP_DATABASE_URL`, `TREINO_NOTES_DIR` and a narrow `TREINO_NOTES_ALLOW` in the project's `.env` (never the admin `DATABASE_URL` for this). On the client, the MCP server command is `ssh`, so stdio travels inside the SSH session and nothing listens on a port:
+
+```json
+{
+  "mcpServers": {
+    "training": {
+      "command": "ssh",
+      "args": ["-T", "training-host", "/opt/training-tracker/.venv/bin/treino", "mcp"]
+    }
+  }
+}
+```
+
+`training-host` and `/opt/training-tracker` are placeholders. To limit the key to this one command, prefix it in the host's `authorized_keys` with `command="/opt/training-tracker/.venv/bin/treino mcp",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.
 
 ## Tests
 
 ```bash
-python -m unittest discover -p "test_*.py" -v
+python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-The tests need no network and no database. CI runs them plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push.
+The tests live in `tests/` and need no network and no database (install the package first, `pip install -e ".[mcp]"`; without the extra the MCP server tests are skipped). CI runs them plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push.
+
+The database test (`tests/test_database.py`) runs the fictional quick start (migrations, imports twice with unchanged counts, `verify`, reports) through `treino`, then checks that the `treino_mcp` role can read the four views and nothing else, and calls every MCP tool through `treino mcp` over stdio. It runs only when `TREINO_TEST_DATABASE_URL` points to a Postgres server where the user can create databases: it creates a database with a random name, uses it and drops it, so no existing database is touched. CI runs it against a `postgres:17` service container, and then the same steps with the old script names.
+
+```bash
+TREINO_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres \
+  python -m unittest discover -s tests -p "test_database.py" -v
+```
 
 ## Notes
 

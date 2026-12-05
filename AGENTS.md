@@ -15,8 +15,8 @@ Projeto de acompanhamento de treino de musculação.
 1. **As notas do Obsidian são somente leitura por padrão.** Agentes só escrevem numa pasta de inbox dedicada. Qualquer outra escrita, movimentação ou exclusão exige autorização explícita na conversa, para aquela alteração, e um backup antes. Relatórios vão para `reports/` dentro do projeto. Não mude o formato de `treinos-*-2026.md`: o código lê esses arquivos.
 2. Nunca imprimir, logar ou commitar a API key, tokens ou o `.env`. O `.env` e o `data/` ficam fora do git.
 3. Todo import e sync precisa ser **idempotente**: rodar duas vezes não duplica dados (upsert por chave natural).
-4. Python 3.12+. Prefira a stdlib. Dependências permitidas: `psycopg[binary]`. Declare em `requirements.txt`.
-5. Scripts rodam com `python <script>.py`.
+4. Python 3.12+. Prefira a stdlib. Dependências permitidas: `psycopg[binary]`; só para o servidor MCP, o SDK oficial `mcp` (extra `[mcp]`). Declare em `pyproject.toml` e em `requirements.txt`.
+5. O código mora no pacote `src/treino_evolucao/` e roda com `treino <subcomando>` (`pip install -e .`). Os scripts da raiz (`python <script>.py`) são invólucros finos da transição: não ponha lógica neles.
 6. **Documentação com descoberta progressiva** (vale para `docs/`):
    - Uma ideia por arquivo, de 20 a 60 linhas; um índice por área com "arquivo | quando abrir".
    - Frontmatter com `description:` de uma linha; links com a conclusão ao lado.

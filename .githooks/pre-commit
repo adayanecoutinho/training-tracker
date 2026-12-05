@@ -11,7 +11,7 @@
 
 staged=$(git diff --cached --name-only --diff-filter=ACMRD)
 
-code=$(printf '%s\n' "$staged" | grep -E '^[^/]+\.py$|^supabase/migrations/|^requirements\.txt$' | grep -vE '^test_[^/]*\.py$')
+code=$(printf '%s\n' "$staged" | grep -E '^[^/]+\.py$|^src/.+\.py$|^supabase/migrations/|^requirements\.txt$|^pyproject\.toml$')
 [ -z "$code" ] && exit 0
 
 missing=""

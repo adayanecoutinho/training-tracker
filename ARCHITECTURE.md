@@ -2,8 +2,11 @@
 
 ## Components
 
+The code is the `treino_evolucao` package in `src/treino_evolucao/`; the module names below are files in that package. `cli.py` is the single entry point (`treino <subcommand>`), and the scripts with the same names at the repository root are thin wrappers kept during the transition.
+
 | Component | Files | Role |
 |---|---|---|
+| Entry point | `cli.py`, `pyproject.toml` | `treino` command: one subcommand per job, shared argument parsing, error output and exit codes (0 ok, 1 failure, 2 usage). |
 | Source clients | `hevy.py`, `strava_client.py`, `strava_auth.py`, `obsidian_parser.py` | Read-only access to the Hevy API, the Strava API (OAuth on loopback, auto refresh, rate-limit aware) and the Obsidian markdown logs. |
 | Configuration | `env.py`, `db.py`, `history_config.py` | Load `.env` with the stdlib; connect to Postgres through `DATABASE_URL`; define the start of comparable history (`TRAINING_HISTORY_START`). |
 | Importers | `dump.py`, `import_hevy.py`, `sync.py`, `sync_strava.py`, `import_obsidian.py` | Full backup, incremental sync and log import, all idempotent. |
@@ -12,6 +15,7 @@
 | Verification | `verify.py` | Recompute view results independently and compare. |
 | Reports | `report.py`, `load_steps.py` | Descriptive weekly report and observed load steps per exercise. No recommendations. |
 | Scheduling | `job.py`, `Dockerfile` | Run the `sync` and `relatorio` jobs and ping an external health check. |
+| MCP server | `mcp_server.py`, `mcp_data.py`, `mcp_notes.py`, `mcp_role.py` | `treino mcp`: read-only MCP server over stdio. Tools over the four views through the `treino_mcp` role; methodology notes as resources through an allow-list. No prompt, no persona, no port. |
 | Coach (history) | `agents/coach.md` | Former prompt of an external coach bot. Not used: a chat gets context, not a persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)). |
 
 ## Data flow
@@ -22,7 +26,7 @@
 4. **Catalogue.** `apply_aliases.py` applies the reviewed CSV and merges exercises that share a canonical name, re-pointing their sets.
 5. **Analytics.** Views compute effective sets (everything except warm-ups), tonnage, average RPE, weekly volume per muscle (primary 1, each distinct secondary 0.5), best set by Epley e1RM and weekly cardio. Soft-deleted workouts are excluded.
 6. **Report.** `report.py` reads `v_session_summary`, `v_exercise_progression` and `v_weekly_cardio` (plus a few direct queries on the tables), `load_steps.py` aggregates `sets` directly, and both write markdown to `reports/`.
-7. **Chat.** An AI chat reads the latest report and the methodology notes, read-only. The former coach bot that wrote reviews to an inbox is discontinued.
+7. **Chat.** An AI chat reads the views and the methodology notes through `treino mcp`, read-only (see below). The former coach bot that wrote reviews to an inbox is discontinued.
 
 ## Idempotency and deduplication
 
@@ -43,11 +47,21 @@
 
 When the data moved between databases, per-table counts were compared between source and target: 152 workouts, 3,031 sets, 488 exercises and 101 cardio sessions, all matching.
 
-The unit tests (`test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client and the fictional examples, with no network and no database.
+The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client, the fictional examples, the CLI and the root wrappers, with no network and no database. `tests/test_database.py` runs the fictional quick start against a throwaway Postgres database, checks the `treino_mcp` role privileges and calls every MCP tool over stdio; CI runs it on every push with a Postgres service container. `tests/test_mcp_*.py` cover the allow-list with the fictional notes in `examples/notes/`, the selected columns and the in-memory server.
 
 ## Scheduled job and monitoring
 
 `job.py sync` runs `sync.py` then `sync_strava.py`; `job.py relatorio` runs `report.py --weeks 8` then `load_steps.py`. Each job pings `<url>/start`, then `<url>` on success or `<url>/fail` with only the step name and exit code. The URL comes from the environment and is never printed; a failed ping never fails the job; a failed step stops the job with its exit code. A missed or failed run is therefore visible from outside, through the health-check service.
+
+## MCP server
+
+`treino mcp` ([ADR 0006](docs/adr/0006-read-only-mcp-server.md), without a persona per [ADR 0007](docs/adr/0007-no-coach-prompt.md)) uses the official MCP Python SDK with the stdio transport only. A client launches it through SSH (`ssh -T <host> treino mcp`), so the stdio stream travels inside the SSH session and no port is opened; the README shows the client configuration and an `authorized_keys` restriction.
+
+- **Data.** `mcp_data.py` connects with `TREINO_MCP_DATABASE_URL`, the URL of the `treino_mcp` role, never the admin `DATABASE_URL`. The migration `20261205090000_mcp_readonly_role.sql` creates the role with column-level `SELECT` on the columns each tool reads (never `title` or other free text), `default_transaction_read_only`, a statement timeout, and no `CREATE`/`TEMP`/`EXECUTE` that would let it write even after turning read-only off; the views run with their owner's rights, so the role has no access to the tables. `treino setup mcp-role` sets its password from `TREINO_MCP_PASSWORD`. Each tool selects that fixed list of columns: numbers, dates, canonical exercise names and states. The connection is also opened read-only on the client side.
+- **Context, not a persona.** Tool descriptions and results state the view, units, source and `data_through` (the most recent date in the view). There is no MCP prompt.
+- **Methodology.** `mcp_notes.py` serves the notes in `TREINO_NOTES_DIR` that match `TREINO_NOTES_ALLOW` (default `rules/*.md,current-cycle.md`) as `notes://methodology/<path>` resources. Deploy should keep `TREINO_NOTES_ALLOW` narrow: the deny list is only a second layer. It refuses archive, inbox and log folders and paths with common health terms in Portuguese and English (for example saude, health, medical, exame, lesao, injury, perfil), including when a symlink's resolved path falls under those names, plus non-Markdown files, links that leave the folder and files over 256 KB. `read_note` re-checks the resolved path. Each note starts with its last update time.
+- **No health profile.** There is no tool for it.
+- **Errors and logs.** Tool errors are fixed messages (missing configuration, invalid date, query failed with the exception type). No URL, argument, note name or content is logged.
 
 ## Guardrails expected of a chat
 

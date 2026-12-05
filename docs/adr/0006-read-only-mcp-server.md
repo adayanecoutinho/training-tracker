@@ -1,6 +1,6 @@
-# 0006. A read-only MCP server for training data, methodology and the coach prompt
+# 0006. A read-only MCP server for training data and methodology
 
-Status: accepted, partly superseded by [0007](0007-no-coach-prompt.md): decision 4 (the coach prompt as an MCP prompt) and "one coach prompt" in the consequences no longer apply. Supersedes part of [0004](0004-guarded-coach-prompt.md).
+Status: accepted, partly superseded by [0007](0007-no-coach-prompt.md): decision 4 (serving a coach prompt over MCP) and the "one coach prompt" consequence no longer apply; that part was replaced by context-only tools and resources. Supersedes part of [0004](0004-guarded-coach-prompt.md).
 
 ## Context
 
@@ -25,8 +25,8 @@ Questions such as "what did I do in the last 30 days?" or "how did exercise X pr
 
 ## Consequences
 
-- Positive: questions are answered from the same views as the report (0001); one coach prompt; the read-only role limits the damage of a bug; the gateway gets a real second backend.
-- Negative: one more service to run and monitor; methodology edits still happen outside the server; the read-only server gives the coach no write path, so inbox deliveries stop until a later ADR adds one.
+- Positive: questions are answered from the same views as the report (0001); the read-only role limits the damage of a bug; the gateway gets a real second backend. (Serving one coach prompt was dropped by [0007](0007-no-coach-prompt.md).)
+- Negative: one more service to run and monitor; methodology edits still happen outside the server; the read-only server gives no write path, so inbox deliveries stop until a later ADR adds one.
 - Risk, gateway as a single point of entry: mitigated by each backend checking signature and scopes itself.
 - Risk, notes and server diverge: a failed sync serves stale rules; the server should expose when the notes were last updated.
 - Risk, health scope: a health tool enabled by mistake would leak sensitive data to the coach; it stays off by default and separate from the methodology resources.

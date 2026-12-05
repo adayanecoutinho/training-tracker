@@ -5,11 +5,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import obsidian_parser
-from history_config import DEFAULT_HISTORY_START
-from import_hevy import SET_TYPES
+from treino_evolucao import obsidian_parser
+from treino_evolucao.history_config import DEFAULT_HISTORY_START
+from treino_evolucao.import_hevy import SET_TYPES
 
-EXAMPLES = Path(__file__).resolve().parent / "examples"
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 def load(name):
