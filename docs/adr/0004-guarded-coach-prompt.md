@@ -1,5 +1,7 @@
 # 0004. The coach is a guarded prompt with read-only access
 
+Partly superseded by [0006](0006-read-only-mcp-server.md): the prompt is served by the MCP server and the external bot is discontinued. The read-only server gives the coach no write path, so inbox deliveries stop until a later ADR adds one. The other guardrails below still hold.
+
 ## Context
 
 An AI assistant is useful for weekly reviews, but it can invent rules, quote outdated numbers, drift outside training topics or edit notes it should not touch.

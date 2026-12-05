@@ -10,5 +10,5 @@ description: Índice do que ainda vai ser feito no projeto, em ordem de priorida
 | Prioridade | Item | Abra quando |
 |---|---|---|
 | 1 | [Riscos de modelagem](riscos-de-modelagem.md) | for mexer nos importadores |
-| 2 | [Painel e peso por haltere](painel-e-peso-por-haltere.md) | quiser visualizar progressão/aderência, ou normalizar cargas de halteres na análise |
-| 3 | [Próximos passos do repositório](../next-steps.md) | for reorganizar o código (CLI única, `src/`, avaliação do coach) |
+| 2 | [Próximos passos do repositório](../next-steps.md) | for reorganizar o código (CLI única, `src/`), fazer o servidor MCP, o gateway ou a escrita no Hevy (ordem do [ADR 0006](../adr/0006-read-only-mcp-server.md)) |
+| 3 | [Painel e peso por haltere](painel-e-peso-por-haltere.md) | quiser visualizar progressão/aderência, ou normalizar cargas de halteres na análise |
