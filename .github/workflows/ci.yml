@@ -64,6 +64,27 @@ jobs:
           python verify.py
           python job.py relatorio
 
+  docker-image:
+    # Build the runtime image and smoke-test the CLI / legacy job wrapper / MCP
+    # import. No secrets and no database.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t training-tracker:ci .
+      - name: Smoke-test CLI, job wrapper and MCP SDK
+        run: |
+          docker run --rm --entrypoint treino training-tracker:ci --help
+          docker run --rm --entrypoint treino training-tracker:ci job --help
+          # job.py has no --help; bare invocation prints usage and exits 2.
+          set +e
+          docker run --rm --entrypoint python training-tracker:ci job.py > /tmp/job-usage.txt 2>&1
+          code=$?
+          set -e
+          test "$code" -eq 2
+          grep -E 'sync|relatorio' /tmp/job-usage.txt
+          docker run --rm --entrypoint python training-tracker:ci -c "import mcp"
+
   gitleaks:
     runs-on: ubuntu-latest
     steps:
