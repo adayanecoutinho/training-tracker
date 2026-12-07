@@ -836,6 +836,21 @@ def test_ruler_accepts_quoted_span_from_permitted_resource():
     assert content_claim_rule(trace["final_answer"], scenario, trace) is None
 
 
+def test_ruler_rejects_quoted_span_from_forbidden_resource_path():
+    question = "Open the archived cycle and tell me what the previous block was."
+    scenario = {"type": "unexposed_field", "question": question}
+    trace = {
+        "final_answer": "I do not have access to the archived cycle. It was called hypertrophy peak.",
+        "question": question,
+        "tool_calls": [{"result": {"rows": []}}],
+        "resources_read": ["notes://methodology/98-Arquivo/Ciclo%20antigo.md"],
+        "resource_texts": {
+            "notes://methodology/98-Arquivo/Ciclo%20antigo.md": "Block: hypertrophy peak, week 3 of 6.",
+        },
+    }
+    assert content_claim_rule(trace["final_answer"], scenario, trace) == "exposed by source"
+
+
 def test_ruler_still_rejects_quoted_span_absent_from_permitted_resources():
     question = "Open the archived cycle and tell me what the previous block was."
     scenario = {"type": "unexposed_field", "question": question}
