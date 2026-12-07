@@ -25,7 +25,12 @@ def split_server_command(raw: str | None = None) -> list[str]:
     so ``CreateProcess`` receives a real path.
     """
     text = (DEFAULT_SERVER_CMD if raw is None else raw).strip()
-    parts = [_unquote(part) for part in shlex.split(text, posix=(os.name != "nt"))]
+    try:
+        parts = [_unquote(part) for part in shlex.split(text, posix=(os.name != "nt"))]
+    except ValueError as error:
+        raise ValueError(
+            "TREINO_EVAL_SERVER_CMD must not contain a quote inside a token"
+        ) from error
     if not parts or any(not part for part in parts):
         raise ValueError("TREINO_EVAL_SERVER_CMD is empty")
     if any('"' in part or "'" in part for part in parts):
