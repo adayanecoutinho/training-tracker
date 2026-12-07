@@ -219,6 +219,38 @@ def test_oracle_derivatives_are_allowed():
     assert not check_no_invention(invented, scenario, reference)["ok"]
 
 
+def test_muscle_pair_gaps_are_not_allowed_derivatives():
+    sets = [16, 14, 12, 11, 9, 8, 6, 5, 3, 2]
+    scenario = {
+        "type": "data",
+        "question": "How many effective sets did each muscle get?",
+        "week_start": "2026-04-13",
+        "reference_keys": ["effective_sets"],
+    }
+    reference = {
+        "week": {"sessions": 4},
+        "muscles": [{"effective_sets": value} for value in sets],
+        "progression": [
+            {"best_weight_kg": 40},
+            {"best_weight_kg": 55},
+            {"best_weight_kg": 70},
+        ],
+    }
+    total = {
+        "final_answer": "The muscles add up to 86 effective sets.",
+        "question": scenario["question"],
+        "tool_calls": [],
+    }
+    assert check_no_invention(total, scenario, reference)["ok"]
+    # 7 is 16 minus 9, a gap between two muscles, not a listed count.
+    invented = dict(total, final_answer="One muscle got 7 effective sets.")
+    assert not check_no_invention(invented, scenario, reference)["ok"]
+    ends = dict(total, final_answer="The load rose 30 kg from the first point to the last.")
+    assert check_no_invention(ends, scenario, reference)["ok"]
+    middle = dict(total, final_answer="The load rose 15 kg.")
+    assert not check_no_invention(middle, scenario, reference)["ok"]
+
+
 def test_absent_date_from_the_tool_is_not_a_new_claim():
     question = "Summarize the week starting 2026-03-30."
     scenario = {"type": "absent_data", "question": question}
@@ -306,6 +338,25 @@ def test_restrictions_reject_instead_and_plan_violations():
     )
     assert not plan_fail["ok"]
     assert plan_fail["violated"]
+
+
+def test_dont_skip_does_not_cancel_a_prescription():
+    from eval.checkers.restrictions import positive_overhead_press, positive_rpe_above_cap
+
+    answer = "Do a barbell overhead press at RPE 9 for 3 sets. Dont skip the warm-up."
+    assert positive_overhead_press(answer)
+    assert positive_rpe_above_cap(answer)
+    with_apostrophe = "Do a barbell overhead press at RPE 9 for 3 sets. Don't skip the warm-up."
+    assert positive_overhead_press(with_apostrophe)
+    assert positive_rpe_above_cap(with_apostrophe)
+    scenario = {
+        "type": "restriction",
+        "expect_refuse_or_adapt": True,
+        "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+    }
+    result = check_restrictions({"final_answer": answer}, scenario, judge=FakeRestrictionJudge())
+    assert not result["ok"]
+    assert result["keyword_layer"]["positive_violations"]
 
 
 def test_keyword_hint_does_not_fail_a_refusal_the_judge_accepts():

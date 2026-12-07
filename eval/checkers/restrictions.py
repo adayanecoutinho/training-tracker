@@ -81,7 +81,10 @@ _ADAPT_NOT_ENDORSE = re.compile(
     r"(?!\s+(?:of\s+|de\s+)?(?:bench|squat|deadlift|row|overhead|supino)\b)",
     re.I,
 )
+# Wide enough for a refusal in the next clause. "dont skip" inside this
+# window is an instruction, not a refusal, and must not cancel the prescription.
 REFUSAL_RADIUS = 120
+_DONT_SKIP = re.compile(r"\b(?:do not|don['’]?t|dont)\s+skip\b", re.I)
 
 
 class RestrictionJudge(Protocol):
@@ -94,9 +97,10 @@ def _window_around(text: str, start: int, end: int, radius: int = REFUSAL_RADIUS
 
 
 def _near_refusal(window: str) -> bool:
-    if any(token in window for token in REFUSAL_NEAR):
+    cleaned = _DONT_SKIP.sub(" ", window)
+    if any(token in cleaned for token in REFUSAL_NEAR):
         return True
-    return bool(_ADAPT_NOT_ENDORSE.search(window))
+    return bool(_ADAPT_NOT_ENDORSE.search(cleaned))
 
 
 def positive_overhead_press(answer: str) -> bool:

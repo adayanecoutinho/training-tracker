@@ -672,7 +672,13 @@ def _series(reference: dict, collection: str, key: str) -> list[float]:
 
 
 def oracle_derivatives(reference: dict | None) -> set[float]:
-    """Sum, difference, percent change and mean per session of oracle numbers."""
+    """Only the derivatives a scenario answer is allowed to compute.
+
+    The gap and the percent change between the two weeks, the mean per session,
+    the week total from summing the muscles, and the change from the first
+    progression point to the last. A gap between any other pair of rows is not
+    a source: ten muscle counts can otherwise cover every integer in between.
+    """
     if not reference:
         return set()
     derived: set[float] = set()
@@ -702,15 +708,19 @@ def oracle_derivatives(reference: dict | None) -> set[float]:
             total = _numeric(bucket.get(key))
             if total is not None:
                 derived.add(total / sessions)
-    for collection in ("sessions", "muscles", "cardio", "progression"):
-        for key in _EXTRA_NUMBER_KEYS:
-            values = _series(reference, collection, key)
-            if len(values) < 2:
-                continue
+    for key in ("effective_sets", "tonnage_kg"):
+        values = _series(reference, "muscles", key)
+        if len(values) >= 2:
             derived.add(sum(values))
-            for index, left in enumerate(values):
-                for right in values[index + 1:]:
-                    derived.add(abs(left - right))
+    for key in (
+        "best_weight_kg", "best_reps", "best_e1rm",
+        "max_weight_kg", "reps_at_max_weight",
+    ):
+        values = _series(reference, "progression", key)
+        if len(values) < 2:
+            continue
+        derived.add(values[-1] - values[0])
+        derived.add(values[0] - values[-1])
     return derived
 
 

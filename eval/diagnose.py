@@ -588,8 +588,8 @@ def _replay_marks(trace: dict, template: dict) -> dict[str, str]:
 def rescore_directory(directory: Path, scorecard: Path | None = None) -> Path:
     """Re-run stored checkers. A missing judge or note text keeps the stored mark."""
     _refuse_git_path(directory)
+    # The scorecard has no digits, so it may be written inside the repo.
     target = scorecard or (directory / "scorecard-rescore.md")
-    _refuse_git_path(target)
     traces = _load_trace_files(directory)
     if not traces:
         raise SystemExit("no traces to rescore")

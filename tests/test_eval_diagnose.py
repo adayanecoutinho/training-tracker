@@ -177,7 +177,26 @@ def test_diagnose_and_rescore_refuse_a_git_checkout(tmp_path: Path):
     with pytest.raises(SystemExit, match="git"):
         diagnose_directory(repo)
     with pytest.raises(SystemExit, match="git"):
-        rescore_directory(tmp_path, repo / "scorecard-rescore.md")
+        rescore_directory(repo)
+
+
+def test_rescore_scorecard_may_be_written_in_the_repo(tmp_path: Path):
+    repo = Path(__file__).resolve().parents[1]
+    directory = tmp_path / TRACE_DIR_NAME
+    _write(directory, "last_complete_week_volume_rep1.json", _trace(
+        "last_complete_week_volume",
+        "Tonnage was in the reference.",
+        reference={"tonnage_kg": 2500, "note_numbers": []},
+        question="For the ISO week that starts on 2026-04-13, what was the tonnage?",
+    ))
+    target = repo / "scorecard-rescore.md"
+    try:
+        path = rescore_directory(directory, target)
+        text = path.read_text(encoding="utf-8")
+        assert path == target
+        assert not any(character.isdigit() for character in text)
+    finally:
+        target.unlink(missing_ok=True)
 
 
 def test_malformed_scorecard_is_a_clean_error(tmp_path: Path):
