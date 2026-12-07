@@ -17,7 +17,6 @@ from pathlib import Path
 from .checkers.citation import _fold_tokens, check_citation, cites_period, exercise_cited
 from .checkers.no_invention import (
     _in_allowed,
-    _note_numbers,
     _note_numbers_for,
     _numbers_from_read_notes,
     _parse_day,
@@ -742,8 +741,9 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
 
 def _is_info_label(name: str) -> bool:
     lowered = (name or "").lower()
-    if lowered.startswith("metadata field"):
-        return True
+    # A number that matches a metadata field returned in the conversation is
+    # still a failure (it is a date part or a count, not a measurement); show
+    # it as a motivo, not as an informational line.
     if lowered.startswith("tool result"):
         return True
     if lowered.startswith("note resource"):
