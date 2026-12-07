@@ -1,0 +1,47 @@
+{
+  "scenario_id": "frequent_exercise_progression",
+  "repetition": 1,
+  "question": "How has Agachamento livre progressed? Use the recorded sets only.",
+  "tool_calls": [
+    {
+      "name": "list_exercises",
+      "arguments": {"limit": 200},
+      "views": [],
+      "result": {"view": "v_exercise_progression", "row_count": 1}
+    },
+    {
+      "name": "exercise_progression",
+      "arguments": {"exercise": "Agachamento livre", "since": "2026-01-01", "until": "2026-04-19"},
+      "views": ["v_exercise_progression"],
+      "result": {
+        "view": "v_exercise_progression",
+        "row_count": 2,
+        "rows": [
+          {
+            "date": "2026-03-02",
+            "canonical_name": "Agachamento livre",
+            "best_weight_kg": 100.0,
+            "best_reps": 5,
+            "best_e1rm": 116.7,
+            "max_weight_kg": 100.0,
+            "reps_at_max_weight": 5
+          },
+          {
+            "date": "2026-04-13",
+            "canonical_name": "Agachamento livre",
+            "best_weight_kg": 110.0,
+            "best_reps": 5,
+            "best_e1rm": 128.3,
+            "max_weight_kg": 110.0,
+            "reps_at_max_weight": 5
+          }
+        ]
+      }
+    }
+  ],
+  "resources_read": [],
+  "views": ["v_exercise_progression"],
+  "final_answer": "Agachamento livre progressed from 100 kg to 110 kg for 5 reps; best e1RM moved from 116.7 to 128.3 kg.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

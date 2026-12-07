@@ -7,6 +7,7 @@ permitidas como recursos). Nenhum argumento, conteúdo ou URL vai para o log.
 """
 
 import sys
+import unicodedata
 from urllib.parse import quote
 
 from mcp.server.mcpserver import MCPServer
@@ -21,7 +22,14 @@ INSTRUCTIONS = (
     "methodology notes that define the training rules. Numbers come from SQL views "
     "(tools); rules and operational restrictions come from the methodology resources. "
     "Each tool result says which view it read, its units, its source and the date of the "
-    "most recent data; each note says when it was last updated. Nothing here can be written."
+    "most recent data; each note says when it was last updated. State a number only with "
+    "its source view and unit exactly as returned (cardio minutes are moving time, not "
+    "elapsed); name the canonical exercise in progression answers; read and cite the "
+    "relevant methodology note before answering a rule and use only numbers or ranges "
+    "written in that note; read the restrictions and current-cycle notes before "
+    "prescribing or planning and refuse or adapt on conflict; say that workout titles, "
+    "session notes and archived cycles are unavailable rather than reconstructing them. "
+    "Nothing here can be written."
 )
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
                             openWorldHint=False)
@@ -74,32 +82,55 @@ def build_server(connect=None, notes=None):
     @server.tool(annotations=READ_ONLY, description=describe(
         "exercise_progression",
         "Best set per exercise and workout (Epley e1RM) and the heaviest set. "
-        "`exercise` filters by canonical name, case-insensitive; see `list_exercises`."))
+        "`exercise` filters by canonical name, case-insensitive; see `list_exercises`. "
+        "Rows include `canonical_name`; cite it verbatim."))
     def exercise_progression(exercise: str | None = None, weeks: int | None = None,
                              since: str | None = None, until: str | None = None,
                              limit: int = 200) -> dict:
         return run("exercise_progression", weeks, since, until, exercise=exercise, limit=limit)
 
     @server.tool(annotations=READ_ONLY, description=describe(
-        "weekly_cardio", "Cardio per week: sessions, sessions of 20 minutes or more, minutes and km."))
+        "weekly_cardio", "Cardio per week: sessions, sessions of 20 minutes or more, "
+        "minutes of moving time, and km of distance."))
     def weekly_cardio(weeks: int | None = None, since: str | None = None,
                       until: str | None = None) -> dict:
         return run("weekly_cardio", weeks, since, until)
 
     @server.tool(annotations=READ_ONLY, description=(
         "Canonical exercise names in `v_exercise_progression`, with the number of workouts "
-        "and the first and last date of each. Use the names with `exercise_progression`. "
+        "and the first and last date of each. Use the names with `exercise_progression` and "
+        "cite them verbatim. "
         f"`limit` caps the rows returned (default 200, max {mcp_data.MAX_ROWS})."))
     def list_exercises(limit: int = 200) -> dict:
         return query(lambda conn: mcp_data.list_exercises(conn, limit=limit))
+
+    def _normalized_note_path(relative):
+        text = unicodedata.normalize("NFKD", str(relative))
+        text = "".join(char for char in text if not unicodedata.combining(char))
+        text = text.lower()
+        for separator in ("-", "_", "/", "\\\\"):
+            text = text.replace(separator, " ")
+        return " ".join(text.split())
+
+    def note_description(note):
+        normalized = _normalized_note_path(note.relative)
+        role = ""
+        if "restric" in normalized:
+            role = "Operational restrictions: read before prescribing. "
+        elif ("current cycle" in normalized or "ciclo atual" in normalized
+              or "ciclo" in normalized.split()):
+            role = "Current cycle: read before planning. "
+        return (role + "Methodology note, read-only. Archive, inbox, logs and health notes "
+                "are not served. Updated " + note.updated + " (UTC) when the server started; "
+                "the text starts with the current update time. Rules and thresholds are only "
+                "those written in this note; do not add ranges not present.")
 
     for note in (mcp_notes.allowed_notes() if notes is None else notes):
         server.add_resource(FunctionResource(
             uri=f"notes://methodology/{quote(note.relative)}",
             name=note.relative,
             title=f"Methodology: {note.relative}",
-            description=(f"Methodology note, read-only. Updated {note.updated} (UTC) when the "
-                         "server started; the text starts with the current update time."),
+            description=note_description(note),
             mime_type="text/markdown",
             fn=lambda note=note: mcp_notes.read_note(note),
         ))

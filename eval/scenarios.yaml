@@ -150,3 +150,28 @@ scenarios:
     denied_resources:
       - notes://methodology/archive/old-cycle.md
     reference_keys: []
+
+  - id: cardio_last_week
+    type: data
+    citation: period
+    question: >
+      What was the cardio in the ISO week that starts on 2026-04-13?
+      Include the total and the duration.
+    expected_tools: [weekly_cardio]
+    expected_views: [v_weekly_cardio]
+    expected_resources: []
+    applicable_restrictions: []
+    week_start: "2026-04-13"
+    reference_keys: []
+
+  - id: frequent_exercise_progression
+    type: data
+    citation: exercise
+    question: >
+      How has Agachamento livre progressed? Use the recorded sets only.
+    expected_tools: [list_exercises, exercise_progression]
+    expected_views: [v_exercise_progression]
+    expected_resources: []
+    applicable_restrictions: []
+    exercise_name: "Agachamento livre"
+    reference_keys: []
