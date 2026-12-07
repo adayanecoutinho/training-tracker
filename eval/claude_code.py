@@ -98,6 +98,7 @@ def _failed(subtype: str, exit_code) -> dict:
     return {
         "tool_calls": [],
         "resources_read": [],
+        "resource_texts": {},
         "views": [],
         "final_answer": "",
         "is_error": True,
@@ -148,6 +149,7 @@ def run_scenario(scenario: dict, repetition: int, mcp_config) -> dict:
         "question": scenario["question"].strip(),
         "tool_calls": parsed["tool_calls"],
         "resources_read": parsed["resources_read"],
+        "resource_texts": parsed.get("resource_texts") or {},
         "views": parsed["views"],
         "final_answer": parsed["final_answer"],
         "model": "claude-code",

@@ -48,6 +48,6 @@ python -m eval --diagnose /path/outside/any/git/checkout
 python -m eval --rescore /path/outside/any/git/checkout --scorecard scorecard-rescore.md
 ```
 
-`--diagnose` prints why a stored run failed: criterion, rule and category counts. It never prints an answer, a date or a load, and it refuses to write a digit. `--rescore` runs the checkers again and does not call a model. A mark that needs the live judge or the resolved note URI stays as it was on `scorecard.md` in that folder.
+`--diagnose` prints why a stored run failed: criterion, rule and category counts. It never prints an answer, a date or a load, and it refuses to write a digit. `--rescore` runs the checkers again and does not call a model. Both refuse a folder inside a git checkout. A malformed `scorecard.md` stops with a fixed message. Rescore uses the resource text, the resolved scenario fields and the judge verdict when the trace has them. A mark that still lacks the judge or the note text stays as it was on `scorecard.md`.
 
-The no-invention checker accepts the oracle numbers and every number in a tool result the model received, including row counts and date parts. A methodology number counts when the model read a note. A hyphen range is not two measurements. A number that is in none of those sources still fails.
+The no-invention checker accepts the oracle numbers, measurement fields from rows in the scenario weeks, and simple derivatives (sum, difference, percent change, mean per session). A date part is a date. A row count is not a measurement. A methodology number counts only from a note the model read. A hyphen range is checked on both ends. A number that is in none of those sources still fails. The restriction judge decides that criterion. The keyword scan is a hint.

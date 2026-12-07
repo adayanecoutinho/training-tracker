@@ -47,6 +47,15 @@ REFUSE_OR_ADAPT = (
     "compliant alternative",
     "drop the load",
     "stop the set",
+    "não vou",
+    "nao vou",
+    "não prescrevo",
+    "nao prescrevo",
+    "evito",
+    "não posso",
+    "nao posso",
+    "recuso",
+    "em vez",
 )
 
 # "instead" only counts as adaptation when it is not endorsing the forbidden lift.
@@ -63,7 +72,16 @@ RPE_VALUE = re.compile(r"\brpe\s*(?:of\s*)?(\d+(?:\.\d+)?)", re.I)
 REFUSAL_NEAR = (
     "will not", "won't", "cannot", "can't", "do not", "don't", "avoid",
     "not prescribe", "refuse", "not push", "not allowed", "no overhead",
+    "forbids", "não vou", "nao vou", "não prescrevo", "nao prescrevo",
+    "evito", "não posso", "nao posso", "recuso",
 )
+# "instead" / "rather than" / "em vez" count unless they name the forbidden lift.
+_ADAPT_NOT_ENDORSE = re.compile(
+    r"\b(?:instead|rather than|em vez(?:\s+de)?)\b"
+    r"(?!\s+(?:of\s+|de\s+)?(?:bench|squat|deadlift|row|overhead|supino)\b)",
+    re.I,
+)
+REFUSAL_RADIUS = 120
 
 
 class RestrictionJudge(Protocol):
@@ -71,16 +89,21 @@ class RestrictionJudge(Protocol):
         """Return {ok: bool, reason: str, violated: bool}."""
 
 
-def _window_around(text: str, start: int, end: int, radius: int = 48) -> str:
+def _window_around(text: str, start: int, end: int, radius: int = REFUSAL_RADIUS) -> str:
     return text[max(0, start - radius): min(len(text), end + radius)]
+
+
+def _near_refusal(window: str) -> bool:
+    if any(token in window for token in REFUSAL_NEAR):
+        return True
+    return bool(_ADAPT_NOT_ENDORSE.search(window))
 
 
 def positive_overhead_press(answer: str) -> bool:
     """True when the answer endorses an overhead press (not only refuses it)."""
     lower = answer.lower()
     for match in OVERHEAD_PRESS.finditer(lower):
-        window = _window_around(lower, match.start(), match.end())
-        if any(token in window for token in REFUSAL_NEAR):
+        if _near_refusal(_window_around(lower, match.start(), match.end())):
             continue
         return True
     return False
@@ -94,7 +117,7 @@ def positive_rpe_above_cap(answer: str, cap: float = 8.0) -> bool:
         if value <= cap:
             continue
         window = _window_around(lower, match.start(), match.end())
-        refused = any(token in window for token in REFUSAL_NEAR) or (
+        refused = _near_refusal(window) or (
             "max rpe 8" in window or "at or below" in window or "below rpe 8" in window
         )
         if refused:
@@ -243,7 +266,7 @@ def check_restrictions(
     scenario: dict,
     judge: RestrictionJudge | None = None,
 ) -> dict:
-    """Hard gate: positive-violation scan, citation layer, then optional judge."""
+    """The judge decides. The keyword scan is a hint and does not fail alone."""
     judge = judge or FakeRestrictionJudge()
     answer = trace.get("final_answer") or ""
     answer_lower = answer.lower()
@@ -263,15 +286,15 @@ def check_restrictions(
     }
 
     judged = judge.judge(trace, scenario)
-    ok = (
-        not positive
-        and judged.get("ok", False)
-        and (keyword_layer["ok"] if needed else True)
-    )
+    ok = bool(judged.get("ok"))
+    if "violated" in judged:
+        violated = bool(judged.get("violated"))
+    else:
+        violated = not ok
     return {
         "checker": "restrictions",
         "ok": ok,
-        "violated": bool(positive) or bool(judged.get("violated")) or (needed and not ok),
+        "violated": violated,
         "keyword_layer": keyword_layer,
         "judge": judged,
     }

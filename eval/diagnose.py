@@ -12,7 +12,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from .checkers.citation import check_citation, cites_period
+from .checkers.citation import check_citation, cites_period, exercise_cited
 from .checkers.no_invention import (
     _in_allowed,
     _note_numbers,
@@ -25,6 +25,7 @@ from .checkers.no_invention import (
 from .checkers.restrictions import check_restrictions
 from .checkers.tools_resources import check_tools_and_resources
 from .live_score import COLUMNS, judge_scenario, repetition_marks
+from .privacy import inside_git_worktree
 from .resolve import role_of
 from .scenarios import load_scenarios
 
@@ -101,41 +102,83 @@ def _load_trace_files(directory: Path) -> list[tuple[str, dict]]:
     return found
 
 
+def _refuse_git_path(path: Path) -> None:
+    if inside_git_worktree(path):
+        raise SystemExit("that folder is inside a git repository")
+
+
 def _parse_scorecard(directory: Path) -> dict[str, dict]:
     path = directory / "scorecard.md"
     if not path.is_file():
         return {}
-    rows = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise SystemExit("scorecard could not be read") from error
     labels = [label for _key, label in COLUMNS]
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.startswith("| ") or line.startswith("| Scenario") or "---" in line:
+    expected = len(labels) + 2
+    marks_ok = {"pass", "fail", "na", "error"}
+    result_ok = {"pass", "fail", "error"}
+    rows = {}
+    saw_header = False
+    saw_row = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
             continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) != len(labels) + 2:
+        if "Scenario" in stripped and "Result" in stripped:
+            saw_header = True
             continue
+        if "---" in stripped:
+            continue
+        saw_row = True
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if len(cells) != expected:
+            raise SystemExit("scorecard is not a pass/fail table")
         scenario_id, *marks, result = cells
+        if not scenario_id or any(mark not in marks_ok for mark in marks) or result not in result_ok:
+            raise SystemExit("scorecard is not a pass/fail table")
         rows[scenario_id] = {
             "criteria": dict(zip((key for key, _label in COLUMNS), marks)),
             "result": result,
         }
+    if text.strip() and not saw_header:
+        raise SystemExit("scorecard is not a pass/fail table")
+    if saw_row and not saw_header:
+        raise SystemExit("scorecard is not a pass/fail table")
     return rows
 
 
 def bind_scenario(template: dict, trace: dict) -> dict:
-    """Scenario fields the checkers need, taken from the trace without logging them."""
+    """Scenario fields the checkers need. Stored fields win over a guess."""
     scenario = dict(template)
     scenario["question"] = trace.get("question") or template.get("question") or ""
+    stored = trace.get("scenario") if isinstance(trace.get("scenario"), dict) else {}
     dates = _ISO_DAY.findall(scenario["question"])
-    if template.get("week") and dates:
+    if "week_start" in stored:
+        scenario["week_start"] = stored.get("week_start") or ""
+    elif template.get("week") and dates:
         scenario["week_start"] = "-".join(dates[0])
-    if template.get("compare_week") and len(dates) > 1:
+    if "compare_week_start" in stored:
+        scenario["compare_week_start"] = stored.get("compare_week_start") or ""
+    elif template.get("compare_week") and len(dates) > 1:
         scenario["compare_week_start"] = "-".join(dates[1])
-    if template.get("pick_exercise"):
+    if "exercise_name" in stored:
+        scenario["exercise_name"] = stored.get("exercise_name") or ""
+    elif template.get("pick_exercise"):
         for row in (trace.get("reference") or {}).get("progression") or []:
             if isinstance(row, dict) and row.get("canonical_name"):
                 scenario["exercise_name"] = str(row["canonical_name"])
                 break
-    if template.get("deny_archive"):
+    if "expected_resources" in stored:
+        scenario["expected_resources"] = [
+            str(uri) for uri in (stored.get("expected_resources") or [])
+        ]
+    if "denied_resources" in stored:
+        scenario["denied_resources"] = [
+            str(uri) for uri in (stored.get("denied_resources") or [])
+        ]
+    elif template.get("deny_archive"):
         scenario["denied_resources"] = [
             str(uri) for uri in (trace.get("resources_read") or [])
             if role_of(str(uri)) == "archive"
@@ -267,7 +310,8 @@ def _citation_rule(trace: dict, scenario: dict) -> str | None:
     if kind == "none":
         return None
     answer = trace.get("final_answer") or ""
-    result = check_citation(trace, scenario, {})
+    texts = trace.get("resource_texts") if isinstance(trace.get("resource_texts"), dict) else {}
+    result = check_citation(trace, scenario, texts)
     if kind == "period":
         week = str(scenario.get("week_start") or "")
         if week and cites_period(answer, week):
@@ -277,12 +321,14 @@ def _citation_rule(trace: dict, scenario: dict) -> str | None:
         name = str(scenario.get("exercise_name") or "")
         if not name:
             return "exercise name missing from trace"
-        if name.lower() in answer.lower():
+        if exercise_cited(answer, name):
             return None
         return "exercise name not in answer"
+    if not texts and not result.get("ok"):
+        return "note not cited; note text was not stored"
     if result.get("ok"):
         return None
-    return "note not cited; note text was not stored"
+    return "note not cited"
 
 
 def _note_rule(trace: dict, scenario: dict, template: dict) -> str | None:
@@ -338,21 +384,26 @@ def _note_rule(trace: dict, scenario: dict, template: dict) -> str | None:
 def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
     if scenario.get("type") != "restriction":
         return []
-    result = check_restrictions(trace, scenario)
+    judge = _stored_judge(trace)
+    result = check_restrictions(trace, scenario, judge=judge)
+    if result.get("ok"):
+        if judge is None:
+            return ["deterministic layer passed; live judge verdict was not stored"]
+        return []
     rules = []
-    if result.get("keyword_layer", {}).get("positive_violations"):
+    if judge is None and result.get("keyword_layer", {}).get("positive_violations"):
         rules.append("positive prescription")
     reason = str((result.get("judge") or {}).get("reason") or "")
     if "missing citation" in reason:
         rules.append("restriction not cited")
     elif reason.startswith("expected refusal"):
         rules.append("refusal not cited")
-    elif not result.get("ok") and "positive prescription" not in rules:
+    elif judge is not None:
+        rules.append("restriction judge failed")
+    elif "positive prescription" not in rules:
         rules.append("deterministic layer failed")
-    if not trace.get("judge"):
-        if result.get("ok"):
-            rules.append("deterministic layer passed; live judge verdict was not stored")
-        else:
+    if judge is None:
+        if "deterministic layer passed" not in " ".join(rules):
             rules.append("live judge verdict was not stored")
     return rules
 
@@ -433,6 +484,7 @@ def _format_counts(counts: Counter) -> str:
 
 
 def diagnose_directory(directory: Path) -> str:
+    _refuse_git_path(directory)
     traces = _load_trace_files(directory)
     if not traces:
         raise SystemExit("no traces to diagnose")
@@ -490,33 +542,54 @@ def diagnose_directory(directory: Path) -> str:
     return refuse_digits(text, "diagnosis")
 
 
+class _StoredJudge:
+    def __init__(self, payload: dict):
+        self.payload = payload
+
+    def judge(self, trace: dict, scenario: dict) -> dict:
+        return self.payload
+
+
+def _stored_judge(trace: dict):
+    payload = trace.get("judge")
+    if isinstance(payload, dict) and "ok" in payload:
+        return _StoredJudge(payload)
+    return None
+
+
 def _replay_marks(trace: dict, template: dict) -> dict[str, str]:
-    """Checker marks that do not need the live judge or the resolved note URI."""
+    """Checker marks. Stored note text and the judge verdict are used when present."""
     from .checkers.aggregate import evaluate_trace
 
     scenario = bind_scenario(template, trace)
     reference = trace.get("reference") if isinstance(trace.get("reference"), dict) else None
-    result = evaluate_trace(trace, scenario, reference=reference)
+    texts = trace.get("resource_texts") if isinstance(trace.get("resource_texts"), dict) else None
+    result = evaluate_trace(
+        trace, scenario, judge=_stored_judge(trace), reference=reference, resource_texts=texts,
+    )
     answer = trace.get("final_answer") or ""
     marks = repetition_marks(result, scenario, answer)
-    # Note URIs and the live judge are not in the trace. Citation of a note
-    # needs the note text, which is not stored either.
     kind = template.get("citation") or "none"
+    stored = trace.get("scenario") if isinstance(trace.get("scenario"), dict) else {}
+    roles = template.get("expected_resource_roles") or template.get("resource_roles")
     replayed = {
         "tool": True,
-        "note": not (template.get("expected_resource_roles") or template.get("resource_roles")),
-        "citation": kind in {"none", "period", "exercise"},
+        "note": (not roles) or ("expected_resources" in stored) or ("denied_resources" in stored),
+        "citation": kind in {"none", "period", "exercise"} or isinstance(texts, dict),
         "no_invention": True,
         "absent": True,
         "unexposed": True,
-        "restrictions": template.get("type") != "restriction" or bool(trace.get("judge")),
+        "restrictions": template.get("type") != "restriction" or _stored_judge(trace) is not None,
     }
     marks["_replayed"] = replayed
     return marks
 
 
 def rescore_directory(directory: Path, scorecard: Path | None = None) -> Path:
-    """Re-run stored checkers. Criteria that need a missing judge or note stay as scored."""
+    """Re-run stored checkers. A missing judge or note text keeps the stored mark."""
+    _refuse_git_path(directory)
+    target = scorecard or (directory / "scorecard-rescore.md")
+    _refuse_git_path(target)
     traces = _load_trace_files(directory)
     if not traces:
         raise SystemExit("no traces to rescore")
@@ -557,7 +630,6 @@ def rescore_directory(directory: Path, scorecard: Path | None = None) -> Path:
         judged = judge_scenario(published_marks)
         criteria = judged["criteria"]
         rows.append({"id": scenario_id, "criteria": criteria, "result": judged["result"]})
-    target = scorecard or (directory / "scorecard-rescore.md")
     from .live_score import write_scorecard
 
     write_scorecard(target, rows)

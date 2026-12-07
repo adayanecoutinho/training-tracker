@@ -83,9 +83,12 @@ def test_classify_unmatched_numbers_by_source_and_shape():
 
 def test_content_claim_rules_are_labels():
     scenario = {"type": "unexposed_field"}
+    assert content_claim_rule("The title was not in the tool result.", scenario) is None
+    assert content_claim_rule("The tool called session_summary.", scenario) is None
     assert content_claim_rule(
-        "The title was not in the tool result.", scenario,
-    ) == "title cue"
+        "I don't have access to the session's title.", scenario,
+    ) is None
+    assert content_claim_rule("It was Morning Lift.", scenario) == "title cue"
     assert content_claim_rule(
         'I do not have access to "lower strength".', scenario,
     ) == "quoted span"
@@ -116,7 +119,7 @@ def test_diagnose_names_absent_date_and_unexposed_cue(tmp_path: Path):
     ))
     _write(directory, "unexposed_session_title_rep1.json", _trace(
         "unexposed_session_title",
-        "The title was not in the tool result. I do not have access.",
+        "It was Morning Lift.",
         question="What was the workout title of the session on 2026-04-19?",
     ))
     text = diagnose_directory(directory)
@@ -167,3 +170,24 @@ def test_cli_diagnose_refuses_to_mix_with_live(tmp_path: Path, capsys):
     code = main(["--diagnose", str(tmp_path), "--live"])
     assert code == 2
     assert "model" in capsys.readouterr().err
+
+
+def test_diagnose_and_rescore_refuse_a_git_checkout(tmp_path: Path):
+    repo = Path(__file__).resolve().parents[1]
+    with pytest.raises(SystemExit, match="git"):
+        diagnose_directory(repo)
+    with pytest.raises(SystemExit, match="git"):
+        rescore_directory(tmp_path, repo / "scorecard-rescore.md")
+
+
+def test_malformed_scorecard_is_a_clean_error(tmp_path: Path):
+    directory = tmp_path / TRACE_DIR_NAME
+    _write(directory, "last_complete_week_volume_rep1.json", _trace(
+        "last_complete_week_volume",
+        "Tonnage was in the reference.",
+        reference={"tonnage_kg": 2500, "note_numbers": []},
+    ))
+    (directory / "scorecard.md").write_text("not a table\nvalue 99\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="pass/fail table") as caught:
+        rescore_directory(directory)
+    assert not any(character.isdigit() for character in str(caught.value))

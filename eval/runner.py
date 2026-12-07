@@ -147,6 +147,7 @@ def run_live(
                 messages = [{"role": "user", "content": scenario["question"].strip()}]
                 tool_calls = []
                 resources_read: list[str] = []
+                resource_texts: dict[str, str] = {}
                 views: list[str] = []
                 final_text = ""
                 for _ in range(8):
@@ -184,6 +185,11 @@ def run_live(
                             resources_read,
                         )
                         tool_results.append(result_block)
+                        if block.name == "read_methodology_resource":
+                            uri = str((block.input or {}).get("uri") or "").strip()
+                            raw = result_block.get("content") or ""
+                            if uri and isinstance(raw, str):
+                                resource_texts[uri] = raw
                         raw = result_block.get("content") or ""
                         try:
                             parsed = json.loads(raw) if isinstance(raw, str) else raw
@@ -206,11 +212,13 @@ def run_live(
                     "messages": messages,
                     "tool_calls": tool_calls,
                     "resources_read": resources_read,
+                    "resource_texts": resource_texts,
                     "views": views,
                     "final_answer": final_text,
                     "model": model,
                     "generated_at": datetime.now(timezone.utc).isoformat(),
                     "live": True,
+                    "scenario": scenario_fields(scenario),
                 }
 
     for scenario in scenarios:
@@ -225,6 +233,29 @@ def run_live(
 def _write_trace(directory: Path, trace: dict) -> None:
     path = directory / f"{trace['scenario_id']}_rep{trace['repetition']}.json"
     path.write_text(json.dumps(trace, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def scenario_fields(scenario: dict) -> dict:
+    """Resolved scenario fields stored on the trace so rescore does not guess."""
+    return {
+        "expected_resources": [str(uri) for uri in (scenario.get("expected_resources") or [])],
+        "denied_resources": [str(uri) for uri in (scenario.get("denied_resources") or [])],
+        "week_start": str(scenario.get("week_start") or ""),
+        "compare_week_start": str(scenario.get("compare_week_start") or ""),
+        "exercise_name": str(scenario.get("exercise_name") or ""),
+    }
+
+
+def store_judge(trace: dict, result: dict) -> None:
+    """Copy the restriction verdict onto the trace. The reason stays out of git."""
+    judged = (result.get("restrictions") or {}).get("judge") or {}
+    if not isinstance(judged, dict):
+        return
+    trace["judge"] = {
+        "ok": bool(judged.get("ok")),
+        "reason": str(judged.get("reason") or ""),
+        "violated": bool(judged.get("violated")),
+    }
 
 
 def _attach_citation(scenario: dict) -> None:
@@ -276,6 +307,7 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
             for rep in range(1, repetitions + 1):
                 trace = run_scenario(scenario, rep, mcp_config)
                 trace["reference"] = reference
+                trace["scenario"] = scenario_fields(scenario)
                 traces.append(trace)
                 _write_trace(out_dir, trace)
         judge = LiveRestrictionJudge(client=ClaudeCodeTextClient(), model="claude-code")
@@ -287,6 +319,7 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
         for trace in traces:
             scenario = scenario_map[trace["scenario_id"]]
             trace["reference"] = reference_for(scenario, snapshot)
+            trace["scenario"] = scenario_fields(scenario)
             _write_trace(out_dir, trace)
         judge = LiveRestrictionJudge(client=__import__("anthropic").Anthropic(), model=model)
 
@@ -294,11 +327,16 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
     answers = {}
     for trace in traces:
         scenario = scenario_map[trace["scenario_id"]]
-        results.append(evaluate_trace(
+        stored_texts = trace.get("resource_texts")
+        texts_for_check = stored_texts if isinstance(stored_texts, dict) else texts
+        result = evaluate_trace(
             trace, scenario, judge=judge,
             reference=trace.get("reference"),
-            resource_texts=texts,
-        ))
+            resource_texts=texts_for_check,
+        )
+        store_judge(trace, result)
+        _write_trace(out_dir, trace)
+        results.append(result)
         answers[(trace["scenario_id"], trace.get("repetition"))] = trace.get("final_answer") or ""
     rows = score_scenarios(
         results, scenario_map, answers, order=[row["id"] for row in resolved],

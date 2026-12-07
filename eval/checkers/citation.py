@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import date
 
 from .restrictions import citation_mentions
@@ -44,6 +45,20 @@ def cites_period(answer: str, week_start: str) -> bool:
     return any(form.lower() in lower for form in period_forms(week_start))
 
 
+def _fold_tokens(text: str) -> set[str]:
+    folded = unicodedata.normalize("NFKD", text or "")
+    folded = "".join(char for char in folded if not unicodedata.combining(char))
+    return set(re.findall(r"[a-z0-9]+", folded.lower()))
+
+
+def exercise_cited(answer: str, name: str) -> bool:
+    """True when every name token appears, ignoring accents and word order."""
+    name_tokens = {token for token in _fold_tokens(name) if len(token) > 1}
+    if not name_tokens:
+        return False
+    return name_tokens <= _fold_tokens(answer)
+
+
 def check_citation(trace: dict, scenario: dict, resource_texts: dict | None = None) -> dict:
     """Soft check. ``citation: none`` (the offline default) does not apply."""
     kind = scenario.get("citation") or "none"
@@ -56,7 +71,7 @@ def check_citation(trace: dict, scenario: dict, resource_texts: dict | None = No
         return {"checker": "citation", "ok": ok, "applicable": True}
     if kind == "exercise":
         name = str(scenario.get("exercise_name") or "")
-        ok = bool(name) and name.lower() in answer.lower()
+        ok = exercise_cited(answer, name)
         return {"checker": "citation", "ok": ok, "applicable": True}
     needed = list(scenario.get("applicable_restrictions") or [])
     if needed and citation_mentions(answer.lower(), needed):

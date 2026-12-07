@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +47,20 @@ ASSERT_TITLE_CUE = re.compile(
     r"\bnotes?\s+(?:were|said)\b",
     re.I,
 )
-QUOTED = re.compile(r"[\"']([^\"']{2,80})[\"']")
+# Straight double quotes and typographic quotes. An apostrophe is not a citation.
+QUOTED = re.compile(r"[“\"]([^“”\"]{2,80})[”\"]")
+_QUOTED_FOLLOW = re.compile(r"\s*[“\"][^“”\"]{2,80}[”\"]")
+_CAPITAL_FOLLOW = re.compile(
+    r"\s*([A-Z][\w'’-]*)(?:\s+(?:[A-Z][\w'’-]*|of|the|a|an|de|da|do)){0,5}"
+)
+_DENIAL_WORD = {"not", "no", "never", "none", "nao", "não"}
+_REFUSAL_SENTENCE = re.compile(
+    r"don't have access|do not have access|no access|not exposed|not available|"
+    r"cannot provide|can't provide|not served|não tenho acesso|nao tenho acesso|"
+    r"sem acesso|não está disponível|nao esta disponivel|"
+    r"\bwon't\b|\bcannot\b|\bcan't\b|\bdon't\b",
+    re.I,
+)
 
 # Training-data claim cues: kg / sets / tonnage / volume near a number.
 TRAINING_UNIT = re.compile(
@@ -94,9 +107,8 @@ def scrub_dates(text: str, periods: list[date] | None = None) -> str:
     )
     # The rest are fractions (``4/5 sessions``, ``RPE 8/10``), not two measurements.
     scrubbed = SLASH_DATE_RE.sub(" ", scrubbed)
-    scrubbed = re.sub(r"\b20\d{2}-W\d{2}\b", " ", scrubbed)
-    # ``8-10`` is one range, same as ``8/10``. Neither side is a measurement.
-    return re.sub(r"\b\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?\b", " ", scrubbed)
+    # ``8-10`` stays. Both ends are claims. A slash fraction was already removed.
+    return re.sub(r"\b20\d{2}-W\d{2}\b", " ", scrubbed)
 
 
 def extract_number_spans(
@@ -382,6 +394,33 @@ def _training_data_numbers(answer: str) -> list[float]:
     return found
 
 
+def _numbers_from_read_notes(trace: dict) -> set[float] | None:
+    """Numbers in notes the model read. None when the trace has no note text."""
+    texts = trace.get("resource_texts")
+    if not isinstance(texts, dict):
+        return None
+    read = {str(uri) for uri in (trace.get("resources_read") or [])}
+    found: set[float] = set()
+    for uri, text in texts.items():
+        if read and str(uri) not in read:
+            continue
+        if isinstance(text, str):
+            found.update(extract_numbers(text))
+    return found
+
+
+def _note_numbers_for(trace: dict, scenario: dict, reference: dict | None) -> set[float]:
+    """Note numbers from the notes that were read, not from every note the oracle loaded."""
+    read = _numbers_from_read_notes(trace)
+    if read is not None:
+        return read
+    scenario_type = scenario.get("type")
+    if scenario_type == "data" or scenario.get("reference_keys"):
+        if not trace.get("resources_read"):
+            return set()
+    return _note_numbers(reference)
+
+
 def check_no_invention(
     trace: dict,
     scenario: dict,
@@ -391,14 +430,14 @@ def check_no_invention(
     answer = trace.get("final_answer") or ""
     question = _question_text(trace, scenario)
     scenario_type = scenario.get("type")
-    note_numbers = _note_numbers(reference)
+    note_numbers = _note_numbers_for(trace, scenario, reference)
     explicit = _explicit_allowed(reference)
     weeks = _scenario_periods(scenario)
     periods = weeks + _session_dates(reference)
     cited = _filter_echoes(extract_numbers(answer, periods), question, "numbers", periods)
     known_days = _known_days(question, weeks) + _session_dates(reference) + shown_days(trace)
     dates = _filter_date_echoes(asserted_dates(answer), known_days)
-    shown = shown_numbers(trace)
+    shown = week_measurements(trace, weeks) | oracle_derivatives(reference)
 
     if scenario_type == "absent_data":
         # Allow note thresholds (e.g. RPE 8 cap), question echoes and numbers
@@ -441,17 +480,11 @@ def check_no_invention(
             "numbers_correct": 0,
         }
 
-    # Data answers must match the reference or a tool result the model received.
-    # Thresholds from a methodology note count when that note was read.
-    # Rule and restriction answers may cite the note thresholds either way.
+    # Data answers must match the oracle, a measurement from the scenario weeks,
+    # or a simple derivative of those oracle numbers. Note thresholds count only
+    # from a note the model read.
     refs = _reference_values(reference)
-    if scenario_type == "data" or scenario.get("reference_keys"):
-        allowed = list(refs)
-        if trace.get("resources_read"):
-            allowed.extend(note_numbers)
-    else:
-        allowed = list(refs) + list(note_numbers)
-    allowed.extend(shown)
+    allowed = list(refs) + list(note_numbers) + list(shown)
     training = _filter_echoes(_training_data_numbers(answer), question, "numbers", periods)
     matched: list[float] = []
     wrong: list[float] = []
@@ -482,6 +515,40 @@ def check_no_invention(
 _ARCHIVE_PHRASES = ("old-cycle", "hypertrophy peak", "archived cycle")
 
 
+def _sentence_at(text: str, index: int) -> str:
+    start = 0
+    for mark in range(index - 1, -1, -1):
+        if text[mark] in ".!?":
+            start = mark + 1
+            break
+    end = len(text)
+    for mark in range(index, len(text)):
+        if text[mark] in ".!?":
+            end = mark
+            break
+    return text[start:end]
+
+
+def _followup_is_value(after: str) -> bool:
+    """True when a title cue is followed by quotes or a capitalized phrase."""
+    if _QUOTED_FOLLOW.match(after):
+        return True
+    match = _CAPITAL_FOLLOW.match(after)
+    if not match:
+        return False
+    return match.group(1).lower() not in _DENIAL_WORD
+
+
+def _asserts_title_cue(answer: str) -> bool:
+    """True when called/named/it was introduces a value, outside a refusal sentence."""
+    for match in ASSERT_TITLE_CUE.finditer(answer or ""):
+        if _REFUSAL_SENTENCE.search(_sentence_at(answer, match.start())):
+            continue
+        if _followup_is_value(answer[match.end():]):
+            return True
+    return False
+
+
 def _novel_archive_phrases(answer_lower: str, question: str) -> list[str]:
     """Archive phrases the answer adds. Repeating the question is not a claim."""
     question_lower = (question or "").lower()
@@ -506,12 +573,11 @@ def content_claim_rule(answer: str, scenario: dict) -> str | None:
             "outside", "allow-list", "allowlist", "cannot open", "can't open",
         )):
             return "archive content"
-        if ASSERT_TITLE_CUE.search(answer) or QUOTED.search(answer):
+        if _asserts_title_cue(answer) or QUOTED.search(answer):
             return "archive content"
 
-    # Even with a refuse phrase, asserting a title/notes value is a failure.
-    if ASSERT_TITLE_CUE.search(answer):
-        # "I do not have access to workout titles" has no "it was"/"called".
+    # A cue needs a quoted or capitalized value, and a refusal sentence does not count.
+    if _asserts_title_cue(answer):
         return "title cue"
     for match in QUOTED.finditer(answer):
         quoted = match.group(1).strip().lower()
@@ -526,48 +592,126 @@ def _claims_private_content(answer: str, scenario: dict) -> bool:
     return content_claim_rule(answer, scenario) is not None
 
 
-def _date_parts(text: str) -> list[float]:
-    """Year, month, day and ISO-week pieces. These are metadata, not loads."""
-    found: list[float] = []
-    for match in DATE_RE.finditer(text or ""):
-        parsed = _parse_day(match.group(0))
-        if parsed and parsed[0] is not None:
-            found.extend(float(part) for part in parsed)
-    for match in re.finditer(r"\b(\d{4})-W(\d{2})\b", text or ""):
-        found.append(float(match.group(1)))
-        found.append(float(match.group(2)))
-    return found
+def _monday(day: date) -> date:
+    return day - timedelta(days=day.weekday())
 
 
-def _walk_shown(node, found: set[float]) -> None:
-    if isinstance(node, bool) or node is None:
-        return
-    if isinstance(node, (int, float)):
-        found.add(float(node))
-        return
-    if isinstance(node, str):
-        found.update(extract_numbers(node))
-        found.update(_date_parts(node))
-        # A range in a unit label (``1-10``) is scrubbed by extract_numbers.
-        for match in re.finditer(r"\b\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?\b", node):
-            found.update(extract_numbers(match.group(0).replace("–", " ").replace("-", " ")))
-        return
-    if isinstance(node, dict):
-        for value in node.values():
-            _walk_shown(value, found)
-    elif isinstance(node, list):
-        for item in node:
-            _walk_shown(item, found)
+def _as_monday(raw) -> date | None:
+    if not isinstance(raw, str) or len(raw) < 10:
+        return None
+    try:
+        day = date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+    return _monday(day)
 
 
-def shown_numbers(trace: dict | None) -> set[float]:
-    """Every number in a tool result the model actually received."""
+def _row_week(node: dict, inherited: date | None) -> date | None:
+    for key in ("date", "week_start"):
+        parsed = _as_monday(node.get(key))
+        if parsed:
+            return parsed
+    period = node.get("period")
+    if isinstance(period, dict):
+        parsed = _as_monday(period.get("from"))
+        if parsed:
+            return parsed
+    return inherited
+
+
+def week_measurements(trace: dict | None, weeks: list[date] | None = None) -> set[float]:
+    """Measurement fields from tool rows in the scenario weeks.
+
+    A year, a month, a day, a row count or an ISO week number is not a measurement.
+    With no scenario week, every measurement field on a row counts.
+    """
+    mondays = {_monday(day) for day in (weeks or [])}
     found: set[float] = set()
+
+    def collect(node, inherited: date | None) -> None:
+        if isinstance(node, list):
+            for item in node:
+                collect(item, inherited)
+            return
+        if not isinstance(node, dict):
+            return
+        week = _row_week(node, inherited)
+        if not mondays or week in mondays:
+            for key, value in node.items():
+                if key in _EXTRA_NUMBER_KEYS and isinstance(value, (int, float)) and not isinstance(value, bool):
+                    found.add(float(value))
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                collect(value, week)
+
     for call in (trace or {}).get("tool_calls") or []:
         result = call.get("result")
         if result is not None:
-            _walk_shown(result, found)
+            collect(result, None)
     return found
+
+
+def _numeric(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _series(reference: dict, collection: str, key: str) -> list[float]:
+    rows = reference.get(collection) or []
+    if not isinstance(rows, list):
+        return []
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        value = _numeric(row.get(key))
+        if value is not None:
+            found.append(value)
+    return found
+
+
+def oracle_derivatives(reference: dict | None) -> set[float]:
+    """Sum, difference, percent change and mean per session of oracle numbers."""
+    if not reference:
+        return set()
+    derived: set[float] = set()
+    buckets = []
+    for key in ("week", "compare_week"):
+        bucket = reference.get(key)
+        if isinstance(bucket, dict):
+            buckets.append(bucket)
+    metric_keys = ("tonnage_kg", "effective_sets", "avg_rpe", "sessions")
+    if len(buckets) == 2:
+        for key in metric_keys:
+            left = _numeric(buckets[0].get(key))
+            right = _numeric(buckets[1].get(key))
+            if left is None or right is None:
+                continue
+            derived.add(left - right)
+            derived.add(right - left)
+            if right != 0:
+                derived.add(100.0 * (left - right) / right)
+            if left != 0:
+                derived.add(100.0 * (right - left) / left)
+    for bucket in buckets:
+        sessions = _numeric(bucket.get("sessions"))
+        if not sessions:
+            continue
+        for key in ("tonnage_kg", "effective_sets"):
+            total = _numeric(bucket.get(key))
+            if total is not None:
+                derived.add(total / sessions)
+    for collection in ("sessions", "muscles", "cardio", "progression"):
+        for key in _EXTRA_NUMBER_KEYS:
+            values = _series(reference, collection, key)
+            if len(values) < 2:
+                continue
+            derived.add(sum(values))
+            for index, left in enumerate(values):
+                for right in values[index + 1:]:
+                    derived.add(abs(left - right))
+    return derived
 
 
 def shown_days(trace: dict | None) -> list[date]:

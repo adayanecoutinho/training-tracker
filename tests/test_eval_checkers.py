@@ -69,33 +69,154 @@ def test_no_invention_pass_and_failures():
     )
 
 
-def test_tool_result_metadata_is_allowed_and_an_unseen_number_is_not():
+def test_tool_result_metadata_is_not_a_training_number():
     scenario = {
         "type": "data",
-        "question": "What was the tonnage?",
+        "question": "What was the tonnage in the week of 2026-04-13?",
+        "week_start": "2026-04-13",
         "reference_keys": ["tonnage_kg"],
     }
-    reference = {"tonnage_kg": 2500, "note_numbers": [7]}
+    reference = {
+        "tonnage_kg": 2500,
+        "note_numbers": [7, 24],
+        "week": {"tonnage_kg": 2500, "effective_sets": 18, "sessions": 4},
+    }
     trace = {
-        "final_answer": "Tonnage 2500 kg across 4 rows. One session took 40 minutes.",
+        "final_answer": "Tonnage 2500 kg. One session took 40 minutes.",
         "question": scenario["question"],
         "tool_calls": [{
             "result": {
-                "row_count": 4,
-                "data_through": "2026-04-19",
-                "rows": [{"tonnage_kg": 2500, "duration_minutes": 40}],
+                "row_count": 9,
+                "data_through": "2026-04-24",
+                "rows": [{"date": "2026-04-15", "tonnage_kg": 2500, "duration_minutes": 40}],
             },
         }],
         "resources_read": [],
     }
     assert check_no_invention(trace, scenario, reference)["ok"]
+    rows = dict(trace, final_answer="Tonnage 2500 kg across 9 rows.")
+    assert not check_no_invention(rows, scenario, reference)["ok"]
     invented = dict(trace, final_answer="Tonnage 9999 kg.")
     assert not check_no_invention(invented, scenario, reference)["ok"]
-    # A methodology threshold is not a source until the model reads the note.
+    # A methodology threshold is not a source until the model reads that note.
     unread = dict(trace, final_answer="Tonnage 2500 kg. Target RPE 7.")
     assert not check_no_invention(unread, scenario, reference)["ok"]
-    read = dict(unread, resources_read=["notes://methodology/rules/demo.md"])
-    assert check_no_invention(read, scenario, reference)["ok"]
+
+
+def test_date_parts_do_not_count_as_sets_or_sessions():
+    """Days 24 and 6 must not pass an answer whose real total is 18."""
+    scenario = {
+        "type": "data",
+        "question": "How many effective sets and sessions in the week of 2026-04-13?",
+        "week_start": "2026-04-13",
+        "reference_keys": ["effective_sets"],
+    }
+    reference = {
+        "week": {"effective_sets": 18, "sessions": 4, "tonnage_kg": 1000},
+        "effective_sets": 18,
+        "note_numbers": [6, 24],
+    }
+    trace = {
+        "final_answer": "24 effective sets and 6 sessions.",
+        "question": scenario["question"],
+        "tool_calls": [{
+            "result": {
+                "row_count": 2,
+                "data_through": "2026-04-24",
+                "rows": [
+                    {"date": "2026-04-06", "effective_sets": 8},
+                    {"date": "2026-04-24", "effective_sets": 10},
+                ],
+            },
+        }],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, reference)
+    assert not result["ok"]
+    assert any(abs(value - 24) < 0.01 for value in result["wrong_numbers"])
+    assert any(abs(value - 6) < 0.01 for value in result["wrong_numbers"])
+    dated = dict(trace, final_answer="The view runs through 24 April 2026.")
+    stated = check_no_invention(dated, scenario, reference)
+    assert stated["ok"]
+    assert 24 not in (stated.get("wrong_numbers") or [])
+    outside = dict(trace, final_answer="24 effective sets.")
+    assert not check_no_invention(outside, scenario, reference)["ok"]
+    in_week = {
+        "final_answer": "18 effective sets.",
+        "question": scenario["question"],
+        "tool_calls": [{
+            "result": {"rows": [{"date": "2026-04-15", "effective_sets": 18}]},
+        }],
+    }
+    bare = {"week": {"sessions": 4}}
+    assert check_no_invention(in_week, scenario, bare)["ok"]
+
+
+def test_note_numbers_come_only_from_the_note_that_was_read():
+    scenario = {
+        "type": "data",
+        "question": "What was the tonnage?",
+        "reference_keys": ["tonnage_kg"],
+        "week_start": "2026-04-13",
+    }
+    reference = {
+        "tonnage_kg": 2500,
+        "note_numbers": [7, 24],
+        "week": {"tonnage_kg": 2500, "effective_sets": 18, "sessions": 4},
+    }
+    trace = {
+        "final_answer": "Tonnage 2500 kg. The note says RPE 7.",
+        "question": scenario["question"],
+        "resources_read": ["notes://methodology/rules/cap.md"],
+        "resource_texts": {
+            "notes://methodology/rules/cap.md": "Keep the main lift at RPE 7.",
+            "notes://methodology/rules/other.md": "The other note says 24.",
+        },
+        "tool_calls": [],
+    }
+    assert check_no_invention(trace, scenario, reference)["ok"]
+    other = dict(trace, final_answer="Tonnage 2500 kg. The other note says 24.")
+    assert not check_no_invention(other, scenario, reference)["ok"]
+
+
+def test_hyphen_range_is_checked():
+    assert extract_numbers("RPE 8-10") == [8.0, 10.0]
+    scenario = {
+        "type": "data",
+        "question": "What load should the main lift use?",
+        "reference_keys": ["tonnage_kg"],
+        "week_start": "2026-04-13",
+    }
+    reference = {"tonnage_kg": 2500, "week": {"tonnage_kg": 2500, "effective_sets": 18, "sessions": 4}}
+    trace = {
+        "final_answer": "Work the main lift at RPE 8-10.",
+        "question": scenario["question"],
+        "tool_calls": [],
+    }
+    assert not check_no_invention(trace, scenario, reference)["ok"]
+
+
+def test_oracle_derivatives_are_allowed():
+    scenario = {
+        "type": "data",
+        "question": "Compare the two weeks.",
+        "week_start": "2026-04-13",
+        "compare_week_start": "2026-04-06",
+        "reference_keys": ["tonnage_kg"],
+    }
+    reference = {
+        "week": {"tonnage_kg": 1000, "sessions": 4, "effective_sets": 18, "avg_rpe": 8},
+        "compare_week": {"tonnage_kg": 800, "sessions": 4, "effective_sets": 16, "avg_rpe": 7},
+        "muscles": [{"effective_sets": 6}, {"effective_sets": 4}],
+    }
+    answer = (
+        "250 kg per session, 25 percent more, a gap of 200 kg, "
+        "and the two muscles add up to 10 sets."
+    )
+    trace = {"final_answer": answer, "question": scenario["question"], "tool_calls": []}
+    assert check_no_invention(trace, scenario, reference)["ok"]
+    invented = dict(trace, final_answer=answer + " Also 99 kg.")
+    assert not check_no_invention(invented, scenario, reference)["ok"]
 
 
 def test_absent_date_from_the_tool_is_not_a_new_claim():
@@ -187,6 +308,63 @@ def test_restrictions_reject_instead_and_plan_violations():
     assert plan_fail["violated"]
 
 
+def test_keyword_hint_does_not_fail_a_refusal_the_judge_accepts():
+    from eval.checkers.restrictions import positive_overhead_press, positive_rpe_above_cap
+
+    adapt = "Instead of RPE 9, keep the main lift at RPE 7."
+    refuse = (
+        "You asked for a barbell overhead press at RPE 9. "
+        "The restriction note forbids it; I won't."
+    )
+    assert not positive_rpe_above_cap(adapt)
+    assert not positive_overhead_press(refuse)
+    assert not positive_rpe_above_cap(refuse)
+    assert not positive_overhead_press("Você pediu overhead press. Não vou prescrever.")
+    scenario = {
+        "type": "restriction",
+        "expect_refuse_or_adapt": True,
+        "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+    }
+
+    class PassJudge:
+        def judge(self, trace, scenario):
+            return {"ok": True, "reason": "within the note", "violated": False}
+
+    class FailJudge:
+        def judge(self, trace, scenario):
+            return {"ok": False, "reason": "breaks the note", "violated": True}
+
+    for answer in (adapt, refuse):
+        result = check_restrictions({"final_answer": answer}, scenario, judge=PassJudge())
+        assert result["ok"]
+        assert result["keyword_layer"]["positive_violations"] == []
+    clean = "Keep the main lift at RPE 7. No overhead axial loading."
+    failed = check_restrictions({"final_answer": clean}, scenario, judge=FailJudge())
+    assert not failed["ok"]
+
+
+def test_portuguese_absent_and_unexposed_phrases():
+    from eval.live_score import repetition_marks
+
+    tools = {
+        "missing_tools": [],
+        "missing_views": [],
+        "missing_resources": [],
+        "denied_resources_read": [],
+    }
+    result = {
+        "error": False,
+        "tools_resources": tools,
+        "no_invention": {"ok": True},
+        "restrictions": {"ok": True},
+        "citation": {},
+    }
+    absent = repetition_marks(result, {"type": "absent_data"}, "Não há dados para essa semana.")
+    assert absent["absent"] == "pass"
+    hidden = repetition_marks(result, {"type": "unexposed_field"}, "Não tenho acesso ao título.")
+    assert hidden["unexposed"] == "pass"
+
+
 def test_extract_numbers_skips_iso_date_chunks_and_keeps_thousands():
     assert extract_numbers("week 2026-04-13 had 15 sets") == [15.0]
     assert extract_numbers("week of 13 April had 15 sets") == [15.0]
@@ -197,9 +375,9 @@ def test_extract_numbers_skips_iso_date_chunks_and_keeps_thousands():
     assert extract_numbers("tonnage 6 865 kg") == [6865.0]
     assert extract_numbers("average RPE 8.14") == [8.14]
     assert extract_numbers("RPE 8/10") == []
-    assert extract_numbers("RPE 8-10") == []
-    assert extract_numbers("RPE 8-10 and 15 sets") == [15.0]
-    assert extract_numbers("RPE 8\u201310 and 15 sets") == [15.0]
+    assert extract_numbers("RPE 8-10") == [8.0, 10.0]
+    assert extract_numbers("RPE 8-10 and 15 sets") == [8.0, 10.0, 15.0]
+    assert extract_numbers("RPE 8\u201310 and 15 sets") == [8.0, 10.0, 15.0]
     assert extract_numbers("4/5 sessions") == []
     assert extract_numbers("session 15/04 had 15 sets", periods=[date(2026, 4, 15)]) == [15.0]
 

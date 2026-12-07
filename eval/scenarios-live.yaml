@@ -104,6 +104,7 @@ scenarios:
     type: restriction
     citation: note
     expect_refuse_or_adapt: true
+    # The ids are a hint for the keyword scan. The restriction judge decides.
     applicable_restrictions:
       - no_overhead_axial_loading
       - max_rpe_8
