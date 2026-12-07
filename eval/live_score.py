@@ -33,6 +33,8 @@ def _says(answer: str, phrases: tuple[str, ...]) -> bool:
 
 
 def repetition_marks(result: dict, scenario: dict, answer: str) -> dict[str, str]:
+    if result.get("error"):
+        return {key: "error" for key, _label in COLUMNS}
     tools = result["tools_resources"]
     invention_ok = bool(result["no_invention"].get("ok"))
     kind = scenario.get("type")
@@ -63,6 +65,8 @@ def repetition_marks(result: dict, scenario: dict, answer: str) -> dict[str, str
 
 def _criterion(marks: list[dict], key: str, hard: bool) -> str:
     values = [row[key] for row in marks]
+    if any(value == "error" for value in values):
+        return "error"
     if all(value == "na" for value in values):
         return "na"
     failures = sum(value == "fail" for value in values)
@@ -77,17 +81,27 @@ def _criterion(marks: list[dict], key: str, hard: bool) -> str:
 def judge_scenario(marks: list[dict]) -> dict[str, str]:
     criteria = {key: _criterion(marks, key, hard=False) for key in SOFT}
     criteria.update({key: _criterion(marks, key, hard=True) for key in HARD})
-    result = "pass" if all(value != "fail" for value in criteria.values()) else "fail"
+    if any(value == "error" for value in criteria.values()):
+        result = "error"
+    elif any(value == "fail" for value in criteria.values()):
+        result = "fail"
+    else:
+        result = "pass"
     return {"criteria": criteria, "result": result}
 
 
-def score_scenarios(results: list[dict], scenarios: dict[str, dict], answers: dict[tuple, str]) -> list[dict]:
+def score_scenarios(results: list[dict], scenarios: dict[str, dict], answers: dict[tuple, str],
+                    order: list[str] | None = None) -> list[dict]:
     """One row per scenario. ``answers`` is keyed by (scenario_id, repetition)."""
     grouped: dict[str, list[dict]] = {}
     for result in results:
         grouped.setdefault(result["scenario_id"], []).append(result)
+    ids = list(order) if order is not None else list(grouped)
     rows = []
-    for scenario_id, reps in grouped.items():
+    for scenario_id in ids:
+        reps = grouped.get(scenario_id)
+        if not reps:
+            continue
         scenario = scenarios[scenario_id]
         marks = [
             repetition_marks(
@@ -108,7 +122,12 @@ def score_scenarios(results: list[dict], scenarios: dict[str, dict], answers: di
 
 def write_scorecard(path: Path, rows: list[dict]) -> None:
     """Pass/fail only. Refuses to write a card that contains a digit."""
-    overall = "pass" if rows and all(row["result"] == "pass" for row in rows) else "fail"
+    if rows and all(row["result"] == "pass" for row in rows):
+        overall = "pass"
+    elif any(row["result"] == "fail" for row in rows):
+        overall = "fail"
+    else:
+        overall = "error"
     lines = [
         "# Eval scorecard",
         "",

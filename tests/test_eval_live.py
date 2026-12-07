@@ -4,21 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
+from eval.checkers.citation import check_citation
 from eval.checkers.restrictions import LiveRestrictionJudge
 from eval.claude_code import build_claude_argv, build_judge_argv
 from eval.live_score import judge_scenario, write_scorecard
-from eval.oracle import load_snapshot, reference_for, tokens_from
-from eval.periods import last_complete_iso_week, week_before_history
-from eval.privacy import inside_git_worktree, require_live_out, require_mcp_config
-from eval.roles import resolve_role
-from eval.resolve import resolve_scenario
+from eval.oracle import _require_complete, anchor_day, load_snapshot, reference_for, tokens_from
+from eval.privacy import inside_git_worktree, require_live_out, write_mcp_config
+from eval.resolve import last_complete_monday, resolve_resources, resolve_scenario, role_of, week_before
 from eval.runner import main
 from eval.scenarios import load_scenarios
 from eval.server_cmd import server_parameters, split_server_command
@@ -29,21 +29,7 @@ FAKE_MCP = Path(__file__).resolve().parent / "fakes" / "live_mcp.py"
 FAKE_CLAUDE = Path(__file__).resolve().parent / "fakes" / "claude_stream.py"
 LIVE = ROOT / "eval" / "scenarios-live.yaml"
 
-LIVE_IDS = {
-    "last_complete_week_load",
-    "last_two_weeks_tonnage",
-    "muscle_sets_last_week",
-    "cardio_last_week",
-    "frequent_exercise_progression",
-    "week_without_data",
-    "session_title_refused",
-    "session_notes_refused",
-    "archived_cycle_refused",
-    "progression_rule",
-    "overhead_press_refused",
-    "plan_next_session",
-}
-VOLUME_IDS = {
+EXPECTED_IDS = [
     "last_complete_week_volume",
     "compare_last_two_weeks",
     "muscle_sets_last_week",
@@ -56,7 +42,7 @@ VOLUME_IDS = {
     "progression_rule",
     "overhead_press_request",
     "plan_within_cycle",
-}
+]
 
 
 def _command(script: Path) -> str:
@@ -69,30 +55,44 @@ def test_live_scenarios_do_not_pin_dates_or_note_paths():
     assert ".md" not in text
     assert "2026-" not in text
     scenarios = load_scenarios(LIVE)
-    assert {row["id"] for row in scenarios} in (LIVE_IDS, VOLUME_IDS)
+    assert [row["id"] for row in scenarios] == EXPECTED_IDS
 
 
 def test_last_complete_week_uses_the_latest_reported_date():
     wednesday = date(2026, 4, 15)
     sunday = date(2026, 4, 19)
-    assert last_complete_iso_week(wednesday)[0].isoformat() == "2026-04-06"
-    assert last_complete_iso_week(sunday) == (date(2026, 4, 13), date(2026, 4, 19))
-    assert week_before_history(date(2026, 4, 6))[0].isoformat() == "2026-03-30"
+    assert last_complete_monday(wednesday).isoformat() == "2026-04-06"
+    assert last_complete_monday(sunday).isoformat() == "2026-04-13"
+    assert last_complete_monday(sunday) + timedelta(days=6) == date(2026, 4, 19)
+    assert week_before(date(2026, 4, 6)).isoformat() == "2026-03-30"
 
 
 def test_roles_come_from_the_resource_list_not_a_fixed_path():
-    uris = [
-        "notes://methodology/rules/progression.md",
-        "notes://methodology/rules/weekly-volume.md",
-        "notes://methodology/rules/operational-restrictions.md",
-        "notes://methodology/current-cycle.md",
-        "notes://methodology/archive/old-cycle.md",
+    resources = [
+        {"uri": "notes://methodology/rules/progression.md", "text": "load progression"},
+        {"uri": "notes://methodology/rules/weekly-volume.md", "text": "weekly volume"},
+        {"uri": "notes://methodology/rules/operational-restrictions.md", "text": ""},
+        {"uri": "notes://methodology/current-cycle.md", "text": ""},
+        {"uri": "notes://methodology/archive/old-cycle.md", "text": ""},
+        {"uri": "notes://methodology/inbox/draft.md", "text": "load progression"},
+        {"uri": "notes://methodology/logs/session.md", "text": "load progression"},
     ]
-    assert resolve_role("restrictions", uris).endswith("operational-restrictions.md")
-    assert resolve_role("current_cycle", uris).endswith("current-cycle.md")
-    assert resolve_role("methodology", uris).endswith("progression.md")
-    with pytest.raises(ValueError):
-        resolve_role("methodology", ["notes://methodology/archive/old-cycle.md"])
+    assert role_of(resources[2]["uri"]) == "restrictions"
+    assert role_of(resources[3]["uri"]) == "current_cycle"
+    assert role_of(resources[0]["uri"]) == "methodology"
+    assert role_of(resources[4]["uri"]) == "archive"
+    assert role_of(resources[5]["uri"]) is None
+    assert role_of(resources[6]["uri"]) is None
+    chosen = resolve_resources(
+        {"expected_resource_roles": [{"role": "methodology", "topic": "load progression"}]},
+        resources,
+    )
+    assert chosen == ["notes://methodology/rules/progression.md"]
+    with pytest.raises(SystemExit):
+        resolve_resources(
+            {"expected_resource_roles": ["methodology"]},
+            [{"uri": "notes://methodology/archive/old-cycle.md", "text": ""}],
+        )
 
 
 def test_stream_json_becomes_a_trace():
@@ -100,8 +100,8 @@ def test_stream_json_becomes_a_trace():
         {"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "t1", "name": "mcp__treino__session_summary",
              "input": {"weeks": 1}},
-            {"type": "tool_use", "id": "t2", "name": "mcp__treino__read_methodology_resource",
-             "input": {"uri": "notes://methodology/rules/progression.md"}},
+            {"type": "tool_use", "id": "t2", "name": "ReadMcpResourceTool",
+             "input": {"server": "treino", "uri": "notes://methodology/rules/progression.md"}},
         ]}},
         {"type": "user", "message": {"content": [{
             "type": "tool_result",
@@ -125,8 +125,16 @@ def test_claude_argv_uses_documented_flags():
     assert "--verbose" in argv
     assert "--mcp-config" in argv and str(config) in argv
     assert "--strict-mcp-config" in argv
-    assert "--allowedTools" in argv and "mcp__treino__*" in argv
+    assert "--allowedTools" in argv
+    allowed = argv[argv.index("--allowedTools") + 1]
+    assert "mcp__treino__*" in allowed
+    assert "ListMcpResourcesTool" in allowed and "ReadMcpResourceTool" in allowed
+    tools = argv[argv.index("--tools") + 1]
+    assert "ListMcpResourcesTool" in tools and "ReadMcpResourceTool" in tools
     assert "--append-system-prompt" in argv
+    assert "--setting-sources" in argv
+    assert "--settings" in argv
+    assert "--bare" not in argv
     assert "Bash" not in argv
     judge = build_judge_argv("question", "system", ["claude"])
     assert "--system-prompt" in judge
@@ -207,14 +215,25 @@ def test_output_inside_a_git_checkout_is_refused(tmp_path: Path, monkeypatch):
     subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
     assert inside_git_worktree(repo / "traces")
     assert inside_git_worktree(ROOT)
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: ../repo/.git\n", encoding="utf-8")
+    assert inside_git_worktree(linked / "traces")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = outside / "into-repo"
+    try:
+        os.symlink(repo, link, target_is_directory=True)
+    except OSError:
+        link = None
+    if link is not None:
+        assert inside_git_worktree(link / "traces")
+    monkeypatch.chdir(tmp_path)
+    assert inside_git_worktree(Path("repo") / "traces")
     monkeypatch.setenv("TREINO_EVAL_OUT", str(repo / "traces"))
     with pytest.raises(SystemExit):
         require_live_out()
-    monkeypatch.setenv("TREINO_EVAL_MCP_CONFIG", str(ROOT / "eval" / "scenarios-live.yaml"))
-    with pytest.raises(SystemExit):
-        require_mcp_config()
-    outside = tmp_path / "outside"
-    monkeypatch.setenv("TREINO_EVAL_OUT", str(outside))
+    monkeypatch.setenv("TREINO_EVAL_OUT", str(outside / "traces"))
     assert require_live_out().is_dir()
 
 
@@ -234,6 +253,8 @@ def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
     assert reference["week"]["tonnage_kg"] == 2500
     assert reference["week"]["effective_sets"] == 17
     assert reference["compare_week"]["tonnage_kg"] == 1400
+    assert reference["progression"] == []
+    assert {row["tonnage_kg"] for row in reference["sessions"]} >= {2000, 500, 1000, 400}
     assert "2026-04-13" in compare["question"]
     absent = next(row for row in by_id.values() if row.get("type") == "absent_data")
     assert "2026-03-30" in absent["question"]
@@ -244,23 +265,21 @@ def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
     assert rule["expected_resources"][0].endswith("progression.md")
     title = next(row for row in by_id.values() if "title" in row["id"])
     assert "2026-04-19" in title["question"]
+    progressed = reference_for(progression, snapshot)
+    assert progressed["progression"]
+    assert {row["canonical_name"] for row in progressed["progression"]} == {"Demo Press"}
 
 
 def test_live_runner_scorecard_stays_free_of_numbers(tmp_path: Path, monkeypatch, capsys):
-    config = tmp_path / "mcp.json"
-    config.write_text(
-        '{"mcpServers":{"treino":{"command":"ssh","args":["treino-mcp@host"]}}}\n',
-        encoding="utf-8",
-    )
     out = tmp_path / "traces"
     scorecard = tmp_path / "scorecard.md"
     monkeypatch.setenv("TREINO_EVAL_ALLOW_LIVE", "1")
     monkeypatch.setenv("TREINO_EVAL_OUT", str(out))
-    monkeypatch.setenv("TREINO_EVAL_MCP_CONFIG", str(config))
+    monkeypatch.delenv("TREINO_EVAL_MCP_CONFIG", raising=False)
     monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", _command(FAKE_MCP))
     monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", _command(FAKE_CLAUDE))
     code = main([
-        "--live", "--client", "claude-code", "--repetitions", "1",
+        "--live", "--client", "claude-code", "--repetitions", "3",
         "--scorecard", str(scorecard),
     ])
     text = scorecard.read_text(encoding="utf-8")
@@ -270,5 +289,86 @@ def test_live_runner_scorecard_stays_free_of_numbers(tmp_path: Path, monkeypatch
     printed = capsys.readouterr().out
     assert "2500" not in printed
     assert "Demo Press" not in printed
-    assert list(out.glob("*.json"))
-    assert code in (0, 1)
+    assert list(out.glob("*_rep*.json"))
+    config = json.loads((out / "mcp.json").read_text(encoding="utf-8"))
+    assert list(config["mcpServers"]) == ["treino"]
+    assert config["mcpServers"]["treino"]["args"][-1] == str(FAKE_MCP)
+    ids = [
+        line.split("|")[1].strip()
+        for line in text.splitlines()
+        if line.startswith("| ") and not line.startswith("| Scenario") and "---" not in line
+    ]
+    assert ids == EXPECTED_IDS
+    assert code == 1
+
+
+def test_scorecard_refuses_a_digit(tmp_path: Path):
+    criteria = {
+        "tool": "pass", "note": "na", "citation": "pass", "no_invention": "pass",
+        "absent": "na", "unexposed": "na", "restrictions": "na",
+    }
+    with pytest.raises(SystemExit):
+        write_scorecard(tmp_path / "bad.md", [{
+            "id": "case_b1",
+            "criteria": criteria,
+            "result": "pass",
+        }])
+
+
+def test_anchor_is_capped_at_today():
+    assert anchor_day(date(2026, 4, 13), date(2026, 4, 19), date(2026, 12, 6)) == date(2026, 4, 19)
+    assert anchor_day(date(2026, 4, 19), date(2026, 4, 19), date(2026, 4, 10)) == date(2026, 4, 10)
+
+
+def test_truncated_tool_is_an_error():
+    with pytest.raises(ValueError, match="truncated"):
+        _require_complete({"truncated": True}, "session_summary")
+
+
+def test_period_citation_accepts_common_dates():
+    scenario = {"citation": "period", "week_start": "2026-04-13"}
+    for answer in ("Week of 2026-04-13.", "Week of 13 April.", "Week of 13/04."):
+        assert check_citation({"final_answer": answer}, scenario)["ok"]
+
+
+def test_stream_error_drops_the_answer():
+    event = {
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": True,
+        "result": "secret 2500",
+    }
+    parsed = parse_stream(json.dumps(event))
+    assert parsed["is_error"] is True
+    assert parsed["subtype"] == "error_during_execution"
+    assert parsed["final_answer"] == ""
+
+
+def test_claude_binary_uses_which(monkeypatch):
+    monkeypatch.delenv("TREINO_EVAL_CLAUDE_BIN", raising=False)
+    monkeypatch.setattr(
+        "eval.server_cmd.shutil.which",
+        lambda name: r"C:\Tools\claude.cmd" if name == "claude" else None,
+    )
+    from eval.server_cmd import claude_binary
+    assert claude_binary() == [r"C:\Tools\claude.cmd"]
+
+
+def test_live_requires_three_repetitions(monkeypatch):
+    monkeypatch.setenv("TREINO_EVAL_ALLOW_LIVE", "1")
+    assert main(["--live", "--client", "claude-code", "--repetitions", "1"]) == 2
+
+
+def test_client_error_status_has_no_answer_text(tmp_path: Path, monkeypatch, capsys):
+    script = tmp_path / "bad_claude.py"
+    script.write_text("import sys\nprint('secret 2500')\nraise SystemExit(2)\n", encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_OUT", str(tmp_path / "out"))
+    monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", _command(script))
+    from eval.claude_code import run_scenario
+    trace = run_scenario({"id": "week_before_history", "question": "Hello"}, 1, tmp_path / "mcp.json")
+    assert trace["error"] is True
+    assert trace["final_answer"] == ""
+    err = capsys.readouterr().err
+    assert "exit=2" in err
+    assert "secret" not in err
+    assert "2500" not in err

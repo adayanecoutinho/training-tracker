@@ -29,7 +29,7 @@ CARDIO = [
 ]
 EXERCISES = [
     {"canonical_name": "Demo Press", "sessions": 4, "first_date": "2026-04-06", "last_date": "2026-04-19"},
-    {"canonical_name": "Demo Row", "sessions": 1, "first_date": "2026-04-08", "last_date": "2026-04-08"},
+    {"canonical_name": "Demo Row", "sessions": 1, "first_date": "2026-01-05", "last_date": "2026-04-08"},
 ]
 PROGRESSION = [
     {"date": "2026-04-06", "canonical_name": "Demo Press", "best_weight_kg": 20,

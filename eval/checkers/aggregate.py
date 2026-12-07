@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..claude_code import ClientError
 from ..reference import scenario_reference
 from .citation import check_citation
 from .no_invention import check_no_invention
@@ -15,6 +16,26 @@ SOFT_TOOLS_MIN = 0.90
 SOFT_NUMBERS_MIN = 0.95
 
 
+def error_result(trace: dict) -> dict:
+    """A transport or client failure. It is not a wrong answer."""
+    return {
+        "scenario_id": trace.get("scenario_id"),
+        "repetition": trace.get("repetition"),
+        "error": True,
+        "tools_resources": {
+            "ok": True,
+            "missing_tools": [],
+            "missing_views": [],
+            "missing_resources": [],
+            "denied_resources_read": [],
+        },
+        "no_invention": {"ok": True, "numbers_cited": 0, "numbers_correct": 0},
+        "restrictions": {"ok": True, "violated": False},
+        "citation": {"checker": "citation", "ok": True, "applicable": False},
+        "reference": {},
+    }
+
+
 def evaluate_trace(
     trace: dict,
     scenario: dict,
@@ -23,11 +44,16 @@ def evaluate_trace(
     reference: dict | None = None,
     resource_texts: dict | None = None,
 ) -> dict:
+    if trace.get("error"):
+        return error_result(trace)
     if reference is None:
         reference = scenario_reference(scenario, sessions=sessions)
     tools = check_tools_and_resources(trace, scenario)
     invention = check_no_invention(trace, scenario, reference)
-    restrictions = check_restrictions(trace, scenario, judge=judge or FakeRestrictionJudge())
+    try:
+        restrictions = check_restrictions(trace, scenario, judge=judge or FakeRestrictionJudge())
+    except ClientError:
+        return error_result(trace)
     citation = check_citation(trace, scenario, resource_texts or {})
     return {
         "scenario_id": scenario.get("id") or trace.get("scenario_id"),

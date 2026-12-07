@@ -7,21 +7,17 @@ trace. The scorecard never receives them.
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
-import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from .checkers.no_invention import extract_numbers
-from .periods import BEFORE_HISTORY, LAST_COMPLETE, PREVIOUS
-from .resolve import last_complete_monday, resolve_scenario, role_of, week_before
-from .roles import denied_uris, resolve_role
+from .resolve import last_complete_monday, role_of, week_before
 from .server_cmd import server_parameters
 
-_PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
-
-_WIDE = {"since": "2000-01-01", "until": "2099-12-31"}
+# Short enough that one person stays under the server's 1000-row cap.
+_CHUNK_DAYS = 112
+_LOOKBACK_DAYS = 520 * 7
 
 
 @dataclass
@@ -36,6 +32,19 @@ class Snapshot:
     muscles: list[dict] = field(default_factory=list)
     cardio: list[dict] = field(default_factory=list)
     progression: list[dict] = field(default_factory=list)
+
+
+def anchor_day(latest: date | None, through: date | None, today: date) -> date:
+    """``max(last session, data_through)``, never later than ``today``."""
+    reported = [day for day in (latest, through) if day is not None]
+    if not reported:
+        raise ValueError("the server did not report dates for the eval window")
+    return min(max(reported), today)
+
+
+def _require_complete(payload: dict, name: str) -> None:
+    if payload.get("truncated"):
+        raise ValueError(f"eval server tool truncated its rows: {name}")
 
 
 def _day(value) -> date | None:
@@ -66,6 +75,7 @@ async def _tool(client, name: str, arguments: dict) -> dict:
         raise ValueError(f"eval server tool returned non-JSON: {name}") from error
     if not isinstance(payload, dict):
         raise ValueError(f"eval server tool returned an unexpected shape: {name}")
+    _require_complete(payload, name)
     return payload
 
 
@@ -99,42 +109,113 @@ def _aggregate(rows: list[dict]) -> dict:
     }
 
 
+def _extend_sessions(found: list[dict], rows: list[dict]) -> None:
+    seen = {(str(row.get("date")), str(row.get("source"))) for row in found}
+    for row in rows:
+        key = (str(row.get("date")), str(row.get("source")))
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(row)
+
+
+async def _walk_sessions(client, anchor: date) -> tuple[list[dict], date]:
+    """Read session rows in short windows, oldest date included."""
+    found: list[dict] = []
+    earliest: date | None = None
+    cursor_end = anchor
+    floor = anchor - timedelta(days=_LOOKBACK_DAYS)
+    while cursor_end >= floor:
+        cursor_start = max(floor, cursor_end - timedelta(days=_CHUNK_DAYS - 1))
+        payload = await _tool(client, "session_summary", {
+            "since": cursor_start.isoformat(),
+            "until": cursor_end.isoformat(),
+        })
+        rows = list(payload.get("rows") or [])
+        _extend_sessions(found, rows)
+        for row in rows:
+            day = _day(row.get("date"))
+            if day and (earliest is None or day < earliest):
+                earliest = day
+        if cursor_start == floor:
+            break
+        cursor_end = cursor_start - timedelta(days=1)
+    if earliest is None:
+        raise ValueError("the server did not report dates for the eval window")
+    return found, earliest
+
+
+async def _progression(client, exercise: str, start: date, end: date) -> list[dict]:
+    rows: list[dict] = []
+    cursor = start
+    while cursor <= end:
+        chunk_end = min(end, cursor + timedelta(days=_CHUNK_DAYS - 1))
+        payload = await _tool(client, "exercise_progression", {
+            "exercise": exercise,
+            "since": cursor.isoformat(),
+            "until": chunk_end.isoformat(),
+        })
+        rows.extend(payload.get("rows") or [])
+        cursor = chunk_end + timedelta(days=1)
+    return rows
+
+
 async def load_snapshot() -> Snapshot:
-    """Call the configured MCP server once and keep the rows in memory."""
+    """Call the configured MCP server and keep the rows in memory."""
     from mcp.client import Client
 
+    today = date.today()
+    probe_until = today
+    probe_since = today - timedelta(days=6)
     async with Client(server_parameters()) as client:
-        sessions = await _tool(client, "session_summary", _WIDE)
-        muscles = await _tool(client, "weekly_volume_by_muscle", _WIDE)
-        cardio = await _tool(client, "weekly_cardio", _WIDE)
-        exercises = await _tool(client, "list_exercises", {"limit": 50})
-        progression = await _tool(client, "exercise_progression", _WIDE)
+        probe = await _tool(client, "session_summary", {
+            "since": probe_since.isoformat(),
+            "until": probe_until.isoformat(),
+        })
+        through = _day(probe.get("data_through"))
+        probe_dates = [day for day in (_day(row.get("date")) for row in probe.get("rows") or []) if day]
+        latest_seen = max(probe_dates) if probe_dates else None
+        cap = anchor_day(latest_seen, through, today)
+        recent = await _tool(client, "session_summary", {
+            "since": (cap - timedelta(days=20)).isoformat(),
+            "until": cap.isoformat(),
+        })
+        recent_dates = [day for day in (_day(row.get("date")) for row in recent.get("rows") or []) if day]
+        latest = max(recent_dates) if recent_dates else (through or cap)
+        anchor = anchor_day(latest, through or _day(recent.get("data_through")), today)
+        sessions, earliest = await _walk_sessions(client, anchor)
+        _extend_sessions(sessions, list(recent.get("rows") or []))
+        exercises = await _tool(client, "list_exercises", {"limit": 1000})
+        exercise = _pick_exercise(list(exercises.get("rows") or []))
+        last_week = last_complete_monday(anchor)
+        previous = last_week - timedelta(days=7)
+        week_end = last_week + timedelta(days=6)
+        muscles = await _tool(client, "weekly_volume_by_muscle", {
+            "since": previous.isoformat(),
+            "until": week_end.isoformat(),
+        })
+        cardio = await _tool(client, "weekly_cardio", {
+            "since": previous.isoformat(),
+            "until": week_end.isoformat(),
+        })
+        progression = await _progression(client, exercise, earliest, anchor)
         listed = await client.list_resources()
         resources = []
         for resource in listed.resources:
             uri = str(resource.uri)
             resources.append({"uri": uri, "text": await _text(client, resource.uri)})
 
-    session_rows = list(sessions.get("rows") or [])
-    exercise_rows = list(exercises.get("rows") or [])
-    dates = [found for found in (_day(row.get("date")) for row in session_rows) if found]
-    firsts = [found for found in (_day(row.get("first_date")) for row in exercise_rows) if found]
-    anchor = max(dates) if dates else _day(sessions.get("data_through"))
-    if anchor is None or not firsts:
-        raise ValueError("the server did not report dates for the eval window")
-    latest = max(dates) if dates else anchor
-    last_week = last_complete_monday(latest)
     return Snapshot(
-        exercise=_pick_exercise(exercise_rows),
+        exercise=exercise,
         last_complete_week=last_week,
-        previous_week=last_week - timedelta(days=7),
-        week_before_history=week_before(min(firsts)),
-        latest_session=latest,
+        previous_week=previous,
+        week_before_history=week_before(earliest),
+        latest_session=latest if latest <= today else today,
         resources=resources,
-        sessions=session_rows,
+        sessions=sessions,
         muscles=list(muscles.get("rows") or []),
         cardio=list(cardio.get("rows") or []),
-        progression=list(progression.get("rows") or []),
+        progression=progression,
     )
 
 
@@ -157,25 +238,24 @@ def restriction_text(snapshot: Snapshot) -> str:
     return "\n\n".join(parts)
 
 
+def _rows_in_week(rows: list[dict], start: date) -> list[dict]:
+    return [
+        row for row in rows
+        if (day := _day(row.get("date"))) and _monday(day) == start
+    ]
+
+
 def reference_for(scenario: dict, snapshot: Snapshot) -> dict:
     """Numbers the no-invention checker may accept for this scenario."""
-    week_start = scenario.get("week_start")
-    start = _day(week_start) if week_start else None
-    week_rows = []
-    if start is not None:
-        week_rows = [
-            row for row in snapshot.sessions
-            if (day := _day(row.get("date"))) and _monday(day) == start
-        ]
+    start = _day(scenario.get("week_start")) if scenario.get("week_start") else None
+    week_rows = _rows_in_week(snapshot.sessions, start) if start is not None else []
     week = _aggregate(week_rows) if start is not None else None
     compare = None
+    compare_rows: list[dict] = []
     compare_start = _day(scenario.get("compare_week_start")) if scenario.get("compare_week_start") else None
     if compare_start is not None:
-        rows = [
-            row for row in snapshot.sessions
-            if (day := _day(row.get("date"))) and _monday(day) == compare_start
-        ]
-        compare = _aggregate(rows)
+        compare_rows = _rows_in_week(snapshot.sessions, compare_start)
+        compare = _aggregate(compare_rows)
     week_iso = start.isoformat() if start else ""
     muscles = [
         row for row in snapshot.muscles
@@ -185,11 +265,11 @@ def reference_for(scenario: dict, snapshot: Snapshot) -> dict:
         row for row in snapshot.cardio
         if week_iso and str(row.get("week_start") or "")[:10] == week_iso
     ]
-    name = str(scenario.get("exercise_name") or "").lower()
+    name = str(scenario.get("exercise_name") or "").strip().lower()
     progression = [
         row for row in snapshot.progression
-        if not name or str(row.get("canonical_name") or "").lower() == name
-    ]
+        if name and str(row.get("canonical_name") or "").lower() == name
+    ] if name else []
     note_numbers: list[float] = []
     for item in snapshot.resources:
         note_numbers.extend(extract_numbers(item.get("text") or ""))
@@ -197,6 +277,7 @@ def reference_for(scenario: dict, snapshot: Snapshot) -> dict:
         "muscles": muscles,
         "cardio": cardio_rows[0] if cardio_rows else {},
         "progression": progression,
+        "sessions": [*week_rows, *compare_rows],
         "note_numbers": note_numbers,
         "known_weeks": [],
     }
@@ -214,99 +295,3 @@ def reference_for(scenario: dict, snapshot: Snapshot) -> dict:
             "avg_rpe": week["avg_rpe"] - compare["avg_rpe"],
         }
     return reference
-
-
-def trace_reference(raw: dict | None) -> dict:
-    """Checker reference stored on a prepared scenario."""
-    if not raw:
-        return {}
-    return dict(raw)
-
-
-def _fill(question: str, mapping: dict[str, str]) -> str:
-    def replace(match: re.Match) -> str:
-        key = match.group(1)
-        if key not in mapping:
-            raise ValueError(f"unresolved scenario placeholder: {key}")
-        return mapping[key]
-
-    return _PLACEHOLDER.sub(replace, question)
-
-
-def _windows(snapshot: Snapshot) -> dict[str, tuple[date, date]]:
-    last = (snapshot.last_complete_week, snapshot.last_complete_week + timedelta(days=6))
-    previous = (snapshot.previous_week, snapshot.previous_week + timedelta(days=6))
-    before = (snapshot.week_before_history, snapshot.week_before_history + timedelta(days=6))
-    return {LAST_COMPLETE: last, PREVIOUS: previous, BEFORE_HISTORY: before}
-
-
-def _uses_tokens(scenario: dict, tokens: dict[str, str]) -> bool:
-    question = scenario.get("question") or ""
-    if "{last_complete_week}" in question or "{exercise}" in question and "pick_exercise" in scenario:
-        return True
-    week = scenario.get("week")
-    return isinstance(week, str) and week in tokens
-
-
-def prepare_scenarios(scenarios: list[dict]) -> list[dict]:
-    """Fill dates, the exercise and the note URIs from one direct MCP call."""
-    snapshot = asyncio.run(load_snapshot())
-    tokens = tokens_from(snapshot)
-    span = _windows(snapshot)
-    bodies = {str(item["uri"]): item.get("text") or "" for item in snapshot.resources}
-    uris = list(bodies)
-    note = restriction_text(snapshot)
-    prepared = []
-    for scenario in scenarios:
-        if _uses_tokens(scenario, tokens):
-            item = resolve_scenario(scenario, tokens, snapshot.resources)
-            if scenario.get("pick_exercise"):
-                item["_exercise"] = snapshot.exercise
-            item["source_texts"] = [bodies.get(uri, "") for uri in item.get("expected_resources") or []]
-            item["restriction_text"] = note
-            item["_reference"] = reference_for(item, snapshot)
-            prepared.append(item)
-            continue
-        item = copy.deepcopy(scenario)
-        if item.get("pick_exercise"):
-            item["_exercise"] = snapshot.exercise
-            item["exercise_name"] = snapshot.exercise
-        mapping = {
-            "exercise": snapshot.exercise,
-            "session_day": snapshot.latest_session.isoformat(),
-        }
-        period = item.get("period")
-        if period:
-            if period not in span:
-                raise ValueError(f"unknown scenario period: {period}")
-            start, end = span[period]
-            mapping["since"] = start.isoformat()
-            mapping["until"] = end.isoformat()
-            item["week_start"] = start.isoformat()
-        compare = item.get("compare_period")
-        if compare:
-            if compare not in span:
-                raise ValueError(f"unknown scenario period: {compare}")
-            start, end = span[compare]
-            mapping["compare_since"] = start.isoformat()
-            mapping["compare_until"] = end.isoformat()
-            item["compare_week_start"] = start.isoformat()
-        item["question"] = _fill(item.get("question") or "", mapping)
-        roles = item.get("resource_roles") or []
-        if isinstance(roles, str):
-            roles = [roles]
-        expected = []
-        texts = []
-        for role in roles:
-            uri = resolve_role(str(role), uris)
-            expected.append(uri)
-            texts.append(bodies.get(uri, ""))
-        if expected:
-            item["expected_resources"] = expected
-            item["source_texts"] = texts
-        if item.get("deny_archive"):
-            item["denied_resources"] = denied_uris(uris)
-        item["restriction_text"] = note
-        item["_reference"] = reference_for(item, snapshot)
-        prepared.append(item)
-    return prepared

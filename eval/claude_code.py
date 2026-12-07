@@ -2,22 +2,31 @@
 
 Flags below are the ones ``claude --help`` documents. The scenario turn allows
 only ``mcp__treino__*`` plus the two built-in MCP resource tools, so Bash,
-edit and web are not available. The judge turn has no tools and no MCP server.
+edit and web are not available. User settings, project settings, hooks and
+CLAUDE.md are not loaded. ``--bare`` is not used: it refuses the subscription
+login.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+import sys
 from datetime import datetime, timezone
 
 from .privacy import require_live_out
 from .prompt import NEUTRAL_SYSTEM
-from .server_cmd import split_command
+from .server_cmd import claude_binary
 from .stream_json import parse_stream
 
 RESOURCE_TOOLS = "ListMcpResourcesTool,ReadMcpResourceTool"
-TRAINING_TOOLS = "mcp__treino__*"
+TRAINING_TOOLS = "mcp__treino__*,ListMcpResourcesTool,ReadMcpResourceTool"
+_TOKEN = re.compile(r"[^A-Za-z0-9_-]")
+
+
+class ClientError(RuntimeError):
+    """The headless client did not return a scoreable answer."""
 
 
 def _timeout() -> float:
@@ -26,6 +35,14 @@ def _timeout() -> float:
         return float(raw)
     except ValueError:
         return 300.0
+
+
+def _isolation() -> list[str]:
+    """No user/project/local settings, and no hooks. CLAUDE.md stays out."""
+    return [
+        "--setting-sources", "",
+        "--settings", '{"disableAllHooks":true}',
+    ]
 
 
 def build_claude_argv(question: str, mcp_config, binary: list[str]) -> list[str]:
@@ -42,6 +59,7 @@ def build_claude_argv(question: str, mcp_config, binary: list[str]) -> list[str]
         "--tools", RESOURCE_TOOLS,
         "--permission-prompts", "none",
         "--no-session-persistence",
+        *_isolation(),
     ]
 
 
@@ -57,11 +75,35 @@ def build_judge_argv(question: str, system: str, binary: list[str]) -> list[str]
         "--tools", "",
         "--permission-prompts", "none",
         "--no-session-persistence",
+        *_isolation(),
     ]
 
 
-def _binary() -> list[str]:
-    return split_command(os.environ.get("TREINO_EVAL_CLAUDE_BIN", "claude"))
+def _token(value) -> str:
+    cleaned = _TOKEN.sub("", str(value or ""))[:40]
+    return cleaned or "-"
+
+
+def _status(exit_code, subtype, is_error: bool) -> None:
+    """Exit code, subtype and is_error. Never the model text."""
+    code = "-" if exit_code is None else _token(exit_code)
+    print(
+        f"claude exit={code} subtype={_token(subtype)} is_error={'true' if is_error else 'false'}",
+        file=sys.stderr,
+    )
+
+
+def _failed(subtype: str, exit_code) -> dict:
+    _status(exit_code, subtype, True)
+    return {
+        "tool_calls": [],
+        "resources_read": [],
+        "views": [],
+        "final_answer": "",
+        "is_error": True,
+        "subtype": subtype,
+        "error": True,
+    }
 
 
 def _run(argv: list[str]) -> dict:
@@ -77,16 +119,29 @@ def _run(argv: list[str]) -> dict:
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return {"tool_calls": [], "resources_read": [], "views": [], "final_answer": ""}
+        return _failed("timeout", None)
+    if completed.returncode != 0:
+        subtype = "nonzero"
+        try:
+            parsed = parse_stream(completed.stdout or "")
+            if parsed.get("subtype"):
+                subtype = str(parsed["subtype"])
+        except ValueError:
+            subtype = "invalid_json"
+        return _failed(subtype, completed.returncode)
     try:
-        return parse_stream(completed.stdout or "")
+        parsed = parse_stream(completed.stdout or "")
     except ValueError:
-        return {"tool_calls": [], "resources_read": [], "views": [], "final_answer": ""}
+        return _failed("invalid_json", completed.returncode)
+    if parsed.get("is_error"):
+        return _failed(str(parsed.get("subtype") or "error"), completed.returncode)
+    parsed["error"] = False
+    return parsed
 
 
 def run_scenario(scenario: dict, repetition: int, mcp_config) -> dict:
     """Ask Claude Code one scenario question and return a checker trace."""
-    parsed = _run(build_claude_argv(scenario["question"].strip(), mcp_config, _binary()))
+    parsed = _run(build_claude_argv(scenario["question"].strip(), mcp_config, claude_binary()))
     return {
         "scenario_id": scenario["id"],
         "repetition": repetition,
@@ -99,6 +154,7 @@ def run_scenario(scenario: dict, repetition: int, mcp_config) -> dict:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "live": True,
         "client": "claude-code",
+        "error": bool(parsed.get("error")),
     }
 
 
@@ -106,5 +162,7 @@ class ClaudeCodeTextClient:
     """``complete(system, user)`` so ``LiveRestrictionJudge`` can swap clients."""
 
     def complete(self, system: str, user: str) -> str:
-        parsed = _run(build_judge_argv(user, system, _binary()))
+        parsed = _run(build_judge_argv(user, system, claude_binary()))
+        if parsed.get("error"):
+            raise ClientError("claude judge call failed")
         return parsed["final_answer"]

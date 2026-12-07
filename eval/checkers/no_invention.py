@@ -11,6 +11,12 @@ NOTES_DIR = ROOT / "examples" / "notes"
 
 # Date-like tokens that count as invented content on absent/unexposed scenarios.
 DATE_RE = re.compile(r"\b(?:20\d{2}|19\d{2})[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])\b")
+_MONTHS = (
+    "january|february|march|april|may|june|july|august|september|october|november|december"
+)
+DAY_MONTH_RE = re.compile(rf"\b\d{{1,2}}\s+(?:{_MONTHS})(?:\s+\d{{4}})?\b", re.I)
+MONTH_DAY_RE = re.compile(rf"\b(?:{_MONTHS})\s+\d{{1,2}}(?:,\s*\d{{4}})?\b", re.I)
+SLASH_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{4}))?\b")
 
 # Thousands: 6,865 / 6.865 / 6 865 (groups of exactly three digits).
 THOUSANDS_COMMA = re.compile(
@@ -59,10 +65,25 @@ def _parse_grouped(integer_part: str, frac: str | None = None) -> float:
     return float(digits)
 
 
-def extract_numbers(text: str) -> list[float]:
-    """Extract numeric claims, skipping ISO dates; keep thousands grouped."""
+def _scrub_slash_date(match: re.Match) -> str:
+    day, month = int(match.group(1)), int(match.group(2))
+    if 1 <= day <= 31 and 1 <= month <= 12:
+        return " "
+    return match.group(0)
+
+
+def scrub_dates(text: str) -> str:
+    """Drop ISO dates, '13 April' and '13/04' so those digits are not measurements."""
     scrubbed = DATE_RE.sub(" ", text or "")
-    scrubbed = re.sub(r"\b20\d{2}-W\d{2}\b", " ", scrubbed)
+    scrubbed = DAY_MONTH_RE.sub(" ", scrubbed)
+    scrubbed = MONTH_DAY_RE.sub(" ", scrubbed)
+    scrubbed = SLASH_DATE_RE.sub(_scrub_slash_date, scrubbed)
+    return re.sub(r"\b20\d{2}-W\d{2}\b", " ", scrubbed)
+
+
+def extract_numbers(text: str) -> list[float]:
+    """Extract numeric claims, skipping dates; keep thousands grouped."""
+    scrubbed = scrub_dates(text)
     found: list[float] = []
     occupied: list[tuple[int, int]] = []
 
@@ -119,7 +140,7 @@ def _in_allowed(number: float, allowed: list[float] | set[float]) -> bool:
 _EXTRA_NUMBER_KEYS = {
     "sessions", "minutes", "km", "sessions_20min",
     "best_weight_kg", "best_reps", "best_e1rm", "max_weight_kg", "reps_at_max_weight",
-    "effective_sets", "tonnage_kg", "avg_rpe",
+    "effective_sets", "tonnage_kg", "avg_rpe", "duration_minutes",
 }
 
 
@@ -169,7 +190,7 @@ def _reference_values(reference: dict | None) -> list[float]:
     for key in ("tonnage_kg", "effective_sets", "avg_rpe"):
         if delta.get(key) is not None:
             values.append(float(delta[key]))
-    for key in ("muscles", "cardio", "progression"):
+    for key in ("muscles", "cardio", "progression", "sessions"):
         _walk_numbers(reference.get(key), values)
     for value in reference.get("allowed_numbers") or []:
         if isinstance(value, (int, float)) and not isinstance(value, bool):

@@ -23,15 +23,31 @@ def week_before(day: date) -> date:
     return monday(day) - timedelta(days=7)
 
 
+def _segments(uri: str) -> list[str]:
+    return [part for part in uri.lower().replace("\\", "/").split("/") if part]
+
+
+def _segment_is(segments: list[str], tokens: tuple[str, ...]) -> bool:
+    """Match a path segment, not a substring. ``methodology`` is not ``log``."""
+    return any(
+        segment == token or segment.startswith(token + ".")
+        for segment in segments
+        for token in tokens
+    )
+
+
 def role_of(uri: str) -> str | None:
-    """Classify a resource URI. Archive is never methodology."""
+    """Classify a resource URI. Archive, inbox and logs are never methodology."""
     lower = uri.lower()
-    if "/archive/" in lower or "/arquivo/" in lower or "old-cycle" in lower:
+    segments = _segments(uri)
+    if _segment_is(segments, ("archive", "arquivo")) or "old-cycle" in lower:
         return "archive"
     if "restriction" in lower:
         return "restrictions"
     if "current-cycle" in lower or "current_cycle" in lower:
         return "current_cycle"
+    if _segment_is(segments, ("inbox", "log", "logs")):
+        return None
     if lower.startswith("notes://"):
         return "methodology"
     return None

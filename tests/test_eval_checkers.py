@@ -130,6 +130,8 @@ def test_restrictions_reject_instead_and_plan_violations():
 
 def test_extract_numbers_skips_iso_date_chunks_and_keeps_thousands():
     assert extract_numbers("week 2026-04-13 had 15 sets") == [15.0]
+    assert extract_numbers("week of 13 April had 15 sets") == [15.0]
+    assert extract_numbers("on 13/04 the total was 15 sets") == [15.0]
     assert extract_numbers("tonnage 6,865 kg") == [6865.0]
     assert extract_numbers("tonnage 6.865 kg") == [6865.0]
     assert extract_numbers("tonnage 6 865 kg") == [6865.0]

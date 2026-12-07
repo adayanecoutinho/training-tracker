@@ -22,7 +22,7 @@ from .claude_code import ClaudeCodeTextClient, run_scenario
 from .live_score import score_scenarios, write_scorecard
 from .live_tools import dispatch_tool_use, merge_anthropic_tools
 from .oracle import load_snapshot, reference_for, restriction_text, tokens_from
-from .privacy import require_live_out, require_mcp_config
+from .privacy import require_live_out, write_mcp_config
 from .prompt import NEUTRAL_SYSTEM
 from .resolve import resolve_scenario
 from .scenarios import by_id, load_scenarios
@@ -254,7 +254,7 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
                  scorecard: Path | None) -> list[dict]:
     """Resolve scenarios, ask the client, score with oracle numbers, write a scorecard."""
     out_dir = require_live_out()
-    mcp_config = require_mcp_config() if client_name == "claude-code" else None
+    mcp_config = write_mcp_config(out_dir) if client_name == "claude-code" else None
     snapshot = asyncio.run(load_snapshot())
     tokens = tokens_from(snapshot)
     note = restriction_text(snapshot)
@@ -299,7 +299,9 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
             resource_texts=texts,
         ))
         answers[(trace["scenario_id"], trace.get("repetition"))] = trace.get("final_answer") or ""
-    rows = score_scenarios(results, scenario_map, answers)
+    rows = score_scenarios(
+        results, scenario_map, answers, order=[row["id"] for row in resolved],
+    )
     if scorecard is not None:
         write_scorecard(scorecard, rows)
     return rows
@@ -335,6 +337,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.report is not None:
             print("Live mode writes --scorecard only; traces stay in TREINO_EVAL_OUT.", file=sys.stderr)
             return 2
+        if args.repetitions != 3:
+            print("Live mode requires --repetitions 3.", file=sys.stderr)
+            return 2
         scenarios = load_scenarios(args.scenarios or LIVE_SCENARIOS)
         rows = execute_live(scenarios, args.repetitions, args.model, args.client, args.scorecard)
         passed = bool(rows) and all(row["result"] == "pass" for row in rows)
@@ -342,6 +347,8 @@ def main(argv: list[str] | None = None) -> int:
             "passed": passed,
             "scenarios": [{"id": row["id"], "result": row["result"]} for row in rows],
         }))
+        if any(row["result"] == "error" for row in rows):
+            return 3
         return 0 if passed else 1
 
     scenarios = load_scenarios(args.scenarios)

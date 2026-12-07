@@ -30,8 +30,8 @@ def main() -> int:
         content.append({
             "type": "tool_use",
             "id": f"t{index}",
-            "name": "mcp__treino__read_methodology_resource",
-            "input": {"uri": uri},
+            "name": "ReadMcpResourceTool",
+            "input": {"server": "treino", "uri": uri},
         })
     events = [
         {"type": "assistant", "message": {"role": "assistant", "content": content}},

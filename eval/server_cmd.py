@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,20 @@ def split_server_command(raw: str | None = None) -> list[str]:
     if not parts or any(not part for part in parts):
         raise ValueError("TREINO_EVAL_SERVER_CMD is empty")
     return parts
+
+
+def claude_binary() -> list[str]:
+    """``TREINO_EVAL_CLAUDE_BIN``, or ``shutil.which('claude')``.
+
+    On Windows that lookup returns ``claude.cmd``.
+    """
+    raw = os.environ.get("TREINO_EVAL_CLAUDE_BIN", "").strip()
+    if raw:
+        return split_command(raw)
+    found = shutil.which("claude")
+    if not found:
+        raise SystemExit("claude was not found on PATH")
+    return [found]
 
 
 def server_argv() -> list[str]:

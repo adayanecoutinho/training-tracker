@@ -64,6 +64,8 @@ def parse_stream(text: str) -> dict:
     resources: list[str] = []
     final = ""
     saw_result = False
+    is_error = False
+    subtype = None
 
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -71,7 +73,11 @@ def parse_stream(text: str) -> dict:
             continue
         event = _loads(line)
         if event.get("type") == "result":
-            if "result" in event and event.get("result") is not None:
+            if event.get("is_error"):
+                is_error = True
+            if event.get("subtype"):
+                subtype = str(event.get("subtype"))
+            if not is_error and "result" in event and event.get("result") is not None:
                 final = str(event.get("result") or "")
             saw_result = True
             continue
@@ -132,5 +138,7 @@ def parse_stream(text: str) -> dict:
         "tool_calls": tool_calls,
         "resources_read": resources,
         "views": views,
-        "final_answer": final,
+        "final_answer": "" if is_error else final,
+        "is_error": is_error,
+        "subtype": subtype,
     }

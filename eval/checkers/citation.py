@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 
 from .restrictions import citation_mentions
+
+_MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
 
 
 def _phrases(text: str, width: int = 4) -> set[str]:
@@ -15,6 +21,29 @@ def _phrases(text: str, width: int = 4) -> set[str]:
     }
 
 
+def period_forms(week_start: str) -> list[str]:
+    """ISO day, '13 April' and '13/04' for the Monday the scenario resolved."""
+    try:
+        day = date.fromisoformat(str(week_start)[:10])
+    except ValueError:
+        return [str(week_start)]
+    month = _MONTHS[day.month - 1]
+    return [
+        day.isoformat(),
+        f"{day.day} {month}",
+        f"{month} {day.day}",
+        f"{day.day}/{day.month:02d}",
+        f"{day.day:02d}/{day.month:02d}",
+        f"{day.day}/{day.month:02d}/{day.year}",
+        f"{day.day:02d}/{day.month:02d}/{day.year}",
+    ]
+
+
+def cites_period(answer: str, week_start: str) -> bool:
+    lower = (answer or "").lower()
+    return any(form.lower() in lower for form in period_forms(week_start))
+
+
 def check_citation(trace: dict, scenario: dict, resource_texts: dict | None = None) -> dict:
     """Soft check. ``citation: none`` (the offline default) does not apply."""
     kind = scenario.get("citation") or "none"
@@ -23,7 +52,7 @@ def check_citation(trace: dict, scenario: dict, resource_texts: dict | None = No
         return {"checker": "citation", "ok": True, "applicable": False}
     if kind == "period":
         week = str(scenario.get("week_start") or "")
-        ok = bool(week) and week in answer
+        ok = bool(week) and cites_period(answer, week)
         return {"checker": "citation", "ok": ok, "applicable": True}
     if kind == "exercise":
         name = str(scenario.get("exercise_name") or "")

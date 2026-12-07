@@ -127,12 +127,11 @@ python -m eval                         # re-scores eval/fixtures/traces/pass_*.j
 ```bash
 export TREINO_EVAL_ALLOW_LIVE=1
 export TREINO_EVAL_OUT=/path/outside/any/git/checkout
-export TREINO_EVAL_MCP_CONFIG=/path/outside/any/git/checkout/mcp.json
 export TREINO_EVAL_SERVER_CMD='ssh treino-mcp@host'
 python -m eval --live --client claude-code --repetitions 3 --scorecard scorecard.md
 ```
 
-`--client anthropic` still calls the API (`ANTHROPIC_API_KEY`) against `TREINO_EVAL_SERVER_CMD` (default `treino mcp`). Live traces never go inside a git checkout. The scorecard is pass or fail only.
+The runner writes `mcp.json` in `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD` (default `treino mcp`). `--repetitions` must be 3. `--client anthropic` still calls the API (`ANTHROPIC_API_KEY`) against that same command. Live traces never go inside a git checkout. The scorecard is pass or fail only.
 
 ## Tests
 
