@@ -40,3 +40,14 @@ The stdio client keeps the mcp default environment and adds `PROGRAMDATA`, `USER
 On Windows, `claude.cmd` is not run through `cmd.exe`, even when `TREINO_EVAL_CLAUDE_BIN` adds arguments. The runner reads the npm shim (`%dp0%` or `%~dp0`), prefers `node.exe` beside that wrapper, and otherwise uses `node` on `PATH`. `cmd.exe` cuts a multiline prompt and breaks an empty argument. Set `TREINO_EVAL_CLAUDE_BIN` to `claude.exe` when the wrapper cannot be read.
 
 Tool, note and citation pass on at least 2 of 3 repetitions. No invention, absent data, unexposed fields and restrictions need 3 of 3.
+
+## Diagnose and rescore
+
+```bash
+python -m eval --diagnose /path/outside/any/git/checkout
+python -m eval --rescore /path/outside/any/git/checkout --scorecard scorecard-rescore.md
+```
+
+`--diagnose` prints why a stored run failed: criterion, rule and category counts. It never prints an answer, a date or a load, and it refuses to write a digit. `--rescore` runs the checkers again and does not call a model. A mark that needs the live judge or the resolved note URI stays as it was on `scorecard.md` in that folder.
+
+The no-invention checker accepts the oracle numbers and every number in a tool result the model received, including row counts and date parts. A methodology number counts when the model read a note. A hyphen range is not two measurements. A number that is in none of those sources still fails.

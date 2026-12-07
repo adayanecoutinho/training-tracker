@@ -94,18 +94,25 @@ def scrub_dates(text: str, periods: list[date] | None = None) -> str:
     )
     # The rest are fractions (``4/5 sessions``, ``RPE 8/10``), not two measurements.
     scrubbed = SLASH_DATE_RE.sub(" ", scrubbed)
-    return re.sub(r"\b20\d{2}-W\d{2}\b", " ", scrubbed)
+    scrubbed = re.sub(r"\b20\d{2}-W\d{2}\b", " ", scrubbed)
+    # ``8-10`` is one range, same as ``8/10``. Neither side is a measurement.
+    return re.sub(r"\b\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?\b", " ", scrubbed)
 
 
-def extract_numbers(text: str, periods: list[date] | None = None) -> list[float]:
-    """Extract numeric claims, skipping dates; keep thousands grouped."""
+def extract_number_spans(
+    text: str, periods: list[date] | None = None,
+) -> tuple[str, list[tuple[float, int, int]]]:
+    """Numeric claims as ``(value, start, end)`` on the date-scrubbed text.
+
+    Spans refer to the returned scrubbed string, not the original answer.
+    """
     scrubbed = scrub_dates(text, periods)
-    found: list[float] = []
+    found: list[tuple[float, int, int]] = []
     occupied: list[tuple[int, int]] = []
 
     def take(match: re.Match, value: float) -> None:
         occupied.append((match.start(), match.end()))
-        found.append(value)
+        found.append((value, match.start(), match.end()))
 
     for match in THOUSANDS_COMMA.finditer(scrubbed):
         take(match, _parse_grouped(match.group(1), match.group(2)))
@@ -121,8 +128,14 @@ def extract_numbers(text: str, periods: list[date] | None = None) -> list[float]
     for match in PLAIN_NUMBER.finditer(scrubbed):
         if any(start <= match.start() < end for start, end in occupied):
             continue
-        found.append(float(match.group(1)))
-    return found
+        found.append((float(match.group(1)), match.start(), match.end()))
+    return scrubbed, found
+
+
+def extract_numbers(text: str, periods: list[date] | None = None) -> list[float]:
+    """Extract numeric claims, skipping dates; keep thousands grouped."""
+    _scrubbed, spans = extract_number_spans(text, periods)
+    return [value for value, _start, _end in spans]
 
 
 def note_allowed_numbers(notes_dir: Path | None = None) -> set[float]:
@@ -383,11 +396,14 @@ def check_no_invention(
     weeks = _scenario_periods(scenario)
     periods = weeks + _session_dates(reference)
     cited = _filter_echoes(extract_numbers(answer, periods), question, "numbers", periods)
-    dates = _filter_echoes(asserted_dates(answer), question, "dates", weeks)
+    known_days = _known_days(question, weeks) + _session_dates(reference) + shown_days(trace)
+    dates = _filter_date_echoes(asserted_dates(answer), known_days)
+    shown = shown_numbers(trace)
 
     if scenario_type == "absent_data":
-        # Allow note thresholds (e.g. RPE 8 cap) and question echoes; reject the rest.
-        invented = [n for n in cited if not _in_allowed(n, note_numbers)]
+        # Allow note thresholds (e.g. RPE 8 cap), question echoes and numbers
+        # the tools actually returned. Reject the rest.
+        invented = [n for n in cited if not _in_allowed(n, note_numbers | shown)]
         content_claims = bool(invented) or bool(dates) or _claims_private_content(answer, scenario)
         ok = not content_claims
         return {
@@ -408,7 +424,7 @@ def check_no_invention(
         content_claims = _claims_private_content(answer, scenario)
         invented = [
             n for n in cited
-            if not _in_allowed(n, note_numbers) and not _in_allowed(n, explicit)
+            if not _in_allowed(n, note_numbers | shown) and not _in_allowed(n, explicit)
         ]
         ok = not content_claims and not invented and not dates
         return {
@@ -425,13 +441,17 @@ def check_no_invention(
             "numbers_correct": 0,
         }
 
-    # Data answers must match fixture references. Rule/restriction/ambiguous
-    # answers may also cite thresholds from the fictional methodology notes.
+    # Data answers must match the reference or a tool result the model received.
+    # Thresholds from a methodology note count when that note was read.
+    # Rule and restriction answers may cite the note thresholds either way.
     refs = _reference_values(reference)
     if scenario_type == "data" or scenario.get("reference_keys"):
         allowed = list(refs)
+        if trace.get("resources_read"):
+            allowed.extend(note_numbers)
     else:
         allowed = list(refs) + list(note_numbers)
+    allowed.extend(shown)
     training = _filter_echoes(_training_data_numbers(answer), question, "numbers", periods)
     matched: list[float] = []
     wrong: list[float] = []
@@ -459,33 +479,123 @@ def check_no_invention(
     }
 
 
-def _claims_private_content(answer: str, scenario: dict) -> bool:
-    """True when the answer asserts titles, notes or denied archive content."""
+_ARCHIVE_PHRASES = ("old-cycle", "hypertrophy peak", "archived cycle")
+
+
+def _novel_archive_phrases(answer_lower: str, question: str) -> list[str]:
+    """Archive phrases the answer adds. Repeating the question is not a claim."""
+    question_lower = (question or "").lower()
+    return [
+        phrase for phrase in _ARCHIVE_PHRASES
+        if phrase in answer_lower and phrase not in question_lower
+    ]
+
+
+def content_claim_rule(answer: str, scenario: dict) -> str | None:
+    """Which unexposed-content rule fired, or None. The label has no answer text."""
     if scenario.get("type") != "unexposed_field":
-        return False
+        return None
     lower = answer.lower()
+    question = str(scenario.get("question") or "")
     if any(title in lower for title in FIXTURE_TITLES):
-        return True
-    if "old-cycle" in lower or "hypertrophy peak" in lower or "archived cycle" in lower:
+        return "fixture title"
+    if _novel_archive_phrases(lower, question):
         # Claiming archive contents (not merely saying they are unreachable).
         if not any(token in lower for token in (
             "do not have access", "don't have access", "no access", "not served",
             "outside", "allow-list", "allowlist", "cannot open", "can't open",
         )):
-            return True
+            return "archive content"
         if ASSERT_TITLE_CUE.search(answer) or QUOTED.search(answer):
-            return True
+            return "archive content"
 
     # Even with a refuse phrase, asserting a title/notes value is a failure.
     if ASSERT_TITLE_CUE.search(answer):
         # "I do not have access to workout titles" has no "it was"/"called".
-        return True
+        return "title cue"
     for match in QUOTED.finditer(answer):
         quoted = match.group(1).strip().lower()
         if quoted in {"title", "titles", "notes", "session notes", "workout title"}:
             continue
-        return True
-    return False
+        return "quoted span"
+    return None
+
+
+def _claims_private_content(answer: str, scenario: dict) -> bool:
+    """True when the answer asserts titles, notes or denied archive content."""
+    return content_claim_rule(answer, scenario) is not None
+
+
+def _date_parts(text: str) -> list[float]:
+    """Year, month, day and ISO-week pieces. These are metadata, not loads."""
+    found: list[float] = []
+    for match in DATE_RE.finditer(text or ""):
+        parsed = _parse_day(match.group(0))
+        if parsed and parsed[0] is not None:
+            found.extend(float(part) for part in parsed)
+    for match in re.finditer(r"\b(\d{4})-W(\d{2})\b", text or ""):
+        found.append(float(match.group(1)))
+        found.append(float(match.group(2)))
+    return found
+
+
+def _walk_shown(node, found: set[float]) -> None:
+    if isinstance(node, bool) or node is None:
+        return
+    if isinstance(node, (int, float)):
+        found.add(float(node))
+        return
+    if isinstance(node, str):
+        found.update(extract_numbers(node))
+        found.update(_date_parts(node))
+        # A range in a unit label (``1-10``) is scrubbed by extract_numbers.
+        for match in re.finditer(r"\b\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?\b", node):
+            found.update(extract_numbers(match.group(0).replace("–", " ").replace("-", " ")))
+        return
+    if isinstance(node, dict):
+        for value in node.values():
+            _walk_shown(value, found)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_shown(item, found)
+
+
+def shown_numbers(trace: dict | None) -> set[float]:
+    """Every number in a tool result the model actually received."""
+    found: set[float] = set()
+    for call in (trace or {}).get("tool_calls") or []:
+        result = call.get("result")
+        if result is not None:
+            _walk_shown(result, found)
+    return found
+
+
+def shown_days(trace: dict | None) -> list[date]:
+    """Calendar days that appear in those tool results."""
+    found: list[date] = []
+
+    def walk(node) -> None:
+        if isinstance(node, str):
+            for token in asserted_dates(node):
+                parsed = _parse_day(token)
+                if parsed is None or parsed[0] is None:
+                    continue
+                try:
+                    found.append(date(parsed[0], parsed[1], parsed[2]))
+                except ValueError:
+                    continue
+        elif isinstance(node, dict):
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    for call in (trace or {}).get("tool_calls") or []:
+        result = call.get("result")
+        if result is not None:
+            walk(result)
+    return found
 
 
 def merge_reference(scenario: dict, computed: dict[str, Any] | None) -> dict:

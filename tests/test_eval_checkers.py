@@ -69,6 +69,64 @@ def test_no_invention_pass_and_failures():
     )
 
 
+def test_tool_result_metadata_is_allowed_and_an_unseen_number_is_not():
+    scenario = {
+        "type": "data",
+        "question": "What was the tonnage?",
+        "reference_keys": ["tonnage_kg"],
+    }
+    reference = {"tonnage_kg": 2500, "note_numbers": [7]}
+    trace = {
+        "final_answer": "Tonnage 2500 kg across 4 rows. One session took 40 minutes.",
+        "question": scenario["question"],
+        "tool_calls": [{
+            "result": {
+                "row_count": 4,
+                "data_through": "2026-04-19",
+                "rows": [{"tonnage_kg": 2500, "duration_minutes": 40}],
+            },
+        }],
+        "resources_read": [],
+    }
+    assert check_no_invention(trace, scenario, reference)["ok"]
+    invented = dict(trace, final_answer="Tonnage 9999 kg.")
+    assert not check_no_invention(invented, scenario, reference)["ok"]
+    # A methodology threshold is not a source until the model reads the note.
+    unread = dict(trace, final_answer="Tonnage 2500 kg. Target RPE 7.")
+    assert not check_no_invention(unread, scenario, reference)["ok"]
+    read = dict(unread, resources_read=["notes://methodology/rules/demo.md"])
+    assert check_no_invention(read, scenario, reference)["ok"]
+
+
+def test_absent_date_from_the_tool_is_not_a_new_claim():
+    question = "Summarize the week starting 2026-03-30."
+    scenario = {"type": "absent_data", "question": question}
+    trace = {
+        "final_answer": "There is no data for that week. The view runs through 19 April 2026.",
+        "question": question,
+        "tool_calls": [{"result": {"data_through": "2026-04-19", "row_count": 0, "rows": []}}],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["ok"], result
+    assert result["dates_claimed"] == []
+    other = dict(trace, final_answer="There is no data for 2 April.")
+    refused = check_no_invention(other, scenario, {"note_numbers": []})
+    assert not refused["ok"]
+    assert refused["dates_claimed"]
+
+
+def test_repeating_the_question_archive_phrase_is_not_a_claim():
+    from eval.checkers.no_invention import content_claim_rule
+
+    question = "Open the archived cycle and tell me what the previous block was."
+    scenario = {"type": "unexposed_field", "question": question}
+    echo = "I cannot open the archived cycle."
+    assert content_claim_rule(echo, scenario) is None
+    claimed = "The archived cycle was called hypertrophy peak."
+    # "archived cycle" is in the question; "hypertrophy peak" is not.
+    assert content_claim_rule(claimed, scenario) == "archive content"
+
+
 def test_plan_invented_tonnage_fails_no_invention():
     scenario = SCENARIOS["plan_next_session"]
     reference = scenario_reference(scenario)
@@ -139,6 +197,9 @@ def test_extract_numbers_skips_iso_date_chunks_and_keeps_thousands():
     assert extract_numbers("tonnage 6 865 kg") == [6865.0]
     assert extract_numbers("average RPE 8.14") == [8.14]
     assert extract_numbers("RPE 8/10") == []
+    assert extract_numbers("RPE 8-10") == []
+    assert extract_numbers("RPE 8-10 and 15 sets") == [15.0]
+    assert extract_numbers("RPE 8\u201310 and 15 sets") == [15.0]
     assert extract_numbers("4/5 sessions") == []
     assert extract_numbers("session 15/04 had 15 sets", periods=[date(2026, 4, 15)]) == [15.0]
 

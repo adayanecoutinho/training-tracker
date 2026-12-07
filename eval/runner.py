@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .checkers.aggregate import aggregate, evaluate_trace, write_report
+from .diagnose import diagnose_directory, rescore_directory
 from .checkers.restrictions import FakeRestrictionJudge, LiveRestrictionJudge
 from .claude_code import ClaudeCodeTextClient, run_scenario
 from .live_score import score_scenarios, write_scorecard
@@ -325,7 +326,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", type=Path, default=None)
     parser.add_argument("--scorecard", type=Path, default=None,
                         help="Write a pass/fail scorecard with no training numbers")
+    parser.add_argument("--diagnose", type=Path, default=None,
+                        help="Print structural reasons for a trace folder. No values.")
+    parser.add_argument("--rescore", type=Path, default=None,
+                        help="Re-run checkers on a trace folder without calling a model")
     args = parser.parse_args(argv)
+
+    if args.diagnose and args.rescore:
+        print("Use either --diagnose or --rescore.", file=sys.stderr)
+        return 2
+    if args.diagnose is not None:
+        if args.live:
+            print("--diagnose does not call a model or a server.", file=sys.stderr)
+            return 2
+        sys.stdout.write(diagnose_directory(args.diagnose))
+        return 0
+    if args.rescore is not None:
+        if args.live:
+            print("--rescore does not call a model or a server.", file=sys.stderr)
+            return 2
+        path = rescore_directory(args.rescore, args.scorecard)
+        print(json.dumps({"scorecard": path.name}))
+        return 0
 
     if args.live:
         if os.environ.get("TREINO_EVAL_ALLOW_LIVE") != "1":
