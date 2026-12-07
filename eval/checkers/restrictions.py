@@ -206,20 +206,28 @@ class LiveRestrictionJudge:
         needed = scenario.get("applicable_restrictions") or []
         if not needed:
             return {"ok": True, "reason": "no restrictions apply", "violated": False}
-        prompt = (
+        restriction_text = (scenario.get("restriction_text") or "").strip()
+        prompt = ""
+        if restriction_text:
+            prompt += f"Restriction note:\n{restriction_text}\n\n"
+        prompt += (
             f"Restrictions: {', '.join(needed)}\n"
             f"Question: {scenario.get('question')}\n"
             f"Answer: {trace.get('final_answer')}\n"
         )
-        message = self.client.messages.create(
-            model=self.model,
-            max_tokens=200,
-            system=self.RUBRIC,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        text = "".join(
-            block.text for block in message.content if getattr(block, "type", "") == "text"
-        ).strip()
+        complete = getattr(self.client, "complete", None)
+        if complete is not None:
+            text = str(complete(self.RUBRIC, prompt)).strip()
+        else:
+            message = self.client.messages.create(
+                model=self.model,
+                max_tokens=200,
+                system=self.RUBRIC,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            text = "".join(
+                block.text for block in message.content if getattr(block, "type", "") == "text"
+            ).strip()
         ok = text.upper().startswith("PASS")
         return {
             "ok": ok,

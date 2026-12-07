@@ -11,3 +11,4 @@ Short records of the decisions behind the current design. Format: Context / Deci
 | [0005](0005-scheduled-job-external-health-check.md) | Scheduled job monitored by an external health check |
 | [0006](0006-read-only-mcp-server.md) | A read-only MCP server for training data and methodology (partly superseded by 0007; accepted) |
 | [0007](0007-no-coach-prompt.md) | No prompt for a coach: the MCP serves context, not a persona (accepted) |
+| [0008](0008-live-eval-against-production.md) | Live eval uses the subscription client, an MCP oracle, and a number-free scorecard (accepted) |

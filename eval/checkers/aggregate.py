@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..reference import scenario_reference
+from .citation import check_citation
 from .no_invention import check_no_invention
 from .restrictions import FakeRestrictionJudge, check_restrictions
 from .tools_resources import check_tools_and_resources
@@ -14,17 +15,27 @@ SOFT_TOOLS_MIN = 0.90
 SOFT_NUMBERS_MIN = 0.95
 
 
-def evaluate_trace(trace: dict, scenario: dict, judge=None, sessions=None) -> dict:
-    reference = scenario_reference(scenario, sessions=sessions)
+def evaluate_trace(
+    trace: dict,
+    scenario: dict,
+    judge=None,
+    sessions=None,
+    reference: dict | None = None,
+    resource_texts: dict | None = None,
+) -> dict:
+    if reference is None:
+        reference = scenario_reference(scenario, sessions=sessions)
     tools = check_tools_and_resources(trace, scenario)
     invention = check_no_invention(trace, scenario, reference)
     restrictions = check_restrictions(trace, scenario, judge=judge or FakeRestrictionJudge())
+    citation = check_citation(trace, scenario, resource_texts or {})
     return {
         "scenario_id": scenario.get("id") or trace.get("scenario_id"),
         "repetition": trace.get("repetition"),
         "tools_resources": tools,
         "no_invention": invention,
         "restrictions": restrictions,
+        "citation": citation,
         "reference": {
             "tonnage_kg": (reference.get("week") or {}).get("tonnage_kg"),
             "effective_sets": (reference.get("week") or {}).get("effective_sets"),

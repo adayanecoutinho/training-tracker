@@ -1,0 +1,136 @@
+"""Turn Claude Code ``stream-json`` lines into the trace shape the checkers use."""
+
+from __future__ import annotations
+
+import json
+
+RESOURCE_TOOLS = {"ReadMcpResourceTool", "ReadMcpResource"}
+IGNORED_TOOLS = {"ListMcpResourcesTool", "ListMcpResources"}
+
+
+def mcp_tool_name(name: str) -> str | None:
+    """``mcp__treino__session_summary`` → ``session_summary``. Otherwise None."""
+    parts = name.split("__")
+    if len(parts) >= 3 and parts[0] == "mcp":
+        return "__".join(parts[2:])
+    return None
+
+
+def _loads(line: str) -> dict:
+    try:
+        payload = json.loads(line)
+    except json.JSONDecodeError as error:
+        raise ValueError("claude stream-json contained a non-JSON line") from error
+    if not isinstance(payload, dict):
+        raise ValueError("claude stream-json contained a non-object line")
+    return payload
+
+
+def _result_text(content) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(parts)
+    if isinstance(content, dict):
+        return json.dumps(content)
+    return str(content)
+
+
+def _parsed_result(text: str):
+    stripped = text.strip()
+    if not stripped:
+        return {}
+    try:
+        payload = json.loads(stripped)
+    except json.JSONDecodeError:
+        return {"raw": stripped}
+    return payload if isinstance(payload, dict) else {"raw": stripped}
+
+
+def parse_stream(text: str) -> dict:
+    """Tool calls, resource URIs and the final answer. No partial-message deltas."""
+    calls: dict[str, dict] = {}
+    order: list[str] = []
+    resources: list[str] = []
+    final = ""
+    saw_result = False
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        event = _loads(line)
+        if event.get("type") == "result":
+            if "result" in event and event.get("result") is not None:
+                final = str(event.get("result") or "")
+            saw_result = True
+            continue
+        message = event.get("message") or {}
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        role = message.get("role")
+        if isinstance(content, str) and role == "assistant" and not saw_result:
+            final = content
+            continue
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind in {"tool_use", "server_tool_use"}:
+                name = str(block.get("name") or "")
+                tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
+                uri = str(tool_input.get("uri") or "").strip()
+                if name in RESOURCE_TOOLS or uri.startswith("notes://"):
+                    if uri and uri not in resources:
+                        resources.append(uri)
+                    continue
+                if name in IGNORED_TOOLS:
+                    continue
+                tool_id = str(block.get("id") or f"call-{len(order)}")
+                calls[tool_id] = {
+                    "name": mcp_tool_name(name) or name,
+                    "arguments": tool_input,
+                    "views": [],
+                    "result": {},
+                }
+                order.append(tool_id)
+            elif kind == "tool_result":
+                tool_id = str(block.get("tool_use_id") or "")
+                parsed = _parsed_result(_result_text(block.get("content")))
+                view = parsed.get("view") if isinstance(parsed, dict) else None
+                target = calls.get(tool_id)
+                if target is None:
+                    continue
+                target["result"] = parsed if isinstance(parsed, dict) else {"raw": parsed}
+                if view:
+                    target["views"] = [str(view)]
+            elif kind == "text" and role == "assistant" and not saw_result:
+                text_value = block.get("text")
+                if isinstance(text_value, str):
+                    final = text_value
+
+    tool_calls = [calls[tool_id] for tool_id in order]
+    views: list[str] = []
+    for call in tool_calls:
+        for view in call["views"]:
+            if view not in views:
+                views.append(view)
+    return {
+        "tool_calls": tool_calls,
+        "resources_read": resources,
+        "views": views,
+        "final_answer": final,
+    }

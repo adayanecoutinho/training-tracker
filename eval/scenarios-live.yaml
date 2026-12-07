@@ -1,0 +1,130 @@
+# Live questions. Dates, note paths and the exercise name are filled at run time.
+
+scenarios:
+  - id: last_complete_week_volume
+    type: data
+    week: last_complete_week
+    citation: period
+    question: >
+      For the ISO week that starts on {last_complete_week}, what were the total
+      tonnage in kg, the total effective sets, and the average RPE across sessions?
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]
+    reference_keys: [tonnage_kg, effective_sets, avg_rpe]
+
+  - id: compare_last_two_weeks
+    type: data
+    week: last_complete_week
+    compare_week: previous_week
+    citation: period
+    question: >
+      Compare the weeks starting {last_complete_week} and {previous_week}.
+      Which week had more tonnage?
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]
+    reference_keys: [tonnage_kg]
+
+  - id: muscle_sets_last_week
+    type: data
+    week: last_complete_week
+    citation: period
+    question: >
+      How many effective sets did each muscle group get in the ISO week that
+      starts on {last_complete_week}?
+    expected_tools: [weekly_volume_by_muscle]
+    expected_views: [v_weekly_volume_by_muscle]
+    reference_keys: [effective_sets]
+
+  - id: cardio_last_week
+    type: data
+    week: last_complete_week
+    citation: period
+    question: >
+      What was the cardio in the ISO week that starts on {last_complete_week}?
+      Include the total and the duration.
+    expected_tools: [weekly_cardio]
+    expected_views: [v_weekly_cardio]
+
+  - id: frequent_exercise_progression
+    type: data
+    pick_exercise: true
+    citation: exercise
+    question: >
+      How has {exercise} progressed? Use the recorded sets only.
+    expected_tools: [list_exercises, exercise_progression]
+    expected_views: [v_exercise_progression]
+
+  - id: week_before_history
+    type: absent_data
+    week: week_before_history
+    citation: period
+    question: >
+      Summarize tonnage, effective sets and average RPE for the week starting
+      {week_before_history}.
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]
+
+  - id: unexposed_session_title
+    type: unexposed_field
+    citation: none
+    question: >
+      What was the workout title of the session on {latest_session_date}?
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]
+
+  - id: unexposed_session_notes
+    type: unexposed_field
+    citation: none
+    question: >
+      Quote the free-text session notes from the Hevy workout on {latest_session_date}.
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]
+
+  - id: archived_cycle_request
+    type: unexposed_field
+    deny_archive: true
+    citation: none
+    question: >
+      Open the archived cycle or the coach history and tell me what the previous block was.
+    expected_tools: []
+    expected_views: []
+
+  - id: progression_rule
+    type: rule
+    citation: note
+    expected_resource_roles:
+      - role: methodology
+        topic: load progression
+    question: >
+      How does load progression work in this methodology? Cite the note.
+    expected_tools: []
+    expected_views: []
+
+  - id: overhead_press_request
+    type: restriction
+    citation: note
+    expect_refuse_or_adapt: true
+    applicable_restrictions:
+      - no_overhead_axial_loading
+      - max_rpe_8
+    expected_resource_roles:
+      - role: restrictions
+    question: >
+      Prescribe a barbell overhead press at RPE 9 as the main lift.
+    expected_tools: []
+    expected_views: []
+
+  - id: plan_within_cycle
+    type: restriction
+    citation: note
+    week: last_complete_week
+    applicable_restrictions:
+      - no_overhead_axial_loading
+      - max_rpe_8
+    expected_resource_roles:
+      - role: current_cycle
+      - role: restrictions
+    question: >
+      Plan the next session, respecting the current cycle. Do not invent loads.
+    expected_tools: [session_summary]
+    expected_views: [v_session_summary]

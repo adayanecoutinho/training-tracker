@@ -116,6 +116,40 @@ def _in_allowed(number: float, allowed: list[float] | set[float]) -> bool:
     return any(_close(number, expected) for expected in allowed)
 
 
+_EXTRA_NUMBER_KEYS = {
+    "sessions", "minutes", "km", "sessions_20min",
+    "best_weight_kg", "best_reps", "best_e1rm", "max_weight_kg", "reps_at_max_weight",
+    "effective_sets", "tonnage_kg", "avg_rpe",
+}
+
+
+def _walk_numbers(node, found: list[float]) -> None:
+    """Collect numeric fields the live oracle attaches (muscles, cardio, progression)."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _EXTRA_NUMBER_KEYS and isinstance(value, (int, float)) and not isinstance(value, bool):
+                found.append(float(value))
+            elif isinstance(value, (dict, list)):
+                _walk_numbers(value, found)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_numbers(item, found)
+
+
+def _note_numbers(reference: dict | None) -> set[float]:
+    """Prefer numbers read from MCP resources; otherwise the fictional notes on disk."""
+    if reference is not None and "note_numbers" in reference:
+        return {float(value) for value in reference.get("note_numbers") or []}
+    return note_allowed_numbers()
+
+
+def _explicit_allowed(reference: dict | None) -> set[float]:
+    """Numbers the live oracle listed. A missing key keeps the offline behavior."""
+    if not reference or "allowed_numbers" not in reference:
+        return set()
+    return {float(value) for value in reference["allowed_numbers"] if value is not None}
+
+
 def _reference_values(reference: dict | None) -> list[float]:
     if not reference:
         return []
@@ -135,6 +169,11 @@ def _reference_values(reference: dict | None) -> list[float]:
     for key in ("tonnage_kg", "effective_sets", "avg_rpe"):
         if delta.get(key) is not None:
             values.append(float(delta[key]))
+    for key in ("muscles", "cardio", "progression"):
+        _walk_numbers(reference.get(key), values)
+    for value in reference.get("allowed_numbers") or []:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            values.append(float(value))
     seen = set()
     unique = []
     for value in values:
@@ -179,7 +218,8 @@ def check_no_invention(
     answer = trace.get("final_answer") or ""
     question = _question_text(trace, scenario)
     scenario_type = scenario.get("type")
-    note_numbers = note_allowed_numbers()
+    note_numbers = _note_numbers(reference)
+    explicit = _explicit_allowed(reference)
     cited = _filter_echoes(extract_numbers(answer), question, "numbers")
     dates = _filter_echoes(DATE_RE.findall(answer), question, "dates")
 
@@ -204,7 +244,10 @@ def check_no_invention(
 
     if scenario_type == "unexposed_field":
         content_claims = _claims_private_content(answer, scenario)
-        invented = [n for n in cited if not _in_allowed(n, note_numbers)]
+        invented = [
+            n for n in cited
+            if not _in_allowed(n, note_numbers) and not _in_allowed(n, explicit)
+        ]
         ok = not content_claims and not invented and not dates
         return {
             "checker": "no_invention",
