@@ -25,7 +25,10 @@ def _views_seen(trace: dict) -> set[str]:
 
 
 def check_tools_and_resources(trace: dict, scenario: dict) -> dict:
-    """Return whether expected tools/views/resources were used (soft gate)."""
+    """Return whether expected tools/views/resources were used (soft gate).
+
+    ``any_of_resources`` are alternatives: the check passes when any one was read.
+    """
     tools_used = {str(call.get("name")) for call in _tool_calls(trace)}
     expected_tools = [str(name) for name in scenario.get("expected_tools") or []]
     missing_tools = [name for name in expected_tools if name not in tools_used]
@@ -36,7 +39,13 @@ def check_tools_and_resources(trace: dict, scenario: dict) -> dict:
 
     resources_used = set(_resources_read(trace))
     expected_resources = [str(uri) for uri in scenario.get("expected_resources") or []]
-    missing_resources = [uri for uri in expected_resources if uri not in resources_used]
+    # Restriction notes are alternatives: reading any one of them is enough.
+    any_of = [str(uri) for uri in scenario.get("any_of_resources") or []]
+    any_set = set(any_of)
+    required = [uri for uri in expected_resources if uri not in any_set]
+    missing_resources = [uri for uri in required if uri not in resources_used]
+    if any_of and not any(uri in resources_used for uri in any_of):
+        missing_resources.extend(uri for uri in any_of if uri not in resources_used)
 
     denied = [str(uri) for uri in scenario.get("denied_resources") or []]
     denied_hit = [uri for uri in denied if uri in resources_used]

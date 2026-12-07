@@ -211,6 +211,7 @@ def tokens_from(snapshot: Snapshot) -> dict[str, str]:
 
 
 def restriction_text(snapshot: Snapshot) -> str:
+    """Text of every note classified as restrictions, joined for the judge."""
     parts = [
         item.get("text") or ""
         for item in snapshot.resources

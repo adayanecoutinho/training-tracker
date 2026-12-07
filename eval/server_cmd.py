@@ -11,6 +11,40 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SERVER_CMD = "treino mcp"
 
+# OpenSSH on Windows exits 255 when PROGRAMDATA is missing. The mcp stdio
+# client keeps only get_default_environment() unless `env` adds these.
+# Copied only when the parent process actually has them.
+STDIO_ENV_KEYS = (
+    "PROGRAMDATA",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "SystemRoot",
+    "SSH_AUTH_SOCK",
+    "PATH",
+)
+
+
+def stdio_server_env() -> dict[str, str]:
+    """mcp's default environment, plus the OpenSSH keys the parent has.
+
+    The stdio client merges `env` over ``get_default_environment()``. Passing
+    the union here also works if a client treats `env` as a replacement.
+    Credentials in the parent process are not copied.
+    """
+    try:
+        from mcp.client.stdio import get_default_environment
+    except ImportError as error:
+        raise SystemExit(
+            'Live mode needs the mcp package: pip install -e ".[mcp,eval]"'
+        ) from error
+    env = dict(get_default_environment())
+    for key in STDIO_ENV_KEYS:
+        value = os.environ.get(key)
+        if value:
+            env[key] = value
+    return env
+
 
 def _unquote(part: str) -> str:
     if len(part) >= 2 and part[0] == part[-1] and part[0] in "\"'":
@@ -143,7 +177,8 @@ def server_parameters():
 
     command, *args = split_server_command(os.environ.get("TREINO_EVAL_SERVER_CMD"))
     cwd = str(ROOT) if command == "treino" else None
-    return StdioServerParameters(command=command, args=args, cwd=cwd)
+    env = stdio_server_env()
+    return StdioServerParameters(command=command, args=args, cwd=cwd, env=env or None)
 
 
 def split_command(raw: str | None = None) -> list[str]:
