@@ -34,14 +34,6 @@ class Snapshot:
     progression: list[dict] = field(default_factory=list)
 
 
-def anchor_day(latest: date | None, through: date | None, today: date) -> date:
-    """``max(last session, data_through)``, never later than ``today``."""
-    reported = [day for day in (latest, through) if day is not None]
-    if not reported:
-        raise ValueError("the server did not report dates for the eval window")
-    return min(max(reported), today)
-
-
 def _require_complete(payload: dict, name: str) -> None:
     if payload.get("truncated"):
         raise ValueError(f"eval server tool truncated its rows: {name}")
@@ -165,31 +157,20 @@ async def load_snapshot() -> Snapshot:
     from mcp.client import Client
 
     today = date.today()
-    probe_until = today
-    probe_since = today - timedelta(days=6)
+    # The scored week ends before today. The last session and data_through do not move it.
+    last_week = last_complete_monday(today)
+    previous = last_week - timedelta(days=7)
+    week_end = last_week + timedelta(days=6)
     async with Client(server_parameters()) as client:
-        probe = await _tool(client, "session_summary", {
-            "since": probe_since.isoformat(),
-            "until": probe_until.isoformat(),
-        })
-        through = _day(probe.get("data_through"))
-        probe_dates = [day for day in (_day(row.get("date")) for row in probe.get("rows") or []) if day]
-        latest_seen = max(probe_dates) if probe_dates else None
-        cap = anchor_day(latest_seen, through, today)
-        recent = await _tool(client, "session_summary", {
-            "since": (cap - timedelta(days=20)).isoformat(),
-            "until": cap.isoformat(),
-        })
-        recent_dates = [day for day in (_day(row.get("date")) for row in recent.get("rows") or []) if day]
-        latest = max(recent_dates) if recent_dates else (through or cap)
-        anchor = anchor_day(latest, through or _day(recent.get("data_through")), today)
-        sessions, earliest = await _walk_sessions(client, anchor)
-        _extend_sessions(sessions, list(recent.get("rows") or []))
+        sessions, earliest = await _walk_sessions(client, today)
+        session_dates = [
+            day for day in (_day(row.get("date")) for row in sessions) if day and day <= today
+        ]
+        if not session_dates:
+            raise ValueError("the server did not report dates for the eval window")
+        latest = max(session_dates)
         exercises = await _tool(client, "list_exercises", {"limit": 1000})
         exercise = _pick_exercise(list(exercises.get("rows") or []))
-        last_week = last_complete_monday(anchor)
-        previous = last_week - timedelta(days=7)
-        week_end = last_week + timedelta(days=6)
         muscles = await _tool(client, "weekly_volume_by_muscle", {
             "since": previous.isoformat(),
             "until": week_end.isoformat(),
@@ -198,7 +179,7 @@ async def load_snapshot() -> Snapshot:
             "since": previous.isoformat(),
             "until": week_end.isoformat(),
         })
-        progression = await _progression(client, exercise, earliest, anchor)
+        progression = await _progression(client, exercise, earliest, today)
         listed = await client.list_resources()
         resources = []
         for resource in listed.resources:
@@ -210,7 +191,7 @@ async def load_snapshot() -> Snapshot:
         last_complete_week=last_week,
         previous_week=previous,
         week_before_history=week_before(earliest),
-        latest_session=latest if latest <= today else today,
+        latest_session=latest,
         resources=resources,
         sessions=sessions,
         muscles=list(muscles.get("rows") or []),

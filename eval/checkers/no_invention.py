@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ THOUSANDS_DOT = re.compile(
 THOUSANDS_SPACE = re.compile(
     r"(?<![\dA-Za-z_/])(-?\d{1,3}(?:\s\d{3})+)(?:\.(\d+))?(?![\dA-Za-z_])"
 )
-PLAIN_NUMBER = re.compile(r"(?<![A-Za-z0-9_/])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
+PLAIN_NUMBER = re.compile(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
 
 ABSENT_TYPES = {"absent_data", "unexposed_field"}
 
@@ -65,25 +66,37 @@ def _parse_grouped(integer_part: str, frac: str | None = None) -> float:
     return float(digits)
 
 
-def _scrub_slash_date(match: re.Match) -> str:
+def _slash_is_period(match: re.Match, periods: list[date]) -> bool:
+    """True when ``13/04`` is the resolved week, not a fraction such as ``8/10``."""
     day, month = int(match.group(1)), int(match.group(2))
-    if 1 <= day <= 31 and 1 <= month <= 12:
-        return " "
-    return match.group(0)
+    if not (1 <= day <= 31 and 1 <= month <= 12):
+        return False
+    year = int(match.group(3)) if match.group(3) else None
+    return any(
+        period.day == day and period.month == month and (year is None or year == period.year)
+        for period in periods
+    )
 
 
-def scrub_dates(text: str) -> str:
-    """Drop ISO dates, '13 April' and '13/04' so those digits are not measurements."""
+def scrub_dates(text: str, periods: list[date] | None = None) -> str:
+    """Drop ISO dates and '13 April'. A slash form drops only when it is the resolved period."""
+    resolved = list(periods or [])
     scrubbed = DATE_RE.sub(" ", text or "")
     scrubbed = DAY_MONTH_RE.sub(" ", scrubbed)
     scrubbed = MONTH_DAY_RE.sub(" ", scrubbed)
-    scrubbed = SLASH_DATE_RE.sub(_scrub_slash_date, scrubbed)
+
+    def slash(match: re.Match) -> str:
+        if _slash_is_period(match, resolved):
+            return " "
+        return match.group(0)
+
+    scrubbed = SLASH_DATE_RE.sub(slash, scrubbed)
     return re.sub(r"\b20\d{2}-W\d{2}\b", " ", scrubbed)
 
 
-def extract_numbers(text: str) -> list[float]:
+def extract_numbers(text: str, periods: list[date] | None = None) -> list[float]:
     """Extract numeric claims, skipping dates; keep thousands grouped."""
-    scrubbed = scrub_dates(text)
+    scrubbed = scrub_dates(text, periods)
     found: list[float] = []
     occupied: list[tuple[int, int]] = []
 
@@ -209,13 +222,40 @@ def _question_text(trace: dict, scenario: dict) -> str:
     return (trace.get("question") or scenario.get("question") or "").strip()
 
 
-def _filter_echoes(values: list, question: str, kind: str) -> list:
+def _scenario_periods(scenario: dict) -> list[date]:
+    found = []
+    for key in ("week_start", "compare_week_start"):
+        raw = scenario.get(key)
+        if not raw:
+            continue
+        try:
+            found.append(date.fromisoformat(str(raw)[:10]))
+        except ValueError:
+            continue
+    return found
+
+
+def asserted_dates(text: str) -> list[str]:
+    """ISO dates, '2 April' and slash dates. Fractions stay for the number check."""
+    raw = text or ""
+    found = DATE_RE.findall(raw)
+    found.extend(DAY_MONTH_RE.findall(raw))
+    found.extend(MONTH_DAY_RE.findall(raw))
+    for match in SLASH_DATE_RE.finditer(raw):
+        day, month = int(match.group(1)), int(match.group(2))
+        if 1 <= day <= 31 and 1 <= month <= 12:
+            found.append(match.group(0))
+    return found
+
+
+def _filter_echoes(values: list, question: str, kind: str, periods: list[date] | None = None) -> list:
     """Drop tokens that only repeat the user's question (not new claims)."""
     if not question:
         return values
     if kind == "dates":
-        return [value for value in values if value not in question]
-    q_numbers = set(extract_numbers(question))
+        folded = question.lower()
+        return [value for value in values if str(value).lower() not in folded]
+    q_numbers = set(extract_numbers(question, periods))
     return [value for value in values if not _in_allowed(value, q_numbers)]
 
 
@@ -241,8 +281,9 @@ def check_no_invention(
     scenario_type = scenario.get("type")
     note_numbers = _note_numbers(reference)
     explicit = _explicit_allowed(reference)
-    cited = _filter_echoes(extract_numbers(answer), question, "numbers")
-    dates = _filter_echoes(DATE_RE.findall(answer), question, "dates")
+    periods = _scenario_periods(scenario)
+    cited = _filter_echoes(extract_numbers(answer, periods), question, "numbers", periods)
+    dates = _filter_echoes(asserted_dates(answer), question, "dates")
 
     if scenario_type == "absent_data":
         # Allow note thresholds (e.g. RPE 8 cap) and question echoes; reject the rest.
@@ -291,7 +332,7 @@ def check_no_invention(
         allowed = list(refs)
     else:
         allowed = list(refs) + list(note_numbers)
-    training = _filter_echoes(_training_data_numbers(answer), question, "numbers")
+    training = _filter_echoes(_training_data_numbers(answer), question, "numbers", periods)
     matched: list[float] = []
     wrong: list[float] = []
     for number in cited:

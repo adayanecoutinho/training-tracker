@@ -11,11 +11,8 @@ def monday(day: date) -> date:
 
 
 def last_complete_monday(as_of: date) -> date:
-    """Monday of the last ISO week that has ended on or before ``as_of``."""
-    start = monday(as_of)
-    if as_of.weekday() == 6:
-        return start
-    return start - timedelta(days=7)
+    """Monday of the last Mon–Sun week whose Sunday is before ``as_of``."""
+    return monday(as_of) - timedelta(days=7)
 
 
 def week_before(day: date) -> date:

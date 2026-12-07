@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -131,11 +132,28 @@ def test_restrictions_reject_instead_and_plan_violations():
 def test_extract_numbers_skips_iso_date_chunks_and_keeps_thousands():
     assert extract_numbers("week 2026-04-13 had 15 sets") == [15.0]
     assert extract_numbers("week of 13 April had 15 sets") == [15.0]
-    assert extract_numbers("on 13/04 the total was 15 sets") == [15.0]
+    assert extract_numbers("on 13/04 the total was 15 sets") == [13.0, 4.0, 15.0]
+    assert extract_numbers("on 13/04 the total was 15 sets", periods=[date(2026, 4, 13)]) == [15.0]
     assert extract_numbers("tonnage 6,865 kg") == [6865.0]
     assert extract_numbers("tonnage 6.865 kg") == [6865.0]
     assert extract_numbers("tonnage 6 865 kg") == [6865.0]
     assert extract_numbers("average RPE 8.14") == [8.14]
+    assert extract_numbers("RPE 8/10") == [8.0, 10.0]
+    assert extract_numbers("3/4 sets") == [3.0, 4.0]
+
+
+def test_absent_and_unexposed_reject_a_natural_language_date():
+    question = "Summarize the week starting 2026-03-30."
+    for kind in ("absent_data", "unexposed_field"):
+        scenario = {"type": kind, "question": question}
+        for answer in ("There is no data for 2 April.", "There is no data for 13/04."):
+            result = check_no_invention(
+                {"final_answer": answer, "question": question},
+                scenario,
+                {"note_numbers": []},
+            )
+            assert not result["ok"]
+            assert result["dates_claimed"]
 
 
 def test_aggregate_hard_and_soft_gates(tmp_path: Path):

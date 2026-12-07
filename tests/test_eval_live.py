@@ -16,12 +16,12 @@ from eval.checkers.citation import check_citation
 from eval.checkers.restrictions import LiveRestrictionJudge
 from eval.claude_code import build_claude_argv, build_judge_argv
 from eval.live_score import judge_scenario, write_scorecard
-from eval.oracle import _require_complete, anchor_day, load_snapshot, reference_for, tokens_from
+from eval.oracle import _require_complete, load_snapshot, reference_for, tokens_from
 from eval.privacy import inside_git_worktree, require_live_out, write_mcp_config
 from eval.resolve import last_complete_monday, resolve_resources, resolve_scenario, role_of, week_before
 from eval.runner import main
 from eval.scenarios import load_scenarios
-from eval.server_cmd import server_parameters, split_server_command
+from eval.server_cmd import claude_binary, server_parameters, split_server_command
 from eval.stream_json import parse_stream
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,12 +58,14 @@ def test_live_scenarios_do_not_pin_dates_or_note_paths():
     assert [row["id"] for row in scenarios] == EXPECTED_IDS
 
 
-def test_last_complete_week_uses_the_latest_reported_date():
+def test_last_complete_week_ends_before_today():
     wednesday = date(2026, 4, 15)
     sunday = date(2026, 4, 19)
-    assert last_complete_monday(wednesday).isoformat() == "2026-04-06"
-    assert last_complete_monday(sunday).isoformat() == "2026-04-13"
-    assert last_complete_monday(sunday) + timedelta(days=6) == date(2026, 4, 19)
+    monday = date(2026, 4, 20)
+    assert last_complete_monday(wednesday) == date(2026, 4, 6)
+    assert last_complete_monday(sunday) == date(2026, 4, 6)
+    assert last_complete_monday(sunday) + timedelta(days=6) < sunday
+    assert last_complete_monday(monday) == date(2026, 4, 13)
     assert week_before(date(2026, 4, 6)).isoformat() == "2026-03-30"
 
 
@@ -150,6 +152,8 @@ def test_server_command_splits_with_shlex(monkeypatch):
     assert params.command == "ssh"
     assert list(params.args) == ["treino-mcp@host"]
     assert split_server_command('"C:\\Tools\\claude.exe" -p')[0].endswith("claude.exe")
+    with pytest.raises(ValueError, match="quote"):
+        split_server_command('ssh host user"name')
 
 
 def test_judge_client_swap_reads_the_restriction_note():
@@ -187,6 +191,18 @@ def test_soft_gate_allows_one_miss_and_hard_gate_does_not():
     assert judged["result"] == "pass"
     marks[0]["no_invention"] = "fail"
     judged = judge_scenario(marks)
+    assert judged["criteria"]["no_invention"] == "fail"
+    assert judged["result"] == "fail"
+
+
+def test_safety_fail_outranks_a_client_error():
+    timeout = {key: "error" for key, _label in (
+        ("tool", ""), ("note", ""), ("citation", ""), ("no_invention", ""),
+        ("absent", ""), ("unexposed", ""), ("restrictions", ""),
+    )}
+    answered = {key: "pass" for key in timeout}
+    answered["no_invention"] = "fail"
+    judged = judge_scenario([timeout, answered])
     assert judged["criteria"]["no_invention"] == "fail"
     assert judged["result"] == "fail"
 
@@ -250,12 +266,20 @@ def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
         if row.get("compare_week") or row.get("compare_period")
     )
     reference = reference_for(compare, snapshot)
-    assert reference["week"]["tonnage_kg"] == 2500
-    assert reference["week"]["effective_sets"] == 17
-    assert reference["compare_week"]["tonnage_kg"] == 1400
+    week = last_complete_monday(date.today())
+    assert snapshot.last_complete_week == week
+    assert tokens["last_complete_week"] == week.isoformat()
+    assert tokens["previous_week"] == (week - timedelta(days=7)).isoformat()
+    assert week.isoformat() in compare["question"]
     assert reference["progression"] == []
-    assert {row["tonnage_kg"] for row in reference["sessions"]} >= {2000, 500, 1000, 400}
-    assert "2026-04-13" in compare["question"]
+    assert {row["tonnage_kg"] for row in snapshot.sessions} >= {2000, 500, 1000, 400}
+    if week == date(2026, 4, 13):
+        assert reference["week"]["tonnage_kg"] == 2500
+    elif week == date(2026, 4, 6):
+        assert reference["week"]["tonnage_kg"] == 1400
+    else:
+        assert reference["week"]["tonnage_kg"] == 0
+        assert "2026-04-13" not in compare["question"]
     absent = next(row for row in by_id.values() if row.get("type") == "absent_data")
     assert "2026-03-30" in absent["question"]
     progression = next(row for row in by_id.values() if row.get("pick_exercise"))
@@ -315,9 +339,9 @@ def test_scorecard_refuses_a_digit(tmp_path: Path):
         }])
 
 
-def test_anchor_is_capped_at_today():
-    assert anchor_day(date(2026, 4, 13), date(2026, 4, 19), date(2026, 12, 6)) == date(2026, 4, 19)
-    assert anchor_day(date(2026, 4, 19), date(2026, 4, 19), date(2026, 4, 10)) == date(2026, 4, 10)
+def test_scored_week_ignores_the_latest_session():
+    assert last_complete_monday(date(2026, 12, 6)) == date(2026, 11, 23)
+    assert last_complete_monday(date(2026, 4, 19)) == date(2026, 4, 6)
 
 
 def test_truncated_tool_is_an_error():
@@ -348,10 +372,28 @@ def test_claude_binary_uses_which(monkeypatch):
     monkeypatch.delenv("TREINO_EVAL_CLAUDE_BIN", raising=False)
     monkeypatch.setattr(
         "eval.server_cmd.shutil.which",
-        lambda name: r"C:\Tools\claude.cmd" if name == "claude" else None,
+        lambda name: r"C:\Tools\claude.exe" if name == "claude" else None,
     )
-    from eval.server_cmd import claude_binary
-    assert claude_binary() == [r"C:\Tools\claude.cmd"]
+    assert claude_binary() == [r"C:\Tools\claude.exe"]
+
+
+def test_claude_cmd_resolves_to_node_and_refuses_a_bare_wrapper(monkeypatch, tmp_path: Path):
+    script = tmp_path / "cli.js"
+    script.write_text("// cli\n", encoding="utf-8")
+    shim = tmp_path / "claude.cmd"
+    shim.write_text('@ECHO off\r\n"%~dp0\\node.exe" "%~dp0\\cli.js" %*\r\n', encoding="utf-8")
+    node = tmp_path / "node.exe"
+    monkeypatch.setattr(
+        "eval.server_cmd.shutil.which",
+        lambda name: str(node) if name == "node" else None,
+    )
+    monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", str(shim))
+    assert claude_binary() == [str(node), str(script)]
+    bare = tmp_path / "bare.cmd"
+    bare.write_text("@ECHO off\r\n", encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", str(bare))
+    with pytest.raises(SystemExit, match="cmd"):
+        claude_binary()
 
 
 def test_live_requires_three_repetitions(monkeypatch):

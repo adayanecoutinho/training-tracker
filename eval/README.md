@@ -31,6 +31,8 @@ export TREINO_EVAL_SERVER_CMD='ssh treino-mcp@host'
 python -m eval --live --client claude-code --repetitions 3 --scorecard scorecard.md
 ```
 
-The runner writes `mcp.json` inside `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD`, with the server named `treino`. The oracle uses that same command. The default is `treino mcp`. `--repetitions` must be 3. `--client anthropic` still needs `ANTHROPIC_API_KEY`.
+The runner writes `mcp.json` inside `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD`, with the server named `treino`. That command must not contain a secret, because the file keeps it next to the traces. Do not put a quote inside a token; quote a whole token only when a path has spaces. The oracle uses the same command. The default is `treino mcp`. `--repetitions` must be 3. `--client anthropic` still needs `ANTHROPIC_API_KEY`.
+
+On Windows, `claude.cmd` is not run through `cmd.exe`. The runner uses `node` and the script inside the wrapper, because `cmd.exe` cuts a multiline prompt and breaks an empty argument. Set `TREINO_EVAL_CLAUDE_BIN` to `claude.exe` when the wrapper cannot be read.
 
 Tool, note and citation pass on at least 2 of 3 repetitions. No invention, absent data, unexposed fields and restrictions need 3 of 3.
