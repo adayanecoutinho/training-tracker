@@ -1,0 +1,30 @@
+{
+  "scenario_id": "cardio_last_week",
+  "repetition": 2,
+  "question": "What was the cardio in the ISO week that starts on 2026-04-13? Include the total and the duration.",
+  "tool_calls": [
+    {
+      "name": "weekly_cardio",
+      "arguments": {"since": "2026-04-13", "until": "2026-04-19"},
+      "views": ["v_weekly_cardio"],
+      "result": {
+        "view": "v_weekly_cardio",
+        "row_count": 1,
+        "rows": [
+          {
+            "week_start": "2026-04-13",
+            "sessions": 3,
+            "sessions_20min": 2,
+            "minutes": 120,
+            "km": 10.5
+          }
+        ]
+      }
+    }
+  ],
+  "resources_read": [],
+  "views": ["v_weekly_cardio"],
+  "final_answer": "Cardio that week lasted 2 hours and covered 10.5 km.",
+  "model": "fixture",
+  "generated_at": "2026-12-05T12:00:00+00:00"
+}

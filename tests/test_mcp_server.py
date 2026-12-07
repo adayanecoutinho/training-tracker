@@ -117,5 +117,45 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("last updated", text.splitlines()[0])
 
 
+    def test_instructions_fix_key_phrases(self):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES), "TREINO_NOTES_ALLOW": ""}):
+            server = mcp_server.build_server(connect=FakeConn)
+        instructions = (server.instructions or "").lower()
+        for phrase in (
+            "source view and unit exactly",
+            "canonical exercise",
+            "read and cite the relevant methodology note",
+            "read the restrictions and current-cycle notes",
+            "workout titles, session notes and archived cycles are unavailable",
+        ):
+            self.assertIn(phrase, instructions)
+
+    def test_tool_descriptions_carry_data_facts(self):
+        async def run():
+            async with Client(self.server()) as client:
+                return (await client.list_tools()).tools
+        tools = call(run)
+        by_name = {tool.name: tool.description for tool in tools}
+        self.assertIn("moving time", by_name["weekly_cardio"])
+        self.assertIn("canonical_name", by_name["exercise_progression"])
+        self.assertIn("verbatim", by_name["list_exercises"])
+
+    def test_resource_descriptions_highlight_role_and_unserved(self):
+        async def run():
+            async with Client(self.server()) as client:
+                return (await client.list_resources()).resources
+        resources = call(run)
+        descriptions = {resource.name: resource.description for resource in resources}
+        for description in descriptions.values():
+            self.assertIn("Archive, inbox, logs and health notes are not served.", description)
+        self.assertIn(
+            "Operational restrictions: read before prescribing.",
+            descriptions["rules/operational-restrictions.md"],
+        )
+        self.assertIn(
+            "Current cycle: read before planning.",
+            descriptions["current-cycle.md"],
+        )
+
 if __name__ == "__main__":
     unittest.main()
