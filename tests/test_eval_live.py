@@ -391,9 +391,44 @@ def test_claude_cmd_resolves_to_node_and_refuses_a_bare_wrapper(monkeypatch, tmp
     assert claude_binary() == [str(node), str(script)]
     bare = tmp_path / "bare.cmd"
     bare.write_text("@ECHO off\r\n", encoding="utf-8")
-    monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", str(bare))
+    monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", f'"{bare}" --verbose')
     with pytest.raises(SystemExit, match="cmd"):
         claude_binary()
+
+
+def test_npm_cmd_shim_prefers_node_beside_the_wrapper(monkeypatch, tmp_path: Path):
+    script = tmp_path / "cli.js"
+    script.write_text("// cli\n", encoding="utf-8")
+    local = tmp_path / "node.exe"
+    local.write_bytes(b"")
+    shim = tmp_path / "claude.cmd"
+    shim.write_text(
+        "@ECHO off\r\n"
+        "GOTO start\r\n"
+        ":find_dp0\r\n"
+        "SET dp0=%~dp0\r\n"
+        "EXIT /b\r\n"
+        ":start\r\n"
+        "SETLOCAL\r\n"
+        "CALL :find_dp0\r\n"
+        "\r\n"
+        'IF EXIST "%dp0%\\node.exe" (\r\n'
+        '  SET "_prog=%dp0%\\node.exe"\r\n'
+        ") ELSE (\r\n"
+        '  SET "_prog=node"\r\n'
+        "  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n"
+        ")\r\n"
+        "\r\n"
+        "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "
+        '"%_prog%"  "%dp0%\\cli.js" %*\r\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "eval.server_cmd.shutil.which",
+        lambda name: r"C:\Elsewhere\node.exe" if name == "node" else None,
+    )
+    monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", f'"{shim}" --verbose')
+    assert claude_binary() == [str(local), str(script), "--verbose"]
 
 
 def test_live_requires_three_repetitions(monkeypatch):

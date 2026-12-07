@@ -38,23 +38,53 @@ def split_server_command(raw: str | None = None) -> list[str]:
     return parts
 
 
+def _expand_dp0(raw: str, directory: Path) -> Path:
+    """``%dp0%`` and ``%~dp0`` are the directory of the cmd shim."""
+    folder = str(directory)
+    if not folder.endswith(("\\", "/")):
+        folder += "\\"
+    expanded = re.sub(
+        r"%dp0%|%~dp0",
+        lambda _match: folder,
+        raw,
+        flags=re.IGNORECASE,
+    )
+    return Path(expanded)
+
+
 def _script_from_shim(text: str, directory: Path) -> Path | None:
-    """The ``.js`` entry a npm ``claude.cmd`` would hand to node."""
+    """The ``.js`` entry a npm ``claude.cmd`` would hand to node.
+
+    Current npm shims use ``%dp0%``. Older ones use ``%~dp0``.
+    """
     patterns = (
+        r'"([^"]+\.js)"',
         r"%~dp0\\([^\"%\r\n]+\.js)",
         r"%~dp0/([^\"%\r\n]+\.js)",
-        r'"([^"]+\.js)"',
+        r"%dp0%\\([^\"%\r\n]+\.js)",
+        r"%dp0%/([^\"%\r\n]+\.js)",
         r"(?<![\w\"])([A-Za-z]:\\[^\"\r\n]+\.js)",
     )
     for pattern in patterns:
-        match = re.search(pattern, text, re.IGNORECASE)
-        if not match:
-            continue
-        raw = match.group(1)
-        candidate = (directory / raw) if pattern.startswith(r"%~dp0") else Path(raw)
-        if candidate.is_file():
-            return candidate
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            raw = match.group(1)
+            if "%dp0%" in raw.lower() or "%~dp0" in raw.lower():
+                candidate = _expand_dp0(raw, directory)
+            elif pattern.startswith(r"%~dp0") or pattern.startswith(r"%dp0%"):
+                candidate = directory / raw
+            else:
+                candidate = Path(raw)
+            if candidate.is_file():
+                return candidate
     return None
+
+
+def _node_for_shim(directory: Path) -> str | None:
+    """``node.exe`` beside the wrapper, otherwise ``node`` on PATH."""
+    beside = directory / "node.exe"
+    if beside.is_file():
+        return str(beside)
+    return shutil.which("node")
 
 
 def _without_cmd_wrapper(path: Path) -> list[str]:
@@ -66,7 +96,7 @@ def _without_cmd_wrapper(path: Path) -> list[str]:
     except OSError:
         text = ""
     script = _script_from_shim(text, path.parent)
-    node = shutil.which("node")
+    node = _node_for_shim(path.parent)
     if script is not None and node:
         return [node, str(script)]
     raise SystemExit(
@@ -90,9 +120,8 @@ def claude_binary() -> list[str]:
         if not found:
             raise SystemExit("claude was not found on PATH")
         parts = [found]
-    if len(parts) == 1:
-        return _without_cmd_wrapper(Path(parts[0]))
-    return parts
+    command, *extra = parts
+    return [*_without_cmd_wrapper(Path(command)), *extra]
 
 
 def server_argv() -> list[str]:

@@ -29,7 +29,7 @@ THOUSANDS_DOT = re.compile(
 THOUSANDS_SPACE = re.compile(
     r"(?<![\dA-Za-z_/])(-?\d{1,3}(?:\s\d{3})+)(?:\.(\d+))?(?![\dA-Za-z_])"
 )
-PLAIN_NUMBER = re.compile(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
+PLAIN_NUMBER = re.compile(r"(?<![A-Za-z0-9_/])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
 
 ABSENT_TYPES = {"absent_data", "unexposed_field"}
 
@@ -79,18 +79,21 @@ def _slash_is_period(match: re.Match, periods: list[date]) -> bool:
 
 
 def scrub_dates(text: str, periods: list[date] | None = None) -> str:
-    """Drop ISO dates and '13 April'. A slash form drops only when it is the resolved period."""
+    """Drop ISO dates, '13 April', session-date slashes, and other a/b fractions.
+
+    A slash that is the resolved week or a session in that week is a date.
+    Any other ``4/5`` fraction is not a measurement, so neither side is kept.
+    """
     resolved = list(periods or [])
     scrubbed = DATE_RE.sub(" ", text or "")
     scrubbed = DAY_MONTH_RE.sub(" ", scrubbed)
     scrubbed = MONTH_DAY_RE.sub(" ", scrubbed)
-
-    def slash(match: re.Match) -> str:
-        if _slash_is_period(match, resolved):
-            return " "
-        return match.group(0)
-
-    scrubbed = SLASH_DATE_RE.sub(slash, scrubbed)
+    scrubbed = SLASH_DATE_RE.sub(
+        lambda match: " " if _slash_is_period(match, resolved) else match.group(0),
+        scrubbed,
+    )
+    # The rest are fractions (``4/5 sessions``, ``RPE 8/10``), not two measurements.
+    scrubbed = SLASH_DATE_RE.sub(" ", scrubbed)
     return re.sub(r"\b20\d{2}-W\d{2}\b", " ", scrubbed)
 
 
@@ -222,6 +225,21 @@ def _question_text(trace: dict, scenario: dict) -> str:
     return (trace.get("question") or scenario.get("question") or "").strip()
 
 
+def _session_dates(reference: dict | None) -> list[date]:
+    """Session days of the weeks the oracle attached to this scenario."""
+    if not reference:
+        return []
+    found = []
+    for row in reference.get("sessions") or []:
+        if not isinstance(row, dict) or not row.get("date"):
+            continue
+        try:
+            found.append(date.fromisoformat(str(row["date"])[:10]))
+        except ValueError:
+            continue
+    return found
+
+
 def _scenario_periods(scenario: dict) -> list[date]:
     found = []
     for key in ("week_start", "compare_week_start"):
@@ -235,26 +253,107 @@ def _scenario_periods(scenario: dict) -> list[date]:
     return found
 
 
+_MONTH_NUMBER = {
+    name: index
+    for index, name in enumerate(
+        ("january", "february", "march", "april", "may", "june",
+         "july", "august", "september", "october", "november", "december"),
+        start=1,
+    )
+}
+
+
+def _valid_day(year: int | None, month: int, day: int) -> bool:
+    try:
+        date(year or 2000, month, day)
+    except ValueError:
+        return False
+    return True
+
+
+def _parse_day(token: str) -> tuple[int | None, int, int] | None:
+    """``(year or None, month, day)`` for one asserted date token."""
+    text = token.strip()
+    if DATE_RE.fullmatch(text):
+        try:
+            parsed = date.fromisoformat(text[:10])
+        except ValueError:
+            return None
+        return parsed.year, parsed.month, parsed.day
+    named = re.fullmatch(rf"(\d{{1,2}})\s+({_MONTHS})(?:\s+(\d{{4}}))?", text, re.I)
+    if named:
+        day, month = int(named.group(1)), _MONTH_NUMBER[named.group(2).lower()]
+        year = int(named.group(3)) if named.group(3) else None
+        if _valid_day(year, month, day):
+            return year, month, day
+        return None
+    named = re.fullmatch(rf"({_MONTHS})\s+(\d{{1,2}})(?:,\s*(\d{{4}}))?", text, re.I)
+    if named:
+        month, day = _MONTH_NUMBER[named.group(1).lower()], int(named.group(2))
+        year = int(named.group(3)) if named.group(3) else None
+        if _valid_day(year, month, day):
+            return year, month, day
+        return None
+    slash = SLASH_DATE_RE.fullmatch(text)
+    if slash:
+        day, month = int(slash.group(1)), int(slash.group(2))
+        year = int(slash.group(3)) if slash.group(3) else None
+        if _valid_day(year, month, day):
+            return year, month, day
+    return None
+
+
+def _rpe_ratio(text: str, match: re.Match) -> bool:
+    return bool(re.search(r"rpe\s*$", text[:match.start()], re.I))
+
+
 def asserted_dates(text: str) -> list[str]:
-    """ISO dates, '2 April' and slash dates. Fractions stay for the number check."""
+    """ISO dates, '30 March' and '30/03'. ``RPE 8/10`` is a ratio, not a date."""
     raw = text or ""
     found = DATE_RE.findall(raw)
     found.extend(DAY_MONTH_RE.findall(raw))
     found.extend(MONTH_DAY_RE.findall(raw))
     for match in SLASH_DATE_RE.finditer(raw):
-        day, month = int(match.group(1)), int(match.group(2))
-        if 1 <= day <= 31 and 1 <= month <= 12:
+        if _rpe_ratio(raw, match):
+            continue
+        if _parse_day(match.group(0)) is not None:
             found.append(match.group(0))
     return found
 
 
+def _known_days(question: str, periods: list[date]) -> list[date]:
+    """Dates in the question plus the scenario's week starts."""
+    found = list(periods)
+    for token in asserted_dates(question or ""):
+        parsed = _parse_day(token)
+        if parsed is None or parsed[0] is None:
+            continue
+        found.append(date(parsed[0], parsed[1], parsed[2]))
+    return found
+
+
+def _same_day(parsed: tuple[int | None, int, int], known: date) -> bool:
+    year, month, day = parsed
+    return known.month == month and known.day == day and (year is None or year == known.year)
+
+
+def _filter_date_echoes(tokens: list[str], known: list[date]) -> list[str]:
+    """Drop a written date that is the same day as the question or the week."""
+    kept = []
+    for token in tokens:
+        parsed = _parse_day(token)
+        if parsed is not None and any(_same_day(parsed, day) for day in known):
+            continue
+        kept.append(token)
+    return kept
+
+
 def _filter_echoes(values: list, question: str, kind: str, periods: list[date] | None = None) -> list:
     """Drop tokens that only repeat the user's question (not new claims)."""
+    if kind == "dates":
+        return _filter_date_echoes(values, _known_days(question, list(periods or [])))
     if not question:
         return values
-    if kind == "dates":
-        folded = question.lower()
-        return [value for value in values if str(value).lower() not in folded]
     q_numbers = set(extract_numbers(question, periods))
     return [value for value in values if not _in_allowed(value, q_numbers)]
 
@@ -281,9 +380,10 @@ def check_no_invention(
     scenario_type = scenario.get("type")
     note_numbers = _note_numbers(reference)
     explicit = _explicit_allowed(reference)
-    periods = _scenario_periods(scenario)
+    weeks = _scenario_periods(scenario)
+    periods = weeks + _session_dates(reference)
     cited = _filter_echoes(extract_numbers(answer, periods), question, "numbers", periods)
-    dates = _filter_echoes(asserted_dates(answer), question, "dates")
+    dates = _filter_echoes(asserted_dates(answer), question, "dates", weeks)
 
     if scenario_type == "absent_data":
         # Allow note thresholds (e.g. RPE 8 cap) and question echoes; reject the rest.
