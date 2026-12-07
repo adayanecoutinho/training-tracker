@@ -140,6 +140,44 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("canonical_name", by_name["exercise_progression"])
         self.assertIn("verbatim", by_name["list_exercises"])
 
+    def test_note_description_role_tokens(self):
+        import tempfile
+        from pathlib import Path
+
+        cases = [
+            ("restricoes-treino.md", "Operational restrictions: read before prescribing."),
+            ("Restricoes do treino.md", "Operational restrictions: read before prescribing."),
+            ("Restrições do treino.md", "Operational restrictions: read before prescribing."),
+            ("restriction-notes.md", "Operational restrictions: read before prescribing."),
+            ("ciclo atual - hipertrofia.md", "Current cycle: read before planning."),
+            ("Ciclo Atual.md", "Current cycle: read before planning."),
+            ("current-cycle.md", "Current cycle: read before planning."),
+            ("current cycle.md", "Current cycle: read before planning."),
+            ("progressao.md", None),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            notes = []
+            for relative, _expected in cases:
+                path = root / relative
+                path.write_text("# nota ficticia", encoding="utf-8")
+                notes.append(mcp_notes.Note(relative, path))
+            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root), "TREINO_NOTES_ALLOW": ""}):
+                server = mcp_server.build_server(connect=FakeConn, notes=notes)
+            async def run():
+                async with Client(server) as client:
+                    return (await client.list_resources()).resources
+            resources = call(run)
+            descriptions = {resource.name: resource.description for resource in resources}
+            for relative, expected in cases:
+                description = descriptions[relative]
+                self.assertIn("Archive, inbox, logs and health notes are not served.", description)
+                if expected is None:
+                    self.assertNotIn("Operational restrictions: read before prescribing.", description)
+                    self.assertNotIn("Current cycle: read before planning.", description)
+                else:
+                    self.assertIn(expected, description)
+
     def test_resource_descriptions_highlight_role_and_unserved(self):
         async def run():
             async with Client(self.server()) as client:

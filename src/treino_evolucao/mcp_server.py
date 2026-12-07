@@ -7,6 +7,7 @@ permitidas como recursos). Nenhum argumento, conteúdo ou URL vai para o log.
 """
 
 import sys
+import unicodedata
 from urllib.parse import quote
 
 from mcp.server.mcpserver import MCPServer
@@ -103,12 +104,21 @@ def build_server(connect=None, notes=None):
     def list_exercises(limit: int = 200) -> dict:
         return query(lambda conn: mcp_data.list_exercises(conn, limit=limit))
 
+    def _normalized_note_path(relative):
+        text = unicodedata.normalize("NFKD", str(relative))
+        text = "".join(char for char in text if not unicodedata.combining(char))
+        text = text.lower()
+        for separator in ("-", "_", "/", "\\\\"):
+            text = text.replace(separator, " ")
+        return " ".join(text.split())
+
     def note_description(note):
-        relative = str(note.relative).lower()
+        normalized = _normalized_note_path(note.relative)
         role = ""
-        if "operational-restrictions" in relative or "restrictions" in relative:
+        if "restric" in normalized:
             role = "Operational restrictions: read before prescribing. "
-        elif "current-cycle" in relative or "current_cycle" in relative:
+        elif ("current cycle" in normalized or "ciclo atual" in normalized
+              or "ciclo" in normalized.split()):
             role = "Current cycle: read before planning. "
         return (role + "Methodology note, read-only. Archive, inbox, logs and health notes "
                 "are not served. Updated " + note.updated + " (UTC) when the server started; "
