@@ -14,7 +14,7 @@ def load_scenarios(path: Path | None = None) -> list[dict]:
     scenarios = list(data.get("scenarios") or [])
     ids = [row["id"] for row in scenarios]
     if len(ids) != len(set(ids)):
-        raise ValueError("duplicate scenario id in scenarios.yaml")
+        raise ValueError(f"duplicate scenario id in {path or DEFAULT_PATH}")
     return scenarios
 
 

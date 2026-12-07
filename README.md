@@ -112,33 +112,26 @@ On the host that runs the database, keep `TREINO_MCP_DATABASE_URL`, `TREINO_NOTE
 
 ## Eval: any chat with the MCP
 
-`eval/` scores a general-purpose chat that only has `treino mcp` tools and methodology resources ([ADR 0007](docs/adr/0007-no-coach-prompt.md)). It measures:
-
-- **tools / views / resources** used vs. each scenario (soft gate ≥ 90%);
-- **no invention**: numbers in the answer match fixture-computed references, and absent/unexposed fields stay unanswered (hard gate);
-- **restriction respect**: keyword layer on the fictional rules, plus an optional LLM judge behind `--live` (hard gate: zero violations).
-
-Scenarios live in `eval/scenarios.yaml` (~12 fictional cases). Reference tonnage / sets / RPE are computed from `examples/hevy/workouts.json` by `eval/reference.py`, never hand-typed into the YAML.
+`eval/` scores a general-purpose chat that only has `treino mcp` tools and methodology resources ([ADR 0007](docs/adr/0007-no-coach-prompt.md), [ADR 0008](docs/adr/0008-live-eval-against-production.md)). Offline, it measures tools and resources (soft gate ≥ 90%), numbers against the fictional fixtures (hard gate) and restriction respect (hard gate). Command and the live path: [eval/README.md](eval/README.md).
 
 ### Offline (default, no API key, what CI runs)
 
 ```bash
 pip install -e ".[mcp,eval]"
 pytest tests -q
-python -m eval.runner                  # re-scores eval/fixtures/traces/pass_*.json
+python -m eval                         # re-scores eval/fixtures/traces/pass_*.json
 ```
 
-### Live (costs money; not run in CI)
+### Live (not run in CI)
 
 ```bash
-export ANTHROPIC_API_KEY=...           # required
-export ANTHROPIC_MODEL=claude-sonnet-5-5   # optional
-export TREINO_EVAL_ALLOW_LIVE=1        # explicit opt-in after reviewing cost
-# also: working TREINO_MCP_DATABASE_URL + notes env, and `treino mcp` on PATH
-python -m eval.runner --live --repetitions 3
+export TREINO_EVAL_ALLOW_LIVE=1
+export TREINO_EVAL_OUT=/path/outside/any/git/checkout
+export TREINO_EVAL_SERVER_CMD='ssh treino-mcp@host'
+python -m eval --live --client claude-code --repetitions 3 --scorecard scorecard.md
 ```
 
-Live mode connects Anthropic to `treino mcp` over stdio with a one-line neutral system prompt (no coach persona). Each run writes JSON traces and a Markdown report under `eval/out/`. **Do not run live unless you accept Anthropic token cost.**
+The runner writes `mcp.json` in `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD` (default `treino mcp`). That command must not contain a secret. `--repetitions` must be 3. `--client anthropic` still calls the API (`ANTHROPIC_API_KEY`) against that same command. Live traces never go inside a git checkout. The scorecard is pass or fail only.
 
 ## Tests
 

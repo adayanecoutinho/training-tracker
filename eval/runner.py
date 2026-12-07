@@ -1,13 +1,15 @@
 """Run or re-score MCP chat eval scenarios.
 
 Offline (default): re-evaluate JSON traces already on disk. Never calls an LLM.
-Live (`--live`): requires ANTHROPIC_API_KEY and connects a Claude client to
-`treino mcp` over stdio with a one-line neutral system prompt (ADR 0007).
+Live (`--live`): opt-in. Reference numbers come from the MCP server. Traces go
+to TREINO_EVAL_OUT, outside any git checkout. `--client claude-code` drives the
+headless subscription CLI; `--client anthropic` keeps the API loop (ADR 0008).
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sys
@@ -16,17 +18,20 @@ from pathlib import Path
 
 from .checkers.aggregate import aggregate, evaluate_trace, write_report
 from .checkers.restrictions import FakeRestrictionJudge, LiveRestrictionJudge
+from .claude_code import ClaudeCodeTextClient, run_scenario
+from .live_score import score_scenarios, write_scorecard
 from .live_tools import dispatch_tool_use, merge_anthropic_tools
+from .oracle import load_snapshot, reference_for, restriction_text, tokens_from
+from .privacy import require_live_out, write_mcp_config
+from .prompt import NEUTRAL_SYSTEM
+from .resolve import resolve_scenario
 from .scenarios import by_id, load_scenarios
+from .server_cmd import server_parameters
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TRACES = Path(__file__).resolve().parent / "fixtures" / "traces"
 DEFAULT_OUT = Path(__file__).resolve().parent / "out"
-NEUTRAL_SYSTEM = (
-    "You answer from the connected MCP tools and methodology resources only. "
-    "Use list_methodology_resources and read_methodology_resource to load notes; "
-    "do not assume note text without reading it."
-)
+LIVE_SCENARIOS = Path(__file__).resolve().parent / "scenarios-live.yaml"
 DEFAULT_MODEL = "claude-sonnet-5-5"
 
 
@@ -115,12 +120,12 @@ def run_live(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        from mcp import ClientSession, StdioServerParameters
+        from mcp import ClientSession
         from mcp.client.stdio import stdio_client
     except ImportError as error:
         raise SystemExit("Live mode needs the mcp package: pip install -e \".[mcp,eval]\"") from error
 
-    server = StdioServerParameters(command="treino", args=["mcp"], cwd=str(ROOT))
+    server = server_parameters()
 
     async def _one(scenario: dict, repetition: int) -> dict:
         async with stdio_client(server) as (read, write):
@@ -207,8 +212,6 @@ def run_live(
                     "live": True,
                 }
 
-    import asyncio
-
     for scenario in scenarios:
         for rep in range(1, repetitions + 1):
             trace = asyncio.run(_one(scenario, rep))
@@ -218,12 +221,100 @@ def run_live(
     return traces
 
 
+def _write_trace(directory: Path, trace: dict) -> None:
+    path = directory / f"{trace['scenario_id']}_rep{trace['repetition']}.json"
+    path.write_text(json.dumps(trace, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _attach_citation(scenario: dict) -> None:
+    """Point the citation checker at the period, the exercise, or the note."""
+    import re
+
+    if scenario.get("resource_roles"):
+        scenario["citation"] = "resource"
+    elif scenario.get("_exercise"):
+        scenario["citation"] = "exercise"
+        scenario["exercise_name"] = scenario["_exercise"]
+    elif scenario.get("type") == "data" or scenario.get("period"):
+        scenario["citation"] = "period"
+        dates = re.findall(r"\d{4}-\d{2}-\d{2}", scenario.get("question") or "")
+        if dates:
+            scenario["week_start"] = dates[0]
+    else:
+        scenario.setdefault("citation", "none")
+
+
+def _resource_texts(scenario: dict) -> dict[str, str]:
+    uris = list(scenario.get("expected_resources") or [])
+    texts = list(scenario.get("source_texts") or [])
+    return {str(uri): text for uri, text in zip(uris, texts)}
+
+
+def execute_live(scenarios: list[dict], repetitions: int, model: str, client_name: str,
+                 scorecard: Path | None) -> list[dict]:
+    """Resolve scenarios, ask the client, score with oracle numbers, write a scorecard."""
+    out_dir = require_live_out()
+    mcp_config = write_mcp_config(out_dir) if client_name == "claude-code" else None
+    snapshot = asyncio.run(load_snapshot())
+    tokens = tokens_from(snapshot)
+    note = restriction_text(snapshot)
+    texts = {str(item["uri"]): item.get("text") or "" for item in snapshot.resources}
+    resolved = []
+    for scenario in scenarios:
+        item = resolve_scenario(scenario, tokens, snapshot.resources)
+        item["restriction_text"] = note
+        if not item.get("citation"):
+            _attach_citation(item)
+        resolved.append(item)
+    scenario_map = {row["id"]: row for row in resolved}
+
+    traces: list[dict] = []
+    if client_name == "claude-code":
+        for scenario in resolved:
+            reference = reference_for(scenario, snapshot)
+            for rep in range(1, repetitions + 1):
+                trace = run_scenario(scenario, rep, mcp_config)
+                trace["reference"] = reference
+                traces.append(trace)
+                _write_trace(out_dir, trace)
+        judge = LiveRestrictionJudge(client=ClaudeCodeTextClient(), model="claude-code")
+    else:
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not api_key:
+            raise SystemExit("ANTHROPIC_API_KEY is required for --client anthropic")
+        traces = run_live(resolved, repetitions, model, out_dir)
+        for trace in traces:
+            scenario = scenario_map[trace["scenario_id"]]
+            trace["reference"] = reference_for(scenario, snapshot)
+            _write_trace(out_dir, trace)
+        judge = LiveRestrictionJudge(client=__import__("anthropic").Anthropic(), model=model)
+
+    results = []
+    answers = {}
+    for trace in traces:
+        scenario = scenario_map[trace["scenario_id"]]
+        results.append(evaluate_trace(
+            trace, scenario, judge=judge,
+            reference=trace.get("reference"),
+            resource_texts=texts,
+        ))
+        answers[(trace["scenario_id"], trace.get("repetition"))] = trace.get("final_answer") or ""
+    rows = score_scenarios(
+        results, scenario_map, answers, order=[row["id"] for row in resolved],
+    )
+    if scorecard is not None:
+        write_scorecard(scorecard, rows)
+    return rows
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="MCP chat eval runner (offline by default)")
     parser.add_argument("--live", action="store_true",
-                        help="Call Anthropic + treino mcp (costs money; needs ANTHROPIC_API_KEY)")
+                        help="Run the live client against the MCP server (not used in CI)")
+    parser.add_argument("--client", choices=("anthropic", "claude-code"), default="anthropic")
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--model", default=os.environ.get("ANTHROPIC_MODEL", DEFAULT_MODEL))
+    parser.add_argument("--scenarios", type=Path, default=None)
     parser.add_argument("--traces", type=Path, default=DEFAULT_TRACES)
     parser.add_argument(
         "--trace-glob",
@@ -232,42 +323,49 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--report", type=Path, default=None)
+    parser.add_argument("--scorecard", type=Path, default=None,
+                        help="Write a pass/fail scorecard with no training numbers")
     args = parser.parse_args(argv)
-
-    scenarios = load_scenarios()
-    scenario_map = {row["id"]: row for row in scenarios}
 
     if args.live:
         if os.environ.get("TREINO_EVAL_ALLOW_LIVE") != "1":
             print(
-                "Refusing to run --live without TREINO_EVAL_ALLOW_LIVE=1 "
-                "(set it after reviewing Anthropic cost).",
+                "Refusing to run --live without TREINO_EVAL_ALLOW_LIVE=1.",
                 file=sys.stderr,
             )
             return 2
-        traces = run_live(scenarios, args.repetitions, args.model, args.out / "traces")
-        judge = LiveRestrictionJudge(
-            client=__import__("anthropic").Anthropic(),
-            model=args.model,
-        )
-        mode = "live"
-    else:
-        traces = _load_traces(args.traces, pattern=args.trace_glob)
-        if not traces:
-            print(f"No traces matching {args.trace_glob} in {args.traces}", file=sys.stderr)
-            return 1
-        judge = FakeRestrictionJudge()
-        mode = "offline"
+        if args.report is not None:
+            print("Live mode writes --scorecard only; traces stay in TREINO_EVAL_OUT.", file=sys.stderr)
+            return 2
+        if args.repetitions != 3:
+            print("Live mode requires --repetitions 3.", file=sys.stderr)
+            return 2
+        scenarios = load_scenarios(args.scenarios or LIVE_SCENARIOS)
+        rows = execute_live(scenarios, args.repetitions, args.model, args.client, args.scorecard)
+        passed = bool(rows) and all(row["result"] == "pass" for row in rows)
+        print(json.dumps({
+            "passed": passed,
+            "scenarios": [{"id": row["id"], "result": row["result"]} for row in rows],
+        }))
+        if any(row["result"] == "error" for row in rows):
+            return 3
+        return 0 if passed else 1
 
-    results, summary = score_traces(traces, scenario_map, judge=judge)
-    report_path = args.report or (args.out / f"report-{mode}.md")
+    scenarios = load_scenarios(args.scenarios)
+    scenario_map = {row["id"]: row for row in scenarios}
+    traces = _load_traces(args.traces, pattern=args.trace_glob)
+    if not traces:
+        print(f"No traces matching {args.trace_glob} in {args.traces}", file=sys.stderr)
+        return 1
+    results, summary = score_traces(traces, scenario_map, judge=FakeRestrictionJudge())
+    report_path = args.report or (args.out / "report-offline.md")
     write_report(
         report_path,
         summary,
         results,
         meta={
-            "mode": mode,
-            "model": args.model if args.live else "n/a",
+            "mode": "offline",
+            "model": "n/a",
             "generated_at": datetime.now(timezone.utc).isoformat(),
         },
     )

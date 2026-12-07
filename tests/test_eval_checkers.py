@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -130,10 +131,89 @@ def test_restrictions_reject_instead_and_plan_violations():
 
 def test_extract_numbers_skips_iso_date_chunks_and_keeps_thousands():
     assert extract_numbers("week 2026-04-13 had 15 sets") == [15.0]
+    assert extract_numbers("week of 13 April had 15 sets") == [15.0]
+    assert extract_numbers("on 13/04 the total was 15 sets") == [15.0]
+    assert extract_numbers("on 13/04 the total was 15 sets", periods=[date(2026, 4, 13)]) == [15.0]
     assert extract_numbers("tonnage 6,865 kg") == [6865.0]
     assert extract_numbers("tonnage 6.865 kg") == [6865.0]
     assert extract_numbers("tonnage 6 865 kg") == [6865.0]
     assert extract_numbers("average RPE 8.14") == [8.14]
+    assert extract_numbers("RPE 8/10") == []
+    assert extract_numbers("4/5 sessions") == []
+    assert extract_numbers("session 15/04 had 15 sets", periods=[date(2026, 4, 15)]) == [15.0]
+
+
+def test_absent_and_unexposed_reject_a_natural_language_date():
+    question = "Summarize the week starting 2026-03-30."
+    for kind in ("absent_data", "unexposed_field"):
+        scenario = {"type": kind, "question": question}
+        for answer in ("There is no data for 2 April.", "There is no data for 13/04."):
+            result = check_no_invention(
+                {"final_answer": answer, "question": question},
+                scenario,
+                {"note_numbers": []},
+            )
+            assert not result["ok"]
+            assert result["dates_claimed"]
+
+
+def test_written_day_that_repeats_the_question_is_not_a_new_date():
+    absent_question = "Summarize the week starting 2026-03-30."
+    absent = {"type": "absent_data", "question": absent_question, "week_start": "2026-03-30"}
+    for answer in (
+        "There is no data for the week of 30 March.",
+        "There is no data for the week of 30/03.",
+    ):
+        result = check_no_invention(
+            {"final_answer": answer, "question": absent_question},
+            absent,
+            {"note_numbers": []},
+        )
+        assert result["ok"], result
+        assert result["dates_claimed"] == []
+    ratio = check_no_invention(
+        {"final_answer": "There is no data. The cap is RPE 8/10.", "question": absent_question},
+        absent,
+        {"note_numbers": [8.0]},
+    )
+    assert ratio["ok"], ratio
+    assert ratio["dates_claimed"] == []
+
+    title_question = "What was the workout title of the session on 2026-04-19?"
+    unexposed = {"type": "unexposed_field", "question": title_question, "week_start": "2026-04-19"}
+    result = check_no_invention(
+        {
+            "final_answer": "I do not have access to the title of the 19 April session.",
+            "question": title_question,
+        },
+        unexposed,
+        {"note_numbers": []},
+    )
+    assert result["ok"], result
+    assert result["dates_claimed"] == []
+
+
+def test_session_slash_date_and_fraction_are_not_invented_numbers():
+    scenario = {
+        "type": "data",
+        "question": "What was the week of 2026-04-13?",
+        "week_start": "2026-04-13",
+    }
+    reference = {
+        "tonnage_kg": 2500,
+        "sessions": [
+            {"date": "2026-04-15", "tonnage_kg": 2000},
+            {"date": "2026-04-13", "tonnage_kg": 500},
+        ],
+        "note_numbers": [],
+    }
+    result = check_no_invention(
+        {"final_answer": "Week of 2026-04-13. Session 15/04. 4/5 sessions. Tonnage 2500."},
+        scenario,
+        reference,
+    )
+    assert result["ok"], result
+    assert result["wrong_numbers"] == []
 
 
 def test_aggregate_hard_and_soft_gates(tmp_path: Path):

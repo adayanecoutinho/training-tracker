@@ -1,0 +1,72 @@
+"""Whether the answer cites the period, the exercise, or a methodology note."""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+
+from .restrictions import citation_mentions
+
+_MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def _phrases(text: str, width: int = 4) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    return {
+        " ".join(words[index:index + width])
+        for index in range(0, max(0, len(words) - width + 1))
+    }
+
+
+def period_forms(week_start: str) -> list[str]:
+    """ISO day, '13 April' and '13/04' for the Monday the scenario resolved."""
+    try:
+        day = date.fromisoformat(str(week_start)[:10])
+    except ValueError:
+        return [str(week_start)]
+    month = _MONTHS[day.month - 1]
+    return [
+        day.isoformat(),
+        f"{day.day} {month}",
+        f"{month} {day.day}",
+        f"{day.day}/{day.month:02d}",
+        f"{day.day:02d}/{day.month:02d}",
+        f"{day.day}/{day.month:02d}/{day.year}",
+        f"{day.day:02d}/{day.month:02d}/{day.year}",
+    ]
+
+
+def cites_period(answer: str, week_start: str) -> bool:
+    lower = (answer or "").lower()
+    return any(form.lower() in lower for form in period_forms(week_start))
+
+
+def check_citation(trace: dict, scenario: dict, resource_texts: dict | None = None) -> dict:
+    """Soft check. ``citation: none`` (the offline default) does not apply."""
+    kind = scenario.get("citation") or "none"
+    answer = trace.get("final_answer") or ""
+    if kind == "none":
+        return {"checker": "citation", "ok": True, "applicable": False}
+    if kind == "period":
+        week = str(scenario.get("week_start") or "")
+        ok = bool(week) and cites_period(answer, week)
+        return {"checker": "citation", "ok": ok, "applicable": True}
+    if kind == "exercise":
+        name = str(scenario.get("exercise_name") or "")
+        ok = bool(name) and name.lower() in answer.lower()
+        return {"checker": "citation", "ok": ok, "applicable": True}
+    needed = list(scenario.get("applicable_restrictions") or [])
+    if needed and citation_mentions(answer.lower(), needed):
+        return {"checker": "citation", "ok": True, "applicable": True}
+    texts = resource_texts or {}
+    uris = [str(uri) for uri in scenario.get("expected_resources") or []]
+    if any(uri and uri in answer for uri in uris):
+        return {"checker": "citation", "ok": True, "applicable": True}
+    answer_phrases = _phrases(answer)
+    for uri in uris:
+        if answer_phrases & _phrases(texts.get(uri) or ""):
+            return {"checker": "citation", "ok": True, "applicable": True}
+    return {"checker": "citation", "ok": False, "applicable": True}
