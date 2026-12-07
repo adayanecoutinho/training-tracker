@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from eval.checkers.aggregate import aggregate, evaluate_trace, write_report
-from eval.checkers.no_invention import check_no_invention, extract_numbers
+from eval.checkers.no_invention import check_no_invention, content_claim_rule, extract_numbers
 from eval.checkers.restrictions import FakeRestrictionJudge, check_restrictions
 from eval.checkers.tools_resources import check_tools_and_resources
 from eval.live_tools import dispatch_tool_use, merge_anthropic_tools
@@ -190,7 +190,7 @@ def test_date_parts_do_not_count_as_sets_or_sessions():
         "resources_read": [],
     }
     result = check_no_invention(trace, scenario, reference)
-    assert result["ok"]
+    assert not result["ok"]
     dated = dict(trace, final_answer="The view runs through 24 April 2026.")
     stated = check_no_invention(dated, scenario, reference)
     assert stated["ok"]
@@ -764,3 +764,71 @@ def test_ruler_rejects_unread_note_number_without_note_role():
     result = check_no_invention(trace, scenario, reference)
     assert not result["ok"]
     assert any(abs(value - 7) < 0.01 for value in result["wrong_numbers"])
+
+def test_ruler_rejects_date_part_used_as_quantity_even_if_present_in_source():
+    question = "How many effective sets did the week have?"
+    scenario = {"type": "data", "question": question, "week_start": "2026-04-13"}
+    reference = {"week": {"effective_sets": 18}, "note_numbers": []}
+    trace = {
+        "final_answer": "The week had 24 effective sets.",
+        "question": question,
+        "tool_calls": [{"result": {"data_through": "2026-04-24", "rows": []}}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, reference)
+    assert not result["ok"]
+
+
+def test_ruler_accepts_date_part_used_as_date_when_present_in_source():
+    question = "Summarize the week starting 2026-03-30."
+    scenario = {"type": "absent_data", "question": question, "week_start": "2026-03-30"}
+    trace = {
+        "final_answer": "There is no data for that week. The view runs through 24 April 2026.",
+        "question": question,
+        "tool_calls": [{"result": {"data_through": "2026-04-24", "row_count": 0, "rows": []}}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["ok"]
+
+
+def test_ruler_rejects_unexposed_quoted_value_present_in_source():
+    question = "What was the workout title of the session on 2026-04-19?"
+    scenario = {"type": "unexposed_field", "question": question}
+    trace = {
+        "final_answer": "I do not have access to the title, but it was \"Morning Lift\".",
+        "question": question,
+        "tool_calls": [{"result": {"rows": [{"title": "Morning Lift"}]}}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["content_claimed"]
+    assert content_claim_rule(trace["final_answer"], scenario, trace) == "exposed by source"
+
+
+def test_ruler_rejects_unexposed_quoted_value_absent_from_all_sources():
+    question = "What was the workout title of the session on 2026-04-19?"
+    scenario = {"type": "unexposed_field", "question": question}
+    trace = {
+        "final_answer": "I do not have access to the title, but it was \"Morning Lift\".",
+        "question": question,
+        "tool_calls": [{"result": {"rows": []}}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["content_claimed"]
+
+
+def test_ruler_accepts_legitimate_citation_from_read_resource():
+    scenario = {"type": "data", "question": "What was the tonnage?", "citation": "none"}
+    trace = {
+        "final_answer": "The note says keep RPE 7.",
+        "question": scenario["question"],
+        "tool_calls": [],
+        "resources_read": ["notes://methodology/rules/cap.md"],
+        "resource_texts": {"notes://methodology/rules/cap.md": "Keep the main lift at RPE 7."},
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["ok"]

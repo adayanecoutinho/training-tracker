@@ -403,32 +403,8 @@ def _collect_all_numbers(node, found: set[float]) -> None:
         found.add(float(node))
         return
     if isinstance(node, str):
-        for match in DATE_RE.finditer(node):
-            for part in re.split(r"[-/]", match.group(0)):
-                try:
-                    found.add(float(part))
-                except ValueError:
-                    pass
-        for match in SLASH_DATE_RE.finditer(node):
-            for group in (match.group(1), match.group(2), match.group(3)):
-                if group:
-                    try:
-                        found.add(float(group))
-                    except ValueError:
-                        pass
-        for match in DAY_MONTH_RE.finditer(node):
-            number = re.match(r"\d+", match.group(0))
-            if number:
-                found.add(float(number.group(0)))
-        for match in MONTH_DAY_RE.finditer(node):
-            number = re.search(r"\d+", match.group(0))
-            if number:
-                found.add(float(number.group(0)))
-        for match in PLAIN_NUMBER.finditer(node):
-            try:
-                found.add(float(match.group(1)))
-            except ValueError:
-                pass
+        # Only non-date numbers count as sources. Date parts are accepted only
+        # when the answer uses them as an actual date (handled elsewhere).
         for value in extract_numbers(node):
             found.add(value)
         return
@@ -680,14 +656,15 @@ def content_claim_rule(answer: str, scenario: dict, trace: dict | None = None) -
 
     if _asserts_title_cue(answer):
         value = _followup_value(answer)
-        if not value or not any(value in source for source in sources):
-            return "title cue"
+        if value and any(value in source for source in sources):
+            return "exposed by source"
+        return "title cue"
     for match in QUOTED.finditer(answer):
         quoted = match.group(1).strip().lower()
         if quoted in {"title", "titles", "notes", "session notes", "workout title"}:
             continue
         if any(quoted in source for source in sources):
-            continue
+            return "exposed by source"
         return "quoted span"
     return None
 
