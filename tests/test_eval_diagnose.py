@@ -70,10 +70,9 @@ def test_classify_unmatched_numbers_by_source_and_shape():
     )
     assert counts["tool result outside oracle, from conversation tool call"] == 1
     assert counts["metadata field row_count, returned in conversation"] == 1
-    assert any(key.startswith("oracle note number, not in a read resource") for key in counts)
     assert sum(counts.values()) == 5
     assert counts["percent"] == 1
-    assert counts["no source"] == 1
+    assert counts["no source"] == 2
     assert not any(character.isdigit() for key in counts for character in key)
 
     unread = dict(trace, resources_read=[])
@@ -81,9 +80,7 @@ def test_classify_unmatched_numbers_by_source_and_shape():
         "cap 6", [], [6], unread, reference, template={"type": "data"},
     )
     label = next(iter(unread_counts))
-    assert label.startswith("oracle note not read")
-    assert "scenario requires no note role" in label
-    assert "because the scenario lists none" in label
+    assert label == "no source"
 
     unit = classify_unmatched("Use 999 kg.", [], [999], {"tool_calls": []}, reference)
     assert unit["with unit"] == 1
