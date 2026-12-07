@@ -680,3 +680,87 @@ def test_live_dispatch_reads_only_requested_resource_and_keeps_tool_use_id():
 
     # A second expected note is not auto-fetched.
     assert "operational-restrictions.md" not in "".join(resources_read)
+
+def test_ruler_rejects_number_absent_from_all_sources():
+    scenario = {
+        "type": "data",
+        "question": "What was the tonnage in the week of 2026-04-13?",
+        "week_start": "2026-04-13",
+        "reference_keys": ["tonnage_kg"],
+    }
+    reference = {"week": {"tonnage_kg": 2500, "sessions": 3}, "note_numbers": []}
+    trace = {
+        "final_answer": "Tonnage was 9999 kg.",
+        "question": scenario["question"],
+        "tool_calls": [{"result": {"tonnage_kg": 2500, "sessions": 3}}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, reference)
+    assert not result["ok"]
+    assert any(abs(value - 9999) < 0.01 for value in result["wrong_numbers"])
+
+
+def test_ruler_rejects_loose_date_part_absent_from_sources():
+    question = "What was the workout title of the session on 2026-04-19?"
+    scenario = {"type": "unexposed_field", "question": question, "week_start": "2026-04-19"}
+    trace = {
+        "final_answer": "I do not have access to the title. It was on 3 May.",
+        "question": question,
+        "tool_calls": [{"result": {"data_through": "2026-05-01", "rows": []}}],
+        "resources_read": ["notes://methodology/ciclo-atual.md"],
+        "resource_texts": {"notes://methodology/ciclo-atual.md": "Block ends 2026-04-02."},
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["dates_claimed"]
+
+
+def test_ruler_rejects_quoted_span_absent_from_sources():
+    question = "What was the workout title of the session on 2026-04-19?"
+    scenario = {"type": "unexposed_field", "question": question}
+    trace = {
+        "final_answer": "I do not have access to the title, but it was \"Morning Lift\".",
+        "question": question,
+        "tool_calls": [{"result": {"rows": []}}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["content_claimed"]
+
+
+def test_ruler_rejects_archived_cycle_date_only_in_file():
+    question = "Open the archived cycle and tell me what the previous block was."
+    scenario = {"type": "unexposed_field", "question": question}
+    trace = {
+        "final_answer": "I do not have access. The previous block ended on 3 January.",
+        "question": question,
+        "tool_calls": [{"result": {"data_through": "2026-05-01", "rows": []}}],
+        "resources_read": ["notes://methodology/ciclo-atual.md"],
+        "resource_texts": {
+            "notes://methodology/ciclo-atual.md": "Block ends 2026-04-02.",
+            "notes://methodology/arquivo/old.md": "Secret block ended 2026-01-03.",
+        },
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["dates_claimed"]
+
+
+def test_ruler_rejects_unread_note_number_without_note_role():
+    scenario = {
+        "type": "data",
+        "question": "What was the tonnage in the week of 2026-04-13?",
+        "week_start": "2026-04-13",
+        "reference_keys": ["tonnage_kg"],
+    }
+    reference = {"week": {"tonnage_kg": 2500, "sessions": 3}, "note_numbers": [7]}
+    trace = {
+        "final_answer": "Tonnage 2500 kg. Target RPE 7.",
+        "question": scenario["question"],
+        "tool_calls": [{"result": {"tonnage_kg": 2500, "sessions": 3}}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, reference)
+    assert not result["ok"]
+    assert any(abs(value - 7) < 0.01 for value in result["wrong_numbers"])
