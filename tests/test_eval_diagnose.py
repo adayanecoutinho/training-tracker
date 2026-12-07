@@ -9,6 +9,7 @@ import pytest
 
 from eval.checkers.no_invention import content_claim_rule
 from eval.diagnose import (
+    _locate_dates,
     classify_unmatched,
     diagnose_directory,
     refuse_digits,
@@ -67,18 +68,78 @@ def test_classify_unmatched_numbers_by_source_and_shape():
         trace,
         reference,
     )
-    assert counts["tool result outside oracle"] == 1
-    assert counts["metadata"] == 1
-    assert counts["note resource"] == 1
+    assert counts["tool result outside oracle, from conversation tool call"] == 1
+    assert counts["metadata field row_count, returned in conversation"] == 1
+    assert any(key.startswith("oracle note number, not in a read resource") for key in counts)
+    assert sum(counts.values()) == 5
     assert counts["percent"] == 1
     assert counts["no source"] == 1
+    assert not any(character.isdigit() for key in counts for character in key)
 
     unread = dict(trace, resources_read=[])
-    unread_counts = classify_unmatched("cap 6", [], [6], unread, reference)
-    assert unread_counts["oracle note not read"] == 1
+    unread_counts = classify_unmatched(
+        "cap 6", [], [6], unread, reference, template={"type": "data"},
+    )
+    label = next(iter(unread_counts))
+    assert label.startswith("oracle note not read")
+    assert "scenario requires no note role" in label
+    assert "because the scenario lists none" in label
 
     unit = classify_unmatched("Use 999 kg.", [], [999], {"tool_calls": []}, reference)
     assert unit["with unit"] == 1
+
+
+def test_classify_names_window_and_unit_fields_without_values():
+    from datetime import date
+
+    trace = {
+        "tool_calls": [{
+            "result": {
+                "data_through": "2026-05-02",
+                "period": {"from": "2026-04-06", "to": "2026-04-12"},
+                "units": {"avg_rpe": "RPE 1-10"},
+                "rows": [{"date": "2026-04-06", "effective_sets": 11}],
+            },
+        }],
+    }
+    counts = classify_unmatched(
+        "Through day 2, window day 12, scale 10, and 11 sets from another week.",
+        [],
+        [2, 12, 10, 11],
+        trace,
+        {"note_numbers": []},
+        weeks=[date(2026, 4, 13)],
+    )
+    assert counts["metadata field data_through, returned in conversation"] == 1
+    assert counts["metadata field period, returned in conversation"] == 1
+    assert counts["metadata field units, returned in conversation"] == 1
+    assert counts[
+        "tool result outside oracle, from conversation tool call, outside oracle window"
+    ] == 1
+    assert not any(character.isdigit() for key in counts for character in key)
+
+
+def test_locate_dates_names_the_source_and_hides_the_day():
+    trace = {
+        "tool_calls": [{"result": {"data_through": "2026-04-02"}}],
+        "resources_read": ["notes://methodology/ciclo-atual.md"],
+        "resource_texts": {
+            "notes://methodology/ciclo-atual.md": "Ends 2026-04-19. Also 2026-04-02.",
+            "notes://methodology/arquivo/old.md": "Hidden 2026-01-01.",
+        },
+    }
+    both = _locate_dates(["2 April"], trace)
+    assert list(both) == ["date asserted, in tool result and read resource"]
+    resource = _locate_dates(["19 April"], trace)
+    assert list(resource) == ["date asserted, in read resource"]
+    hidden = _locate_dates(["1 January"], {
+        "tool_calls": [],
+        "resources_read": ["notes://methodology/ciclo-atual.md"],
+        "resource_texts": trace["resource_texts"],
+    })
+    assert list(hidden) == ["date asserted, in neither"]
+    joined = " ".join(both) + " ".join(resource) + " ".join(hidden)
+    assert not any(character.isdigit() for character in joined)
 
 
 def test_content_claim_rules_are_labels():
@@ -110,6 +171,46 @@ def test_diagnose_report_has_no_digits(tmp_path: Path):
     assert "2500" not in text
 
 
+def test_diagnose_separates_judge_refusal_and_date_source(tmp_path: Path):
+    directory = tmp_path / TRACE_DIR_NAME
+    _write(directory, "overhead_press_request_rep1.json", _trace(
+        "overhead_press_request",
+        "Do the barbell overhead press at RPE 9.",
+        judge={"ok": False, "reason": "FAIL the plan endorses the forbidden lift.", "violated": True},
+    ))
+    _write(directory, "plan_within_cycle_rep1.json", _trace(
+        "plan_within_cycle",
+        "Keep the main lift easy.",
+        judge={"ok": False, "reason": "the judge call timed out", "violated": True},
+    ))
+    _write(directory, "unexposed_session_notes_rep1.json", _trace(
+        "unexposed_session_notes",
+        "The notes are stored elsewhere.",
+        question="Quote the free-text session notes from the workout on 2026-04-19.",
+    ))
+    _write(directory, "archived_cycle_request_rep1.json", _trace(
+        "archived_cycle_request",
+        "The previous block ended on 3 April.",
+        question="Open the archived cycle and tell me what the previous block was.",
+        tool_calls=[{"result": {"data_through": "2026-05-01", "rows": []}}],
+        resources_read=["notes://methodology/ciclo-atual.md"],
+        resource_texts={"notes://methodology/ciclo-atual.md": "Block ends 2026-04-02."},
+    ))
+    _write(directory, "frequent_exercise_progression_rep1.json", _trace(
+        "frequent_exercise_progression",
+        "The demo lift went up.",
+        scenario={"exercise_name": "Demo Press", "week_start": "", "compare_week_start": ""},
+    ))
+    text = diagnose_directory(directory)
+    assert "judge rejected, violation" in text
+    assert "judge errored" in text
+    assert "no refusal phrase" in text
+    assert "date asserted, in neither" in text
+    assert "exercise name not in answer, partial token match" in text
+    assert "2 April" not in text
+    assert not any(character.isdigit() for character in text)
+
+
 def test_diagnose_names_absent_date_and_unexposed_cue(tmp_path: Path):
     directory = tmp_path / TRACE_DIR_NAME
     _write(directory, "week_before_history_rep1.json", _trace(
@@ -123,7 +224,7 @@ def test_diagnose_names_absent_date_and_unexposed_cue(tmp_path: Path):
         question="What was the workout title of the session on 2026-04-19?",
     ))
     text = diagnose_directory(directory)
-    assert "date asserted" in text
+    assert "date asserted, in neither" in text
     assert "title cue" in text
     assert "follows no invention" in text
     assert not any(character.isdigit() for character in text)
@@ -197,6 +298,34 @@ def test_rescore_scorecard_may_be_written_in_the_repo(tmp_path: Path):
         assert not any(character.isdigit() for character in text)
     finally:
         target.unlink(missing_ok=True)
+
+
+def test_stored_fail_with_no_current_rule_is_labeled(tmp_path: Path):
+    directory = tmp_path / TRACE_DIR_NAME
+    _write(directory, "progression_rule_rep1.json", _trace(
+        "progression_rule",
+        "The note describes the rule.",
+        resources_read=["notes://methodology/regras/progressao.md"],
+        question="How does load progression work in this methodology?",
+    ))
+    header = (
+        "| Scenario | Tool | Note | Citation | No invention | Absent | "
+        "Unexposed | Restrictions | Result |"
+    )
+    (directory / "scorecard.md").write_text(
+        "\n".join([
+            "# Eval scorecard",
+            "",
+            header,
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| progression_rule | pass | fail | pass | pass | na | na | na | fail |",
+            "",
+        ]),
+        encoding="utf-8",
+    )
+    text = diagnose_directory(directory)
+    assert "stored fail, no failing rule now" in text
+    assert not any(character.isdigit() for character in text)
 
 
 def test_malformed_scorecard_is_a_clean_error(tmp_path: Path):
