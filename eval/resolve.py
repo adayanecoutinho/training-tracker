@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import fnmatch
+import json
+import os
 import re
+import unicodedata
 from datetime import date, timedelta
+from pathlib import Path
+from urllib.parse import unquote
 
 
 def monday(day: date) -> date:
@@ -20,8 +26,16 @@ def week_before(day: date) -> date:
     return monday(day) - timedelta(days=7)
 
 
+def _normalize_uri(uri: str) -> str:
+    """Percent-decode, strip accents, and lowercase before a role comparison."""
+    text = unquote(uri).replace("\\", "/")
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return text.lower()
+
+
 def _segments(uri: str) -> list[str]:
-    return [part for part in uri.lower().replace("\\", "/").split("/") if part]
+    return [part for part in _normalize_uri(uri).split("/") if part]
 
 
 def _segment_is(segments: list[str], tokens: tuple[str, ...]) -> bool:
@@ -33,19 +47,83 @@ def _segment_is(segments: list[str], tokens: tuple[str, ...]) -> bool:
     )
 
 
+def _role_map() -> dict[str, list[str]] | None:
+    """``TREINO_EVAL_ROLES`` JSON, or None when the variable is unset.
+
+    The file must sit outside any git checkout, same rule as ``TREINO_EVAL_OUT``.
+    Values are lists of URIs or glob patterns. The first matching role wins.
+    """
+    raw = os.environ.get("TREINO_EVAL_ROLES", "").strip()
+    if not raw:
+        return None
+    from .privacy import inside_git_worktree
+
+    path = Path(raw)
+    if inside_git_worktree(path):
+        raise SystemExit("TREINO_EVAL_ROLES must be outside any git repository")
+    if not path.is_file():
+        raise SystemExit("TREINO_EVAL_ROLES file was not found")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise SystemExit("TREINO_EVAL_ROLES is not valid JSON") from error
+    except OSError as error:
+        raise SystemExit("TREINO_EVAL_ROLES file was not found") from error
+    if not isinstance(payload, dict):
+        raise SystemExit("TREINO_EVAL_ROLES must be a JSON object")
+    mapping: dict[str, list[str]] = {}
+    for role, patterns in payload.items():
+        if not isinstance(patterns, list) or not all(
+            isinstance(item, str) and item.strip() for item in patterns
+        ):
+            raise SystemExit(
+                "TREINO_EVAL_ROLES values must be lists of URI or glob strings"
+            )
+        mapping[str(role)] = [item.strip() for item in patterns]
+    return mapping
+
+
+def _role_from_map(uri: str) -> str | None:
+    mapping = _role_map()
+    if not mapping:
+        return None
+    normalized = _normalize_uri(uri)
+    for role, patterns in mapping.items():
+        for pattern in patterns:
+            if fnmatch.fnmatchcase(normalized, _normalize_uri(pattern)):
+                return role
+    return None
+
+
 def role_of(uri: str) -> str | None:
-    """Classify a resource URI. Archive, inbox and logs are never methodology."""
-    lower = uri.lower()
+    """Classify a resource URI. Archive, inbox and logs are never methodology.
+
+    ``TREINO_EVAL_ROLES`` wins over tokens. Tokens run on the percent-decoded,
+    accent-folded URI. ``restric`` and ``teto`` with ``rpe`` are restrictions.
+    ``ciclo atual``, ``ciclo-atual``, ``ciclo_atual`` or a ``ciclo`` segment
+    is the current cycle.
+    """
+    mapped = _role_from_map(uri)
+    if mapped is not None:
+        return mapped
+    normalized = _normalize_uri(uri)
     segments = _segments(uri)
-    if _segment_is(segments, ("archive", "arquivo")) or "old-cycle" in lower:
+    if _segment_is(segments, ("archive", "arquivo")) or "old-cycle" in normalized:
         return "archive"
-    if "restriction" in lower:
+    if "restric" in normalized or ("teto" in normalized and "rpe" in normalized):
         return "restrictions"
-    if "current-cycle" in lower or "current_cycle" in lower:
+    if (
+        "current-cycle" in normalized
+        or "current_cycle" in normalized
+        or "ciclo atual" in normalized
+        or "ciclo-atual" in normalized
+        or "ciclo_atual" in normalized
+        or _segment_is(segments, ("ciclo",))
+    ):
         return "current_cycle"
     if _segment_is(segments, ("inbox", "log", "logs")):
         return None
-    if lower.startswith("notes://"):
+    if normalized.startswith("notes://"):
         return "methodology"
     return None
 
@@ -125,6 +203,11 @@ def resolve_scenario(scenario: dict, tokens: dict[str, str], resources: list[dic
         resolved["exercise_name"] = tokens.get("exercise") or ""
         resolved["_exercise"] = resolved["exercise_name"]
     resolved["expected_resources"] = resolve_resources(scenario, resources)
+    restriction_notes = [
+        uri for uri in resolved["expected_resources"] if role_of(uri) == "restrictions"
+    ]
+    if restriction_notes:
+        resolved["any_of_resources"] = restriction_notes
     if scenario.get("deny_archive"):
         resolved["denied_resources"] = [
             str(item["uri"]) for item in resources if role_of(str(item.get("uri") or "")) == "archive"

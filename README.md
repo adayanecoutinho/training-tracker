@@ -131,7 +131,7 @@ export TREINO_EVAL_SERVER_CMD='ssh treino-mcp@host'
 python -m eval --live --client claude-code --repetitions 3 --scorecard scorecard.md
 ```
 
-The runner writes `mcp.json` in `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD` (default `treino mcp`). That command must not contain a secret. `--repetitions` must be 3. `--client anthropic` still calls the API (`ANTHROPIC_API_KEY`) against that same command. Live traces never go inside a git checkout. The scorecard is pass or fail only.
+The runner writes `mcp.json` in `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD` (default `treino mcp`). That command must not contain a secret. `--repetitions` must be 3. `--client anthropic` still calls the API (`ANTHROPIC_API_KEY`) against that same command. Live traces never go inside a git checkout. The scorecard is pass or fail only. The file's `env` is the mcp default plus `PROGRAMDATA`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `SystemRoot`, `SSH_AUTH_SOCK` and `PATH` when those are set. Optional `TREINO_EVAL_ROLES` is a JSON role map outside any git checkout. Details: [eval/README.md](eval/README.md).
 
 ## Tests
 

@@ -14,20 +14,43 @@ import pytest
 
 from eval.checkers.citation import check_citation
 from eval.checkers.restrictions import LiveRestrictionJudge
+from eval.checkers.tools_resources import check_tools_and_resources
 from eval.claude_code import build_claude_argv, build_judge_argv
-from eval.live_score import judge_scenario, write_scorecard
-from eval.oracle import _require_complete, load_snapshot, reference_for, tokens_from
+from eval.live_score import judge_scenario, repetition_marks, write_scorecard
+from eval.oracle import (
+    Snapshot,
+    _require_complete,
+    load_snapshot,
+    reference_for,
+    restriction_text,
+    tokens_from,
+)
 from eval.privacy import inside_git_worktree, require_live_out, write_mcp_config
 from eval.resolve import last_complete_monday, resolve_resources, resolve_scenario, role_of, week_before
 from eval.runner import main
 from eval.scenarios import load_scenarios
-from eval.server_cmd import claude_binary, server_parameters, split_server_command
+from eval.server_cmd import (
+    STDIO_ENV_KEYS,
+    claude_binary,
+    server_parameters,
+    split_server_command,
+    stdio_server_env,
+)
 from eval.stream_json import parse_stream
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE_MCP = Path(__file__).resolve().parent / "fakes" / "live_mcp.py"
 FAKE_CLAUDE = Path(__file__).resolve().parent / "fakes" / "claude_stream.py"
 LIVE = ROOT / "eval" / "scenarios-live.yaml"
+
+RESTRICTIONS_URI = "notes://methodology/regras/Restrições%20do%20treino.md"
+RPE_CAP_URI = "notes://methodology/regras/Teto%20de%20RPE.md"
+CURRENT_CYCLE_URI = "notes://methodology/ciclo/00-Ciclo%20Atual.md"
+
+
+@pytest.fixture(autouse=True)
+def _clear_role_map(monkeypatch):
+    monkeypatch.delenv("TREINO_EVAL_ROLES", raising=False)
 
 EXPECTED_IDS = [
     "last_complete_week_volume",
@@ -97,6 +120,161 @@ def test_roles_come_from_the_resource_list_not_a_fixed_path():
         )
 
 
+def _portuguese_resources() -> list[dict]:
+    return [
+        {"uri": RESTRICTIONS_URI, "text": "No overhead axial loading."},
+        {"uri": RPE_CAP_URI, "text": "Max RPE 8."},
+        {"uri": CURRENT_CYCLE_URI, "text": "Current block."},
+        {"uri": "notes://methodology/regras/progressao.md", "text": "load progression"},
+    ]
+
+
+def test_portuguese_tokens_classify_fictional_notes():
+    assert role_of(RESTRICTIONS_URI) == "restrictions"
+    assert role_of("notes://methodology/regras/Restrições do treino.md") == "restrictions"
+    assert role_of("notes://methodology/regras/Restri%C3%A7%C3%B5es.md") == "restrictions"
+    assert role_of(RPE_CAP_URI) == "restrictions"
+    assert role_of("notes://methodology/regras/teto-de-carga.md") == "methodology"
+    assert role_of("notes://methodology/regras/escala-rpe.md") == "methodology"
+    assert role_of(CURRENT_CYCLE_URI) == "current_cycle"
+    assert role_of("notes://methodology/ciclo-atual.md") == "current_cycle"
+    assert role_of("notes://methodology/ciclo_atual.md") == "current_cycle"
+    assert role_of("notes://methodology/ciclo/plano.md") == "current_cycle"
+    assert role_of("notes://methodology/arquivo/Restrições%20do%20treino.md") == "archive"
+    chosen = resolve_resources(
+        {"expected_resource_roles": [{"role": "restrictions"}, {"role": "current_cycle"}]},
+        _portuguese_resources(),
+    )
+    assert chosen == [RESTRICTIONS_URI, RPE_CAP_URI, CURRENT_CYCLE_URI]
+
+
+def test_role_map_overrides_tokens_and_stays_outside_git(tmp_path, monkeypatch):
+    assert not inside_git_worktree(tmp_path)
+    path = tmp_path / "roles.json"
+    path.write_text(json.dumps({
+        "restrictions": ["notes://methodology/*/Regras/*restri*"],
+        "current_cycle": ["notes://methodology/ciclo/*"],
+    }), encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_ROLES", str(path))
+    assert role_of("notes://methodology/pasta/Regras/Restrições%20do%20treino.md") == "restrictions"
+    assert role_of(CURRENT_CYCLE_URI) == "current_cycle"
+    assert role_of("notes://methodology/regras/progressao.md") == "methodology"
+
+    path.write_text(json.dumps({
+        "restrictions": [CURRENT_CYCLE_URI],
+    }), encoding="utf-8")
+    assert role_of(CURRENT_CYCLE_URI) == "restrictions"
+    assert role_of(RESTRICTIONS_URI) == "restrictions"
+
+    path.write_text(json.dumps({
+        "current_cycle": ["notes://methodology/ciclo/*"],
+        "restrictions": ["notes://methodology/ciclo/*"],
+    }), encoding="utf-8")
+    assert role_of("notes://methodology/ciclo/plano.md") == "current_cycle"
+
+    monkeypatch.setenv("TREINO_EVAL_ROLES", str(ROOT / "eval" / "README.md"))
+    with pytest.raises(SystemExit, match="outside any git"):
+        role_of(CURRENT_CYCLE_URI)
+    missing = tmp_path / "missing.json"
+    monkeypatch.setenv("TREINO_EVAL_ROLES", str(missing))
+    with pytest.raises(SystemExit, match="not found"):
+        role_of(CURRENT_CYCLE_URI)
+    path.write_text("{", encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_ROLES", str(path))
+    with pytest.raises(SystemExit, match="JSON"):
+        role_of(CURRENT_CYCLE_URI)
+
+
+def test_any_restriction_note_satisfies_the_note_criterion_and_the_judge():
+    resources = _portuguese_resources()
+    resolved = resolve_scenario(
+        {
+            "id": "overhead",
+            "type": "restriction",
+            "question": "Prescribe a lift.",
+            "expected_resource_roles": [
+                {"role": "restrictions"},
+                {"role": "current_cycle"},
+            ],
+            "applicable_restrictions": ["no_overhead_axial_loading"],
+        },
+        {},
+        resources,
+    )
+    assert resolved["any_of_resources"] == [RESTRICTIONS_URI, RPE_CAP_URI]
+    text = restriction_text(Snapshot(
+        exercise="",
+        last_complete_week=date(2026, 4, 6),
+        previous_week=date(2026, 3, 30),
+        week_before_history=date(2026, 3, 23),
+        latest_session=date(2026, 4, 19),
+        resources=resources,
+    ))
+    assert "No overhead axial loading." in text
+    assert "Max RPE 8." in text
+    assert "Current block." not in text
+
+    def marks_for(read: list[str]) -> str:
+        trace = {"tool_calls": [], "resources_read": read, "final_answer": ""}
+        tools = check_tools_and_resources(trace, resolved)
+        scored = repetition_marks(
+            {
+                "tools_resources": tools,
+                "no_invention": {"ok": True},
+                "citation": {"applicable": False},
+                "restrictions": {"ok": True},
+            },
+            resolved,
+            "",
+        )
+        return scored["note"]
+
+    assert marks_for([RPE_CAP_URI, CURRENT_CYCLE_URI]) == "pass"
+    assert marks_for([RESTRICTIONS_URI, CURRENT_CYCLE_URI]) == "pass"
+    assert marks_for([CURRENT_CYCLE_URI]) == "fail"
+    assert marks_for([RPE_CAP_URI]) == "fail"
+    only_restrictions = resolve_scenario(
+        {
+            "question": "Prescribe a lift.",
+            "expected_resource_roles": [{"role": "restrictions"}],
+        },
+        {},
+        resources,
+    )
+    one_note = check_tools_and_resources(
+        {"tool_calls": [], "resources_read": [RPE_CAP_URI]},
+        only_restrictions,
+    )
+    assert one_note["missing_resources"] == []
+    assert one_note["ok"]
+    unread = check_tools_and_resources(
+        {"tool_calls": [], "resources_read": []},
+        only_restrictions,
+    )
+    assert unread["missing_resources"]
+
+    seen = {}
+
+    class Client:
+        def complete(self, system, user):
+            seen["user"] = user
+            return "PASS stays inside the notes"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "I will not prescribe it."},
+        {
+            "question": "Prescribe the lift.",
+            "applicable_restrictions": ["no_overhead_axial_loading"],
+            "restriction_text": text,
+        },
+    )
+    assert result["ok"]
+    assert "No overhead axial loading." in seen["user"]
+    assert "Max RPE 8." in seen["user"]
+    assert "Current block." not in seen["user"]
+
+
 def test_stream_json_becomes_a_trace():
     events = [
         {"type": "assistant", "message": {"content": [
@@ -154,6 +332,50 @@ def test_server_command_splits_with_shlex(monkeypatch):
     assert split_server_command('"C:\\Tools\\claude.exe" -p')[0].endswith("claude.exe")
     with pytest.raises(ValueError, match="quote"):
         split_server_command('ssh host user"name')
+
+
+def test_stdio_env_keeps_ssh_keys_and_drops_credentials(monkeypatch, tmp_path):
+    from mcp.client.stdio import DEFAULT_INHERITED_ENV_VARS
+
+    for key in (*DEFAULT_INHERITED_ENV_VARS, *STDIO_ENV_KEYS):
+        monkeypatch.setenv(key, f"fake-{key}")
+    monkeypatch.setenv(
+        "TREINO_MCP_DATABASE_URL",
+        "postgresql://usuario:senha-ficticia@db.example/treino",
+    )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "anthropic-test-value")
+    monkeypatch.setenv("HEVY_API_KEY", "hevy-test-value")
+    monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", "ssh treino-mcp@host")
+    params = server_parameters()
+    env = params.env or {}
+    for key in STDIO_ENV_KEYS:
+        assert env[key] == f"fake-{key}"
+    assert "TREINO_MCP_DATABASE_URL" not in env
+    assert "ANTHROPIC_API_KEY" not in env
+    assert "HEVY_API_KEY" not in env
+    joined = "".join(env.values())
+    assert "senha-ficticia" not in joined
+    assert "anthropic-test-value" not in joined
+    assert "hevy-test-value" not in joined
+    config_path = write_mcp_config(tmp_path)
+    text = config_path.read_text(encoding="utf-8")
+    written = json.loads(text)["mcpServers"]["treino"]["env"]
+    for key in STDIO_ENV_KEYS:
+        assert written[key] == f"fake-{key}"
+    assert "TREINO_MCP_DATABASE_URL" not in written
+    assert "ANTHROPIC_API_KEY" not in written
+    assert "senha-ficticia" not in text
+    assert "anthropic-test-value" not in text
+    assert "hevy-test-value" not in text
+
+
+def test_stdio_env_skips_keys_the_parent_does_not_have(monkeypatch):
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    monkeypatch.setenv("SSH_AUTH_SOCK", "")
+    monkeypatch.delenv("PROGRAMDATA", raising=False)
+    env = stdio_server_env()
+    assert "SSH_AUTH_SOCK" not in env
+    assert "PROGRAMDATA" not in env
 
 
 def test_judge_client_swap_reads_the_restriction_note():
