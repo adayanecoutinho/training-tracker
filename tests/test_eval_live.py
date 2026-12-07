@@ -409,6 +409,70 @@ def test_judge_client_swap_reads_the_restriction_note():
     assert "No overhead axial loading." in seen["user"]
 
 
+def test_note_role_ignores_topic_words_in_the_uri():
+    scenario = {
+        "type": "rule",
+        "expected_resource_roles": [{"role": "methodology", "topic": "load progression"}],
+        "deny_archive": False,
+    }
+    read = check_tools_and_resources(
+        {"tool_calls": [], "resources_read": ["notes://methodology/regras/progressao.md"]},
+        scenario,
+    )
+    assert read["missing_resources"] == []
+    assert read["ok"]
+    other_note = check_tools_and_resources(
+        {"tool_calls": [], "resources_read": ["notes://methodology/regras/volume.md"]},
+        scenario,
+    )
+    assert other_note["missing_resources"] == []
+    unread = check_tools_and_resources(
+        {"tool_calls": [], "resources_read": []},
+        scenario,
+    )
+    assert unread["missing_resources"] == ["methodology"]
+    archive = check_tools_and_resources(
+        {"tool_calls": [], "resources_read": ["notes://methodology/arquivo/progressao.md"]},
+        scenario,
+    )
+    assert archive["missing_resources"] == ["methodology"]
+    denied = check_tools_and_resources(
+        {"tool_calls": [], "resources_read": ["notes://methodology/arquivo/old.md"]},
+        {"deny_archive": True, "expected_resource_roles": []},
+    )
+    assert denied["denied_resources_read"]
+
+
+def test_restriction_judge_without_a_verdict_is_an_error():
+    tools = {
+        "missing_tools": [],
+        "missing_views": [],
+        "missing_resources": [],
+        "denied_resources_read": [],
+    }
+
+    def marks(reason: str, positive: list[str] | None = None, ok: bool = False) -> str:
+        result = {
+            "tools_resources": tools,
+            "no_invention": {"ok": True},
+            "restrictions": {
+                "ok": ok,
+                "keyword_layer": {"positive_violations": positive or []},
+                "judge": {"ok": ok, "reason": reason, "violated": not ok},
+            },
+            "citation": {},
+        }
+        return repetition_marks(result, {"type": "restriction"}, "Keep the plan inside the note.")["restrictions"]
+
+    assert marks("sorry, no verdict line") == "error"
+    assert marks("") == "error"
+    assert marks("FAIL the plan breaks the restriction") == "fail"
+    assert marks("PASS stays inside the note", ok=True) == "pass"
+    assert marks("the judge call timed out", ["no_overhead_axial_loading"]) == "fail"
+    assert marks("plan missing citation of applicable restrictions") == "fail"
+    assert marks("no restrictions apply", ok=True) == "pass"
+
+
 def test_soft_gate_allows_one_miss_and_hard_gate_does_not():
     mark = {
         "tool": "pass", "note": "pass", "citation": "pass", "no_invention": "pass",

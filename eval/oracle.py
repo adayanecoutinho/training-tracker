@@ -6,7 +6,6 @@ trace. The scorecard never receives them.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from dataclasses import dataclass, field
 from datetime import date, timedelta

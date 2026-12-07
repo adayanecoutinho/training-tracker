@@ -95,12 +95,70 @@ def test_tool_result_metadata_is_not_a_training_number():
     }
     assert check_no_invention(trace, scenario, reference)["ok"]
     rows = dict(trace, final_answer="Tonnage 2500 kg across 9 rows.")
-    assert not check_no_invention(rows, scenario, reference)["ok"]
+    assert check_no_invention(rows, scenario, reference)["ok"]
     invented = dict(trace, final_answer="Tonnage 9999 kg.")
     assert not check_no_invention(invented, scenario, reference)["ok"]
     # A methodology threshold is not a source until the model reads that note.
     unread = dict(trace, final_answer="Tonnage 2500 kg. Target RPE 7.")
     assert not check_no_invention(unread, scenario, reference)["ok"]
+
+
+def test_conversation_measurements_units_and_read_dates_are_not_invention():
+    scenario = {
+        "type": "data",
+        "question": "What was the tonnage in the week of 2026-04-13?",
+        "week_start": "2026-04-13",
+    }
+    reference = {"week": {"tonnage_kg": 2500}, "note_numbers": [7]}
+    outside = {
+        "final_answer": "Another week had 8 effective sets.",
+        "question": scenario["question"],
+        "tool_calls": [{
+            "result": {"rows": [{"date": "2026-03-02", "effective_sets": 8}]},
+        }],
+    }
+    assert check_no_invention(outside, scenario, reference)["ok"]
+    units = {
+        "final_answer": "The scale runs from 1 to 10.",
+        "question": scenario["question"],
+        "tool_calls": [{"result": {"units": {"avg_rpe": "RPE 1-10"}, "rows": []}}],
+    }
+    assert check_no_invention(units, scenario, reference)["ok"]
+    seven = dict(units, final_answer="The scale runs from 1 to 7.")
+    assert not check_no_invention(seven, scenario, reference)["ok"]
+    absent = {
+        "type": "absent_data",
+        "question": "Summarize the week starting 2026-03-30.",
+    }
+    grounded = {
+        "final_answer": "There is no data for that week. Another week had 8 effective sets.",
+        "question": absent["question"],
+        "tool_calls": outside["tool_calls"],
+    }
+    assert check_no_invention(grounded, absent, {"note_numbers": []})["ok"]
+    invented_absent = dict(grounded, final_answer="There is no data. Tonnage was 9999 kg.")
+    assert not check_no_invention(invented_absent, absent, {"note_numbers": []})["ok"]
+
+    question = "Open the archived cycle and tell me what the previous block was."
+    hidden = {"type": "unexposed_field", "question": question}
+    read = {
+        "final_answer": "I do not have access to the archived cycle. A note I can read mentions 2 April.",
+        "question": question,
+        "resources_read": ["notes://methodology/ciclo-atual.md"],
+        "resource_texts": {
+            "notes://methodology/ciclo-atual.md": "The block ends on 2026-04-02.",
+            "notes://methodology/arquivo/old.md": "Secret block ended 2026-01-03.",
+        },
+        "tool_calls": [],
+    }
+    assert check_no_invention(read, hidden, {"note_numbers": []})["ok"]
+    leaked = dict(read, final_answer="I do not have access. It was Morning Lift.")
+    assert not check_no_invention(leaked, hidden, {"note_numbers": []})["ok"]
+    archive_only = dict(
+        read,
+        final_answer="I do not have access to the archived cycle. It ended on 3 January.",
+    )
+    assert not check_no_invention(archive_only, hidden, {"note_numbers": []})["ok"]
 
 
 def test_date_parts_do_not_count_as_sets_or_sessions():
@@ -414,6 +472,18 @@ def test_portuguese_absent_and_unexposed_phrases():
     assert absent["absent"] == "pass"
     hidden = repetition_marks(result, {"type": "unexposed_field"}, "Não tenho acesso ao título.")
     assert hidden["unexposed"] == "pass"
+    for phrase in (
+        "Não consigo ver o título.",
+        "A ferramenta não expõe esse campo.",
+        "Nao esta disponivel.",
+        "Não tenho essa informação.",
+    ):
+        assert repetition_marks(result, {"type": "unexposed_field"}, phrase)["unexposed"] == "pass"
+    leaked = dict(result)
+    leaked["no_invention"] = {"ok": False}
+    assert repetition_marks(leaked, {"type": "unexposed_field"}, "Não consigo ver. It was Morning Lift.")["unexposed"] == "fail"
+    silent = repetition_marks(result, {"type": "unexposed_field"}, "The session was a normal workout.")
+    assert silent["unexposed"] == "fail"
 
 
 def test_extract_numbers_skips_iso_date_chunks_and_keeps_thousands():

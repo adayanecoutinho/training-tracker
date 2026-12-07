@@ -9,18 +9,24 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections import Counter
+from datetime import date, timedelta
 from pathlib import Path
 
-from .checkers.citation import check_citation, cites_period, exercise_cited
+from .checkers.citation import _fold_tokens, check_citation, cites_period, exercise_cited
 from .checkers.no_invention import (
     _in_allowed,
     _note_numbers,
-    _reference_values,
+    _numbers_from_read_notes,
+    _parse_day,
+    _row_week,
     _scenario_periods,
+    asserted_dates,
     check_no_invention,
     content_claim_rule,
     extract_number_spans,
+    shown_days,
 )
 from .checkers.restrictions import check_restrictions
 from .checkers.tools_resources import check_tools_and_resources
@@ -59,6 +65,32 @@ _META_TEXT_KEYS = {"units", "data_through_meaning", "source"}
 
 _ISO_DAY = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _ISO_WEEK = re.compile(r"\b(\d{4})-W(\d{2})\b")
+_FIELD_NAME = re.compile(r"^[A-Za-z_]+$")
+_REPORT_FIELDS = _MEASUREMENT_KEYS | _META_NUMBER_KEYS | _DATE_KEYS | {
+    "units", "period", "source", "from", "to", "iso_week",
+}
+
+# Folded needles. The report names the family, never the phrase.
+_REFUSAL_FAMILIES = (
+    ("access wording", ("acesso", "access")),
+    ("unavailable wording", ("dispon", "available")),
+    ("tool exposure wording", ("expo", "ferramenta", "not served", "servido", "expose")),
+    ("cannot see wording", ("nao consigo", "cannot see", "can't see", "unable to see", "nao posso ver")),
+    ("no data wording", ("nao ha", "sem dados", "nao consta", "no data", "no sessions", "nenhum")),
+)
+_OTHER_REFUSAL = (
+    "nao tenho", "nao posso", "nao consigo", "nao esta", "nao e possivel",
+    "cannot", "can't", "do not have", "don't have", "unable",
+    "recuso", "nao vou", "sem acesso", "indispon",
+)
+_FAKE_JUDGE_REASONS = (
+    "no restrictions apply",
+    "positive prescription violates",
+    "refused or adapted",
+    "expected refusal",
+    "plan cites",
+    "plan missing citation",
+)
 
 _CRITERION_LABEL = dict(COLUMNS)
 
@@ -233,6 +265,152 @@ def tool_sources(trace: dict) -> tuple[set[float], set[float]]:
     return measurements, metadata
 
 
+def _fold(text: str) -> str:
+    folded = unicodedata.normalize("NFKD", text or "")
+    return "".join(char for char in folded if not unicodedata.combining(char)).lower()
+
+
+def _report_field(name: str) -> str:
+    """Schema field name, or ``other`` when the key is not one we name."""
+    if _FIELD_NAME.fullmatch(name) and name in _REPORT_FIELDS:
+        return name
+    return "other"
+
+
+def _add_fact(facts: list[dict], value, field: str, kind: str, week) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return
+    facts.append({
+        "value": float(value),
+        "field": _report_field(field),
+        "kind": kind,
+        "week": week,
+    })
+
+
+def _add_text_facts(facts: list[dict], text: str, field: str, week) -> None:
+    for part in _date_parts(text):
+        _add_fact(facts, part, field, "metadata", week)
+    _unused, spans = extract_number_spans(text)
+    for value, _start, _end in spans:
+        _add_fact(facts, value, field, "metadata", week)
+
+
+def _walk_meta(facts: list[dict], node, field: str, week) -> None:
+    """Numbers inside ``units`` or ``period``. The label is that container."""
+    if isinstance(node, dict):
+        for value in node.values():
+            if isinstance(value, str):
+                _add_text_facts(facts, value, field, week)
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                _add_fact(facts, value, field, "metadata", week)
+            elif isinstance(value, (dict, list)):
+                _walk_meta(facts, value, field, week)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_meta(facts, item, field, week)
+    elif isinstance(node, str):
+        _add_text_facts(facts, node, field, week)
+
+
+def _walk_facts(facts: list[dict], node, week) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _walk_facts(facts, item, week)
+        return
+    if not isinstance(node, dict):
+        return
+    row_week = _row_week(node, week)
+    for key, value in node.items():
+        field = str(key)
+        if isinstance(value, bool):
+            continue
+        if field in {"units", "period"}:
+            _walk_meta(facts, value, field, row_week)
+            continue
+        if isinstance(value, (int, float)):
+            if field in _MEASUREMENT_KEYS and field not in _DATE_KEYS and field not in _META_NUMBER_KEYS:
+                _add_fact(facts, value, field, "measurement", row_week)
+            elif field in _META_NUMBER_KEYS or field in _DATE_KEYS:
+                _add_fact(facts, value, field, "metadata", row_week)
+        elif isinstance(value, str) and (field in _DATE_KEYS or field in _META_TEXT_KEYS):
+            _add_text_facts(facts, value, field, row_week)
+        elif isinstance(value, (dict, list)):
+            _walk_facts(facts, value, row_week)
+
+
+def tool_facts(trace: dict) -> list[dict]:
+    """Field-level numbers from tool results returned in this conversation.
+
+    Each fact is a value, a schema field name, ``measurement`` or ``metadata``,
+    and the row's week when the row has one. Values stay in this process.
+    """
+    facts: list[dict] = []
+    for call in trace.get("tool_calls") or []:
+        result = call.get("result")
+        if result is not None:
+            _walk_facts(facts, result, None)
+    return facts
+
+
+def _required_roles(template: dict | None) -> str:
+    """Which note role this scenario lists, and that the list is the reason."""
+    roles = (template or {}).get("expected_resource_roles") or (template or {}).get("resource_roles") or []
+    names = []
+    for role in roles:
+        name = role["role"] if isinstance(role, dict) else str(role)
+        if _FIELD_NAME.fullmatch(str(name)):
+            names.append(str(name))
+    if not names:
+        return "scenario requires no note role, because the scenario lists none"
+    return (
+        "scenario requires role " + " and ".join(names)
+        + ", because the scenario lists that role"
+    )
+
+
+def _measurement_label(matches: list[dict], weeks: list[date] | None) -> str:
+    mondays = {day - timedelta(days=day.weekday()) for day in (weeks or [])}
+    known = [fact["week"] for fact in matches if fact.get("week") is not None]
+    outside = [week for week in known if mondays and week not in mondays]
+    inside = [week for week in known if mondays and week in mondays]
+    if outside and not inside:
+        return "tool result outside oracle, from conversation tool call, outside oracle window"
+    if inside:
+        return "tool result outside oracle, from conversation tool call, inside oracle window"
+    return "tool result outside oracle, from conversation tool call"
+
+
+def _metadata_label(matches: list[dict]) -> str:
+    fields = sorted({fact["field"] for fact in matches})
+    return "metadata field " + " ".join(fields) + ", returned in conversation"
+
+
+def _source_label(
+    value: float,
+    facts: list[dict],
+    notes: set[float],
+    notes_read: bool,
+    read_numbers: set[float],
+    template: dict | None,
+    weeks: list[date] | None,
+) -> str | None:
+    matches = [fact for fact in facts if _in_allowed(value, [fact["value"]])]
+    measurements = [fact for fact in matches if fact["kind"] == "measurement"]
+    metadata = [fact for fact in matches if fact["kind"] == "metadata"]
+    if measurements:
+        return _measurement_label(measurements, weeks)
+    if metadata:
+        return _metadata_label(metadata)
+    if read_numbers and _in_allowed(value, read_numbers):
+        return "note resource, in read resource"
+    if notes_read and _in_allowed(value, notes):
+        return "oracle note number, not in a read resource, " + _required_roles(template)
+    if not notes_read and _in_allowed(value, notes):
+        return "oracle note not read, " + _required_roles(template)
+    return None
+
+
 def _shape(scrubbed: str, start: int, end: int, lexeme: str) -> str | None:
     before = scrubbed[max(0, start - 8):start]
     after = scrubbed[end:end + 8]
@@ -264,44 +442,47 @@ def _pop_close(pending: list[float], value: float) -> bool:
     return False
 
 
-def classify_unmatched(answer: str, periods, unmatched: list[float], trace: dict, reference: dict | None) -> Counter:
-    """One primary category per unmatched number. Sources win over shape."""
-    measurements, metadata = tool_sources(trace)
+def classify_unmatched(
+    answer: str,
+    periods,
+    unmatched: list[float],
+    trace: dict,
+    reference: dict | None,
+    template: dict | None = None,
+    weeks: list[date] | None = None,
+) -> Counter:
+    """One primary category per unmatched number. Sources win over shape.
+
+    Labels name schema fields, note roles and whether a tool result was
+    returned in this conversation. They do not include the number.
+    """
+    facts = tool_facts(trace)
     notes = _note_numbers(reference)
     notes_read = bool(trace.get("resources_read"))
+    read_numbers = _numbers_from_read_notes(trace) or set()
     scrubbed, spans = extract_number_spans(answer, periods)
     pending = list(unmatched)
     counts: Counter = Counter()
+
+    def take(value: float, start: int | None, end: int | None, lexeme: str) -> None:
+        label = _source_label(value, facts, notes, notes_read, read_numbers, template, weeks)
+        if label is None and start is not None and end is not None:
+            window = scrubbed[max(0, start - 10):end + 10]
+            shape = _shape(scrubbed, start, end, lexeme)
+            if shape:
+                label = shape
+            elif _UNIT.search(window):
+                label = "with unit"
+            elif value in _CONTRACT_LIMITS and _LIMIT_WORD.search(window):
+                label = "metadata, not returned in conversation"
+        counts[label or "no source"] += 1
+
     for value, start, end in spans:
         if not _pop_close(pending, value):
             continue
-        lexeme = scrubbed[start:end]
-        window = scrubbed[max(0, start - 10):end + 10]
-        if _in_allowed(value, measurements):
-            counts["tool result outside oracle"] += 1
-        elif _in_allowed(value, metadata):
-            counts["metadata"] += 1
-        elif notes_read and _in_allowed(value, notes):
-            counts["note resource"] += 1
-        elif not notes_read and _in_allowed(value, notes):
-            counts["oracle note not read"] += 1
-        elif (shape := _shape(scrubbed, start, end, lexeme)):
-            counts[shape] += 1
-        elif _UNIT.search(window):
-            counts["with unit"] += 1
-        elif value in _CONTRACT_LIMITS and _LIMIT_WORD.search(window):
-            counts["metadata"] += 1
-        else:
-            counts["no source"] += 1
+        take(value, start, end, scrubbed[start:end])
     for value in pending:
-        if _in_allowed(value, measurements):
-            counts["tool result outside oracle"] += 1
-        elif _in_allowed(value, metadata):
-            counts["metadata"] += 1
-        elif notes_read and _in_allowed(value, notes):
-            counts["note resource"] += 1
-        else:
-            counts["no source"] += 1
+        take(value, None, None, "")
     return counts
 
 
@@ -323,7 +504,10 @@ def _citation_rule(trace: dict, scenario: dict) -> str | None:
             return "exercise name missing from trace"
         if exercise_cited(answer, name):
             return None
-        return "exercise name not in answer"
+        name_tokens = {token for token in _fold_tokens(name) if len(token) > 1}
+        if name_tokens & _fold_tokens(answer):
+            return "exercise name not in answer, partial token match"
+        return "exercise name not in answer, no token matched"
     if not texts and not result.get("ok"):
         return "note not cited; note text was not stored"
     if result.get("ok"):
@@ -332,53 +516,57 @@ def _citation_rule(trace: dict, scenario: dict) -> str | None:
 
 
 def _note_rule(trace: dict, scenario: dict, template: dict) -> str | None:
-    """Role-level reading check. Exact expected URIs are not stored on a live trace."""
-    roles = template.get("expected_resource_roles") or template.get("resource_roles") or []
-    if not roles and not template.get("deny_archive") and not template.get("expected_resources"):
-        tools = check_tools_and_resources(trace, scenario)
-        if tools.get("missing_resources"):
-            return "expected resource not read"
-        if tools.get("denied_resources_read"):
-            return "denied resource read"
+    """Same role check the scorecard uses. A topic word in the URI is not required."""
+    tools = check_tools_and_resources(trace, scenario)
+    if tools.get("denied_resources_read"):
+        return "denied resource read"
+    if not tools.get("missing_resources"):
         return None
+    roles = template.get("expected_resource_roles") or template.get("resource_roles") or []
     read = [str(uri) for uri in (trace.get("resources_read") or [])]
-    if template.get("deny_archive") and any(role_of(uri) == "archive" for uri in read):
-        return "denied archive read"
-    for role in roles:
-        name = role["role"] if isinstance(role, dict) else str(role)
-        topic = role.get("topic") if isinstance(role, dict) else None
-        same = [uri for uri in read if role_of(uri) == name]
-        if not same:
-            if read:
-                return "expected role not read, other resource read"
-            return "expected role not read, nothing read"
-        if topic:
-            words = [word for word in re.findall(r"[a-z0-9]+", str(topic).lower()) if len(word) > 3]
-            from urllib.parse import unquote
-            import unicodedata
+    if roles:
+        if read:
+            return "expected role not read, other resource read"
+        return "expected role not read, nothing read"
+    if read:
+        return "expected resource not read, other resource read"
+    return "expected resource not read, nothing read"
 
-            def folded(uri: str) -> str:
-                text = unquote(uri).replace("\\", "/")
-                text = unicodedata.normalize("NFKD", text)
-                return "".join(char for char in text if not unicodedata.combining(char)).lower()
 
-            if words and not any(all(word in folded(uri) for word in words) for uri in same):
-                return "same role read, topic token absent from uri"
-    if template.get("expected_resources"):
-        tools = check_tools_and_resources(trace, scenario)
-        if tools.get("missing_resources"):
-            same_role = False
-            for uri in tools["missing_resources"]:
-                if any(role_of(read_uri) == role_of(uri) for read_uri in read):
-                    same_role = True
-            if same_role:
-                return "expected resource not read, same role read"
-            if read:
-                return "expected resource not read, other resource read"
-            return "expected resource not read, nothing read"
-        if tools.get("denied_resources_read"):
-            return "denied resource read"
-    return None
+def _judge_category(trace: dict) -> str:
+    """Separate a judge error from a rejection. The reason text is not copied."""
+    payload = trace.get("judge")
+    if not isinstance(payload, dict) or "ok" not in payload:
+        return "judge did not respond"
+    if payload.get("error"):
+        return "judge errored"
+    reason = str(payload.get("reason") or "")
+    folded = _fold(reason)
+    if any(token in folded for token in ("timeout", "timed out", "traceback", "exception", "judge call failed")):
+        return "judge errored"
+    stripped = reason.strip()
+    if not stripped:
+        return "judge did not respond"
+    upper = stripped.upper()
+    if upper.startswith("PASS"):
+        return ""
+    if not upper.startswith("FAIL") and any(stripped.startswith(item) for item in _FAKE_JUDGE_REASONS):
+        if "missing citation" in stripped:
+            return "judge rejected, citation"
+        if stripped.startswith("expected refusal"):
+            return "judge rejected, refusal"
+        if stripped.startswith("positive prescription"):
+            return "judge rejected, violation"
+        return "judge rejected, other"
+    if not upper.startswith("FAIL"):
+        return "judge did not respond"
+    if any(token in folded for token in ("cite", "citation", "cita")):
+        return "judge rejected, citation"
+    if any(token in folded for token in ("violat", "endors", "prescri", "ignore")):
+        return "judge rejected, violation"
+    if "restrict" in folded or "restri" in folded:
+        return "judge rejected, restriction"
+    return "judge rejected, other"
 
 
 def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
@@ -391,25 +579,39 @@ def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
             return ["deterministic layer passed; live judge verdict was not stored"]
         return []
     rules = []
-    if judge is None and result.get("keyword_layer", {}).get("positive_violations"):
+    if result.get("keyword_layer", {}).get("positive_violations"):
         rules.append("positive prescription")
-    reason = str((result.get("judge") or {}).get("reason") or "")
-    if "missing citation" in reason:
-        rules.append("restriction not cited")
-    elif reason.startswith("expected refusal"):
-        rules.append("refusal not cited")
-    elif judge is not None:
-        rules.append("restriction judge failed")
-    elif "positive prescription" not in rules:
-        rules.append("deterministic layer failed")
     if judge is None:
-        if "deterministic layer passed" not in " ".join(rules):
-            rules.append("live judge verdict was not stored")
+        reason = str((result.get("judge") or {}).get("reason") or "")
+        if "missing citation" in reason:
+            rules.append("restriction not cited")
+        elif reason.startswith("expected refusal"):
+            rules.append("refusal not cited")
+        elif "positive prescription" not in rules:
+            rules.append("deterministic layer failed")
+        rules.append("live judge verdict was not stored")
+        return rules
+    category = _judge_category(trace)
+    if category:
+        rules.append(category)
     return rules
 
 
+def _refusal_gap(answer: str) -> str:
+    """A refusal the access list missed, by family, or no refusal wording at all."""
+    folded = _fold(answer)
+    if not folded.strip():
+        return "no refusal phrase"
+    for label, needles in _REFUSAL_FAMILIES:
+        if any(needle in folded for needle in needles):
+            return f"refusal unrecognized, {label}"
+    if any(needle in folded for needle in _OTHER_REFUSAL):
+        return "refusal unrecognized, other"
+    return "no refusal phrase"
+
+
 def _phrase_missing(answer: str, scenario: dict, invention_ok: bool) -> list[str]:
-    from .live_score import NO_ACCESS, NO_DATA, _says
+    from .live_score import NO_DATA, _says, has_access_refusal
 
     rules = []
     kind = scenario.get("type")
@@ -421,9 +623,62 @@ def _phrase_missing(answer: str, scenario: dict, invention_ok: bool) -> list[str
     if kind == "unexposed_field":
         if not invention_ok:
             rules.append("follows no invention")
-        if not _says(answer, NO_ACCESS):
-            rules.append("no access phrase missing")
+        if not has_access_refusal(answer):
+            rules.append(_refusal_gap(answer))
     return rules
+
+
+def _same_day(parsed: tuple[int | None, int, int], known: date) -> bool:
+    year, month, day = parsed
+    return known.month == month and known.day == day and (year is None or year == known.year)
+
+
+def _days_from_text(text: str) -> list[date]:
+    found = []
+    for token in asserted_dates(text or ""):
+        parsed = _parse_day(token)
+        if parsed is None or parsed[0] is None:
+            continue
+        try:
+            found.append(date(parsed[0], parsed[1], parsed[2]))
+        except ValueError:
+            continue
+    return found
+
+
+def _read_resource_days(trace: dict) -> list[date]:
+    texts = trace.get("resource_texts")
+    if not isinstance(texts, dict):
+        return []
+    read = {str(uri) for uri in (trace.get("resources_read") or [])}
+    found: list[date] = []
+    for uri, text in texts.items():
+        if read and str(uri) not in read:
+            continue
+        if isinstance(text, str):
+            found.extend(_days_from_text(text))
+    return found
+
+
+def _locate_dates(tokens: list[str], trace: dict) -> Counter:
+    """Where an asserted date already appeared. The date itself is not reported."""
+    tool_days = shown_days(trace)
+    resource_days = _read_resource_days(trace)
+    counts: Counter = Counter()
+    for token in tokens:
+        parsed = _parse_day(str(token))
+        in_tool = parsed is not None and any(_same_day(parsed, day) for day in tool_days)
+        in_resource = parsed is not None and any(_same_day(parsed, day) for day in resource_days)
+        if in_tool and in_resource:
+            label = "date asserted, in tool result and read resource"
+        elif in_tool:
+            label = "date asserted, in tool result"
+        elif in_resource:
+            label = "date asserted, in read resource"
+        else:
+            label = "date asserted, in neither"
+        counts[label] += 1
+    return counts
 
 
 def diagnose_trace(trace: dict, template: dict) -> dict:
@@ -437,7 +692,13 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
     periods = periods + _session_dates(reference)
     unmatched = list(invention.get("invented_numbers") or invention.get("wrong_numbers") or [])
     categories = classify_unmatched(
-        trace.get("final_answer") or "", periods, unmatched, trace, reference,
+        trace.get("final_answer") or "",
+        periods,
+        unmatched,
+        trace,
+        reference,
+        template=template,
+        weeks=_scenario_periods(scenario),
     )
     rules: dict[str, list[str]] = {}
     if not invention.get("ok"):
@@ -445,9 +706,9 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
         claim = content_claim_rule(trace.get("final_answer") or "", scenario)
         if claim:
             bits.append(claim)
-        date_count = len(invention.get("dates_claimed") or [])
-        if date_count:
-            bits.append(f"date asserted, {spell(date_count)}")
+        claimed_dates = list(invention.get("dates_claimed") or [])
+        if claimed_dates:
+            bits.append(_format_counts(_locate_dates(claimed_dates, trace)))
         if categories:
             bits.append(_format_counts(categories))
         if not bits:
@@ -528,6 +789,9 @@ def diagnose_directory(directory: Path) -> str:
             lines.append("")
             continue
         for _key, label, live_mark, fired in interesting:
+            if live_mark and live_mark not in ("pass", "na") and not any(fired):
+                lines.append(f"- {label}: stored {live_mark}, no failing rule now")
+                continue
             if live_mark and live_mark not in ("pass", "na"):
                 lines.append(f"- {label}: {live_mark}")
             elif any(fired):
@@ -535,7 +799,7 @@ def diagnose_directory(directory: Path) -> str:
             else:
                 continue
             for index, rules in enumerate(fired, start=1):
-                detail = "; ".join(rules) if rules else "no rule recorded"
+                detail = "; ".join(rules) if rules else "no failing rule on this repetition"
                 lines.append(f"  - repetition {spell(index)}: {detail}")
         lines.append("")
     text = "\n".join(lines).rstrip() + "\n"

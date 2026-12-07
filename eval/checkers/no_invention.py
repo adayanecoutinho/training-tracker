@@ -435,9 +435,17 @@ def check_no_invention(
     weeks = _scenario_periods(scenario)
     periods = weeks + _session_dates(reference)
     cited = _filter_echoes(extract_numbers(answer, periods), question, "numbers", periods)
-    known_days = _known_days(question, weeks) + _session_dates(reference) + shown_days(trace)
+    known_days = (
+        _known_days(question, weeks) + _session_dates(reference)
+        + shown_days(trace) + read_resource_days(trace)
+    )
     dates = _filter_date_echoes(asserted_dates(answer), known_days)
-    shown = week_measurements(trace, weeks) | oracle_derivatives(reference)
+    # Every measurement the conversation returned counts, including rows
+    # outside the oracle week. A calendar fragment still does not.
+    shown = (
+        week_measurements(trace) | conversation_metadata_numbers(trace)
+        | oracle_derivatives(reference)
+    )
 
     if scenario_type == "absent_data":
         # Allow note thresholds (e.g. RPE 8 cap), question echoes and numbers
@@ -617,6 +625,73 @@ def _row_week(node: dict, inherited: date | None) -> date | None:
         if parsed:
             return parsed
     return inherited
+
+
+_META_SCALARS = {"row_count", "limit", "weeks"}
+
+
+def conversation_metadata_numbers(trace: dict | None) -> set[float]:
+    """Row counts and numbers written in a tool result's unit text.
+
+    A year, a month or a day inside a date is not included. ``shown_days``
+    handles a date that is actually written as a date.
+    """
+    found: set[float] = set()
+
+    def take_units(node) -> None:
+        if isinstance(node, dict):
+            for value in node.values():
+                take_units(value)
+        elif isinstance(node, list):
+            for item in node:
+                take_units(item)
+        elif isinstance(node, str):
+            found.update(extract_numbers(node))
+
+    def walk(node) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        for key, value in node.items():
+            if key == "units":
+                take_units(value)
+                continue
+            if key in _META_SCALARS and isinstance(value, (int, float)) and not isinstance(value, bool):
+                found.add(float(value))
+            elif isinstance(value, (dict, list)):
+                walk(value)
+
+    for call in (trace or {}).get("tool_calls") or []:
+        result = call.get("result")
+        if result is not None:
+            walk(result)
+    return found
+
+
+def read_resource_days(trace: dict | None) -> list[date]:
+    """Calendar days in resources the model actually read."""
+    texts = (trace or {}).get("resource_texts")
+    if not isinstance(texts, dict):
+        return []
+    read = {str(uri) for uri in ((trace or {}).get("resources_read") or [])}
+    found: list[date] = []
+    for uri, text in texts.items():
+        if read and str(uri) not in read:
+            continue
+        if not isinstance(text, str):
+            continue
+        for token in asserted_dates(text):
+            parsed = _parse_day(token)
+            if parsed is None or parsed[0] is None:
+                continue
+            try:
+                found.append(date(parsed[0], parsed[1], parsed[2]))
+            except ValueError:
+                continue
+    return found
 
 
 def week_measurements(trace: dict | None, weeks: list[date] | None = None) -> set[float]:

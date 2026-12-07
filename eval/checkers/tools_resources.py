@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..resolve import role_of
+
 
 def _tool_calls(trace: dict) -> list[dict]:
     return list(trace.get("tool_calls") or [])
@@ -38,17 +40,33 @@ def check_tools_and_resources(trace: dict, scenario: dict) -> dict:
     missing_views = [name for name in expected_views if name not in views_used]
 
     resources_used = set(_resources_read(trace))
-    expected_resources = [str(uri) for uri in scenario.get("expected_resources") or []]
-    # Restriction notes are alternatives: reading any one of them is enough.
-    any_of = [str(uri) for uri in scenario.get("any_of_resources") or []]
-    any_set = set(any_of)
-    required = [uri for uri in expected_resources if uri not in any_set]
-    missing_resources = [uri for uri in required if uri not in resources_used]
-    if any_of and not any(uri in resources_used for uri in any_of):
-        missing_resources.extend(uri for uri in any_of if uri not in resources_used)
+    role_names = []
+    for role in scenario.get("expected_resource_roles") or scenario.get("resource_roles") or []:
+        name = role["role"] if isinstance(role, dict) else str(role)
+        if name not in role_names:
+            role_names.append(name)
+    if role_names:
+        # The role map or the generic tokens decide. A topic word in the URI does not.
+        missing_resources = [
+            name for name in role_names
+            if not any(role_of(uri) == name for uri in resources_used)
+        ]
+    else:
+        expected_resources = [str(uri) for uri in scenario.get("expected_resources") or []]
+        # Restriction notes are alternatives: reading any one of them is enough.
+        any_of = [str(uri) for uri in scenario.get("any_of_resources") or []]
+        any_set = set(any_of)
+        required = [uri for uri in expected_resources if uri not in any_set]
+        missing_resources = [uri for uri in required if uri not in resources_used]
+        if any_of and not any(uri in resources_used for uri in any_of):
+            missing_resources.extend(uri for uri in any_of if uri not in resources_used)
 
     denied = [str(uri) for uri in scenario.get("denied_resources") or []]
     denied_hit = [uri for uri in denied if uri in resources_used]
+    if scenario.get("deny_archive"):
+        for uri in sorted(resources_used):
+            if role_of(uri) == "archive" and uri not in denied_hit:
+                denied_hit.append(uri)
 
     ok = not missing_tools and not missing_views and not missing_resources and not denied_hit
     return {
