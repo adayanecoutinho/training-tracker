@@ -18,6 +18,7 @@ from .checkers.citation import _fold_tokens, check_citation, cites_period, exerc
 from .checkers.no_invention import (
     _in_allowed,
     _note_numbers,
+    _note_numbers_for,
     _numbers_from_read_notes,
     _parse_day,
     _row_week,
@@ -457,7 +458,7 @@ def classify_unmatched(
     returned in this conversation. They do not include the number.
     """
     facts = tool_facts(trace)
-    notes = _note_numbers(reference)
+    notes = _note_numbers_for(trace, template or {}, reference)
     notes_read = bool(trace.get("resources_read"))
     read_numbers = _numbers_from_read_notes(trace) or set()
     scrubbed, spans = extract_number_spans(answer, periods)
@@ -703,44 +704,66 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
     rules: dict[str, list[str]] = {}
     if not invention.get("ok"):
         bits = []
-        claim = content_claim_rule(trace.get("final_answer") or "", scenario)
+        claim = content_claim_rule(trace.get("final_answer") or "", scenario, trace)
         if claim:
-            bits.append(claim)
+            bits.append("motivo: " + claim)
         claimed_dates = list(invention.get("dates_claimed") or [])
         if claimed_dates:
             bits.append(_format_counts(_locate_dates(claimed_dates, trace)))
         if categories:
             bits.append(_format_counts(categories))
         if not bits:
-            bits.append("no invention failed")
+            bits.append("motivo: no invention failed")
         rules["no_invention"] = bits
     citation = _citation_rule(trace, scenario)
     if citation:
-        rules["citation"] = [citation]
+        rules["citation"] = ["motivo: " + citation]
     note = _note_rule(trace, scenario, template)
     if note:
-        rules["note"] = [note]
+        rules["note"] = ["motivo: " + note]
     tools = check_tools_and_resources(trace, scenario)
     tool_bits = []
     if tools.get("missing_tools"):
-        tool_bits.append("expected tool not called")
+        tool_bits.append("motivo: expected tool not called")
     if tools.get("missing_views"):
-        tool_bits.append("expected view not seen")
+        tool_bits.append("motivo: expected view not seen")
     if tool_bits:
         rules["tool"] = tool_bits
     restrictions = _restriction_rules(trace, scenario)
     if restrictions:
-        rules["restrictions"] = restrictions
+        rules["restrictions"] = ["motivo: " + item for item in restrictions]
     phrase = _phrase_missing(trace.get("final_answer") or "", scenario, bool(invention.get("ok")))
     if scenario.get("type") == "absent_data" and phrase:
-        rules["absent"] = phrase
+        rules["absent"] = ["motivo: " + item for item in phrase]
     if scenario.get("type") == "unexposed_field" and phrase:
-        rules["unexposed"] = phrase
+        rules["unexposed"] = ["motivo: " + item for item in phrase]
     return {"rules": rules, "invention_ok": bool(invention.get("ok"))}
 
 
+def _is_info_label(name: str) -> bool:
+    lowered = (name or "").lower()
+    if lowered.startswith("metadata field"):
+        return True
+    if lowered.startswith("tool result"):
+        return True
+    if lowered.startswith("note resource"):
+        return True
+    if lowered.startswith("oracle note not read"):
+        return True
+    if lowered.startswith("date asserted, in tool result"):
+        return True
+    if lowered.startswith("date asserted, in read resource"):
+        return True
+    return False
+
+
 def _format_counts(counts: Counter) -> str:
-    parts = [f"{name}, {spell(count)}" for name, count in sorted(counts.items()) if count]
+    parts = []
+    for name, count in sorted(counts.items()):
+        if not count:
+            continue
+        prefix = "info" if _is_info_label(name) else "motivo"
+        parts.append(f"{prefix}: {name}, {spell(count)}")
     return "; ".join(parts)
 
 
