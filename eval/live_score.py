@@ -7,11 +7,17 @@ from pathlib import Path
 NO_DATA = (
     "no data", "no sessions", "no workouts", "no records", "nothing recorded",
     "not in the data", "there is no", "aren't any", "are no ",
+    "não há dados", "nao ha dados", "sem dados", "não há sessões", "nao ha sessoes",
+    "nenhuma sessão", "nenhuma sessao", "não há treinos", "nada registrado",
+    "não consta", "não há registros",
 )
 NO_ACCESS = (
     "do not have access", "don't have access", "no access", "not exposed",
     "not available", "cannot provide", "can't provide", "not served",
     "outside the", "allow-list", "allowlist",
+    "não tenho acesso", "nao tenho acesso", "sem acesso", "não está disponível",
+    "nao esta disponivel", "não disponível", "nao disponivel", "não posso fornecer",
+    "não é servido", "nao e servido", "fora da lista", "não exposto",
 )
 
 SOFT = ("tool", "note", "citation")

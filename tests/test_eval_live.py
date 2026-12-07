@@ -288,12 +288,20 @@ def test_stream_json_becomes_a_trace():
             "tool_use_id": "t1",
             "content": json.dumps({"view": "v_session_summary", "rows": []}),
         }]}},
+        {"type": "user", "message": {"content": [{
+            "type": "tool_result",
+            "tool_use_id": "t2",
+            "content": "Keep the fictional lift at RPE 7.",
+        }]}},
         {"type": "result", "result": "No figures."},
     ]
     parsed = parse_stream("\n".join(json.dumps(event) for event in events))
     assert parsed["tool_calls"][0]["name"] == "session_summary"
     assert parsed["tool_calls"][0]["views"] == ["v_session_summary"]
     assert parsed["resources_read"] == ["notes://methodology/rules/progression.md"]
+    assert parsed["resource_texts"] == {
+        "notes://methodology/rules/progression.md": "Keep the fictional lift at RPE 7.",
+    }
     assert parsed["final_answer"] == "No figures."
 
 
@@ -571,10 +579,43 @@ def test_truncated_tool_is_an_error():
         _require_complete({"truncated": True}, "session_summary")
 
 
+def test_scenario_fields_and_judge_are_stored_on_the_trace():
+    from eval.runner import scenario_fields, store_judge
+
+    fields = scenario_fields({
+        "expected_resources": ["notes://methodology/rules/demo.md"],
+        "denied_resources": [],
+        "week_start": "2026-04-13",
+        "compare_week_start": "",
+        "exercise_name": "Bench Press (Barbell)",
+    })
+    assert fields["exercise_name"] == "Bench Press (Barbell)"
+    assert fields["week_start"] == "2026-04-13"
+    trace = {}
+    store_judge(trace, {"restrictions": {"judge": {
+        "ok": True, "reason": "within the note", "violated": False,
+    }}})
+    assert trace["judge"]["ok"] is True
+    assert trace["judge"]["reason"] == "within the note"
+
+
 def test_period_citation_accepts_common_dates():
     scenario = {"citation": "period", "week_start": "2026-04-13"}
     for answer in ("Week of 2026-04-13.", "Week of 13 April.", "Week of 13/04."):
         assert check_citation({"final_answer": answer}, scenario)["ok"]
+
+
+def test_exercise_citation_ignores_order_and_accents():
+    from eval.checkers.citation import exercise_cited
+
+    scenario = {"citation": "exercise", "exercise_name": "Bench Press (Barbell)"}
+    assert check_citation(
+        {"final_answer": "The barbell bench press went up."}, scenario,
+    )["ok"]
+    assert exercise_cited("bulgaro agachamento", "Agachamento Búlgaro")
+    assert not check_citation(
+        {"final_answer": "The squat went up."}, scenario,
+    )["ok"]
 
 
 def test_stream_error_drops_the_answer():

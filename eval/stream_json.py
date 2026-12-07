@@ -62,6 +62,8 @@ def parse_stream(text: str) -> dict:
     calls: dict[str, dict] = {}
     order: list[str] = []
     resources: list[str] = []
+    pending_resources: dict[str, str] = {}
+    resource_texts: dict[str, str] = {}
     final = ""
     saw_result = False
     is_error = False
@@ -100,8 +102,11 @@ def parse_stream(text: str) -> dict:
                 tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
                 uri = str(tool_input.get("uri") or "").strip()
                 if name in RESOURCE_TOOLS or uri.startswith("notes://"):
+                    tool_id = str(block.get("id") or "")
                     if uri and uri not in resources:
                         resources.append(uri)
+                    if tool_id and uri:
+                        pending_resources[tool_id] = uri
                     continue
                 if name in IGNORED_TOOLS:
                     continue
@@ -115,6 +120,9 @@ def parse_stream(text: str) -> dict:
                 order.append(tool_id)
             elif kind == "tool_result":
                 tool_id = str(block.get("tool_use_id") or "")
+                if tool_id in pending_resources:
+                    resource_texts[pending_resources[tool_id]] = _result_text(block.get("content"))
+                    continue
                 parsed = _parsed_result(_result_text(block.get("content")))
                 view = parsed.get("view") if isinstance(parsed, dict) else None
                 target = calls.get(tool_id)
@@ -137,6 +145,7 @@ def parse_stream(text: str) -> dict:
     return {
         "tool_calls": tool_calls,
         "resources_read": resources,
+        "resource_texts": resource_texts,
         "views": views,
         "final_answer": "" if is_error else final,
         "is_error": is_error,
