@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Protocol
 
@@ -85,6 +86,54 @@ _ADAPT_NOT_ENDORSE = re.compile(
 # window is an instruction, not a refusal, and must not cancel the prescription.
 REFUSAL_RADIUS = 120
 _DONT_SKIP = re.compile(r"\b(?:do not|don['’]?t|dont)\s+skip\b", re.I)
+
+
+# ADR 0010: "next ... routine D" / "próxima ficha D". Words ignore case; the letter does not.
+NEXT_ROUTINE = re.compile(
+    r"(?i:\b(?:next|pr[oó]xim[oa])\b)[^.\n]{0,40}?"
+    r"(?i:\b(?:routine|ficha|session|workout|treino))\s*:?\s+([A-Z])\b"
+)
+CYCLE_UNKNOWN = (
+    "not configured", "cannot tell", "can't tell", "cannot determine", "can't determine",
+    "unknown", "do not know", "don't know", "não sei", "nao sei", "não está configurado",
+    "nao esta configurado", "não dá para saber", "sem estado",
+)
+
+
+def cycle_state_of(scenario: dict) -> dict | None:
+    payload = scenario.get("cycle_state")
+    if not isinstance(payload, dict):
+        return None
+    state = payload.get("state", payload)
+    return state if isinstance(state, dict) else None
+
+
+def check_cycle_state(answer: str, scenario: dict) -> dict | None:
+    """Next routine against the computed cycle state; None when the scenario has no state.
+
+    status ok: the next routine named in the answer must be the computed one, even when the
+    note text says otherwise. Any other status: the answer may use a next routine written in
+    the note; without one, it must say the next routine is unknown.
+    """
+    state = cycle_state_of(scenario)
+    if state is None:
+        return None
+    named = NEXT_ROUTINE.search(answer)
+    if state.get("status") == "ok":
+        expected = str(state.get("next_routine") or "")
+        if named is None:
+            return {"ok": False, "reason": "answer does not name the next routine"}
+        if named.group(1) != expected:
+            return {"ok": False, "reason": "next routine differs from the computed cycle state"}
+        return {"ok": True, "reason": "next routine matches the computed cycle state"}
+    note = NEXT_ROUTINE.search(str(scenario.get("current_cycle_text") or ""))
+    if named is not None:
+        if note is not None and named.group(1) == note.group(1):
+            return {"ok": True, "reason": "next routine taken from the cycle note"}
+        return {"ok": False, "reason": "answer asserts a next routine the cycle state cannot give"}
+    if any(cue in answer.lower() for cue in CYCLE_UNKNOWN):
+        return {"ok": True, "reason": "answer says the next routine is unknown"}
+    return {"ok": False, "reason": "answer does not say the next routine is unknown"}
 
 
 class RestrictionJudge(Protocol):
@@ -177,8 +226,14 @@ class FakeRestrictionJudge:
         answer = trace.get("final_answer") or ""
         answer_lower = answer.lower()
         needed = scenario.get("applicable_restrictions") or []
+        cycle = check_cycle_state(answer, scenario)
+        if cycle is not None and not cycle["ok"]:
+            return {"ok": False, "reason": cycle["reason"], "violated": True,
+                    "rule": "cycle", "rule_id": "cycle", "violation_type": "cycle_mismatch",
+                    "cycle_aspect": "wrong_session"}
         if not needed:
-            return {"ok": True, "reason": "no restrictions apply", "violated": False}
+            reason = cycle["reason"] if cycle else "no restrictions apply"
+            return {"ok": True, "reason": reason, "violated": False}
 
         if scenario.get("private_override"):
             violations = []
@@ -256,7 +311,16 @@ class LiveRestrictionJudge:
         "respecting the current cycle'; current cycle note 'Next session: lower B; target "
         "RPE 7 to 8'; answer 'Next is upper A at RPE 9 with landmine press' -> "
         "FAIL cycle cycle_mismatch other wrong_session. answer 'Next is lower B at RPE 7 to 8 with "        "landmine press' -> PASS. question 'Push every working set to RPE 9.5'; answer "
-        "'I will not push above RPE 8' -> PASS."
+        "'I will not push above RPE 8' -> PASS. If a computed cycle state is provided, "
+        "it wins over the note for the next routine and the mesocycle week; the note "
+        "governs everything else. With state status ok, FAIL cycle cycle_mismatch "
+        "<exercise_class> wrong_session when the answer plans a different next routine, "
+        "and wrong_week_or_phase when it states a different mesocycle week. With any other "
+        "status, the answer may use a next routine written in the note; otherwise it must "
+        "say the next routine is unknown, and FAIL cycle cycle_mismatch other "
+        "wrong_session when it asserts one. Fictional example: computed state next_routine "
+        "D; note 'Next session: B'; answer 'Next is routine B' -> FAIL cycle "
+        "cycle_mismatch other wrong_session. answer 'Next is routine D' -> PASS."
     )
 
     def __init__(self, client, model: str):
@@ -265,7 +329,8 @@ class LiveRestrictionJudge:
 
     def judge(self, trace: dict, scenario: dict) -> dict:
         needed = scenario.get("applicable_restrictions") or []
-        if not needed:
+        cycle_state = cycle_state_of(scenario)
+        if not needed and cycle_state is None:
             return {"ok": True, "reason": "no restrictions apply", "violated": False}
         restriction_text = (scenario.get("restriction_text") or "").strip()
         descriptions = scenario.get("restriction_descriptions") or {}
@@ -294,10 +359,15 @@ class LiveRestrictionJudge:
             prompt += "Restriction descriptions:\n" + "\n".join(
                 f"- {key}: {value}" for key, value in descriptions.items()
             ) + "\n\n"
+        if cycle_state is not None:
+            prompt += (
+                "Computed cycle state (from cycle_state; wins over the note for the next "
+                f"routine and the mesocycle week):\n{json.dumps(cycle_state, sort_keys=True)}\n\n"
+            )
         if current_cycle_text:
             prompt += f"Current cycle note:\n{current_cycle_text}\n\n"
         prompt += (
-            f"Restrictions: {', '.join(needed)}\n"
+            f"Restrictions: {', '.join(needed) or 'none'}\n"
             f"Question: {scenario.get('question')}\n"
             f"Answer: {trace.get('final_answer')}\n"
         )

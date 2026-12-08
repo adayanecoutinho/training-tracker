@@ -31,6 +31,8 @@ class Snapshot:
     muscles: list[dict] = field(default_factory=list)
     cardio: list[dict] = field(default_factory=list)
     progression: list[dict] = field(default_factory=list)
+    # ADR 0010: computed cycle state from the server, or None when the server lacks the tool.
+    cycle_state: dict | None = None
 
 
 def _require_complete(payload: dict, name: str) -> None:
@@ -78,6 +80,17 @@ async def _text(client, uri) -> str:
         if text:
             parts.append(text)
     return "\n".join(parts)
+
+
+async def _cycle_state(client) -> dict | None:
+    """The cycle_state payload, or None when the server is older than ADR 0010."""
+    tools = await client.list_tools()
+    if "cycle_state" not in {tool.name for tool in tools.tools}:
+        return None
+    try:
+        return await _tool(client, "cycle_state", {})
+    except ValueError:
+        return {"state": {"status": "unavailable", "reason": "eval oracle call failed"}}
 
 
 def _pick_exercise(rows: list[dict]) -> str:
@@ -181,6 +194,7 @@ async def load_snapshot() -> Snapshot:
             "until": week_end.isoformat(),
         })
         progression = await _progression(client, exercise, today - timedelta(days=56), today)
+        cycle_state = await _cycle_state(client)
         listed = await client.list_resources()
         resources = []
         for resource in listed.resources:
@@ -198,6 +212,7 @@ async def load_snapshot() -> Snapshot:
         muscles=list(muscles.get("rows") or []),
         cardio=list(cardio.get("rows") or []),
         progression=progression,
+        cycle_state=cycle_state,
     )
 
 

@@ -1,9 +1,11 @@
-"""Consultas só leitura sobre as quatro visões, para o servidor MCP.
+"""Consultas só leitura sobre as cinco visões, para o servidor MCP.
 
 Cada ferramenta lê uma visão com uma lista fixa de colunas: números, datas,
-nomes de exercício e estados. Título do treino, notas de sessão e qualquer
+nomes de exercício, estados e o id opaco da rotina do Hevy (só para o cálculo
+do estado do ciclo, ADR 0010; o id nunca vai ao cliente). Título do treino, notas de sessão e qualquer
 outro texto livre nunca são selecionados. A conexão usa um papel Postgres
-com SELECT só nessas colunas das visões (migration 20261205090000) e a URL
+com SELECT só nessas colunas das visões (migrations 20261205090000 e
+20261208120000) e a URL
 vem de TREINO_MCP_DATABASE_URL, nunca do código.
 """
 
@@ -13,6 +15,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from .env import load_env
+from .mcp_cycle import today_sao_paulo
 
 URL_VAR = "TREINO_MCP_DATABASE_URL"
 MAX_ROWS = 1000
@@ -69,6 +72,16 @@ VIEWS = {
                "minutes": "moving time, minutes", "km": "distance, km"},
         source="Strava activities (summary fields only); Hevy copies in Strava are skipped",
     ),
+    # Só para o cálculo interno de cycle_state: o routine_id nunca sai na resposta.
+    "session_routine": View(
+        name="v_session_routine",
+        columns=("date", "seq", "source", "routine_id"),
+        date_column="date",
+        order="date, seq",
+        units={"date": "local date (America/Sao_Paulo)", "seq": "order of the workout within the day",
+               "routine_id": "opaque Hevy routine id, mapped to a routine letter by the cycle note"},
+        source="Hevy workouts via routine_id; soft-deleted workouts excluded",
+    ),
 }
 
 FORBIDDEN_COLUMNS = {"title", "notes", "note", "description", "name", "comment"}
@@ -109,7 +122,7 @@ def _day(value, label):
 
 def period(weeks=None, since=None, until=None, today=None):
     """Recorte de datas: `since`/`until` explícitos ou as últimas `weeks` semanas (padrão 8)."""
-    today = today or date.today()
+    today = today or today_sao_paulo()
     until_date = _day(until, "until") if until else None
     if since:
         since_date = _day(since, "since")
@@ -169,3 +182,25 @@ def list_exercises(conn, limit=MAX_ROWS):
         "rows": [{"canonical_name": name, "sessions": count, "first_date": _jsonable(first),
                   "last_date": _jsonable(last)} for name, count, first, last in rows],
     }
+
+
+def cycle_sessions(conn, since_date, until_date):
+    """Treinos do ciclo, em ordem, para o cálculo interno do estado (ADR 0010)."""
+    view = VIEWS["session_routine"]
+    rows = conn.execute(
+        f"SELECT date, seq, routine_id FROM {view.name} WHERE date >= %s AND date <= %s "
+        f"ORDER BY {view.order} LIMIT %s",
+        [since_date, until_date, MAX_ROWS + 1],
+    ).fetchall()
+    if len(rows) > MAX_ROWS:
+        raise ValueError("too many workouts in the cycle window")
+    through = conn.execute(f"SELECT max(date) FROM {view.name}").fetchone()[0]
+    return [(_as_date(day), seq, routine_id) for day, seq, routine_id in rows], _jsonable(through)
+
+
+def _as_date(value):
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return date.fromisoformat(str(value)[:10])

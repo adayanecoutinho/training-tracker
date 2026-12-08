@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from .env import ROOT, load_env
+from .mcp_cycle import strip_cycle_block
 
 DIR_VAR = "TREINO_NOTES_DIR"
 ALLOW_VAR = "TREINO_NOTES_ALLOW"
@@ -118,14 +119,25 @@ def note_role(relative):
     return None
 
 
-def read_note(note, root=None):
-    """Lê a nota; recusa de novo se o caminho ou o alvo do symlink forem bloqueados."""
+def read_raw(note, root=None):
+    """Texto bruto da nota (com o bloco do ciclo); recusa caminho ou alvo de symlink bloqueados.
+
+    Só o cálculo do estado do ciclo usa o texto bruto. Nada que vá ao cliente sai daqui.
+    """
     if root is None:
         root, _ = settings()
     base = Path(root).resolve()
     resolved_rel = _resolved_relative(note.path, base)
     if resolved_rel is None or denied(note.relative) or denied(resolved_rel):
         raise PermissionError("note path is not allowed")
-    text = note.path.read_text(encoding="utf-8")
+    # utf-8-sig: um BOM antes do `---` esconderia o bloco e os ids sairiam na nota servida.
+    return note.path.read_text(encoding="utf-8-sig")
+
+
+def read_note(note, root=None):
+    """Texto servido: cabeçalho de atualização e a nota, sem as chaves do bloco do ciclo (ADR 0010)."""
+    text = read_raw(note, root)
+    if note_role(note.relative) == "current_cycle":
+        text = strip_cycle_block(text)
     header = f"> Methodology note `{note.relative}`, last updated {note.updated} (file modification time, UTC).\n\n"
     return header + text

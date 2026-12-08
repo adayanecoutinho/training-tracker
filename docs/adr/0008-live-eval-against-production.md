@@ -25,3 +25,12 @@ The offline harness in step 7 of [next-steps](../next-steps.md) re-scores fixtur
 - Positive: one command line runs the production check; CI stays on the offline fixtures; a scorecard can be committed.
 - Negative: a live run needs `claude` logged in and an output directory outside any git checkout. The MCP config is written there from `TREINO_EVAL_SERVER_CMD`.
 - Risk, a trace written into the repo: mitigated by refusing `TREINO_EVAL_OUT` when a parent directory contains `.git`.
+
+## Revision 2026-12-08 (ADR 0010)
+
+The oracle calls `cycle_state` when the server lists it, and the result is
+stored on each trace that uses the current cycle. The restriction judge
+receives it before the cycle note. The rubric says the state wins for the next
+routine and the mesocycle week. Rejudge uses the stored state. A trace without
+it is judged with the note only, and `--diagnose` marks it as `cycle_state
+ausente`. The state stays out of the scorecard and the diagnosis.
