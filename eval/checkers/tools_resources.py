@@ -5,6 +5,50 @@ from __future__ import annotations
 from ..resolve import role_of
 
 
+def training_constraint_note_texts(trace: dict | None) -> dict[str, str]:
+    """Note texts returned by ``training_constraints`` tool calls."""
+    if not isinstance(trace, dict):
+        return {}
+    result: dict[str, str] = {}
+    for call in trace.get("tool_calls") or []:
+        if str(call.get("name")) != "training_constraints":
+            continue
+        payload = call.get("result")
+        if not isinstance(payload, dict):
+            continue
+        for key in ("restrictions", "current_cycle"):
+            for entry in payload.get(key) or []:
+                if not isinstance(entry, dict):
+                    continue
+                uri = entry.get("uri")
+                text = entry.get("text")
+                if isinstance(uri, str) and isinstance(text, str):
+                    result[uri] = text
+    return result
+
+
+def note_texts_from_trace(trace: dict | None) -> dict[str, str]:
+    """All note texts available on a trace, including tool results."""
+    merged: dict[str, str] = {}
+    if isinstance(trace, dict):
+        direct = trace.get("resource_texts")
+        if isinstance(direct, dict):
+            for uri, text in direct.items():
+                if isinstance(text, str):
+                    merged[str(uri)] = text
+        merged.update(training_constraint_note_texts(trace))
+    return merged
+
+
+def note_uris_from_trace(trace: dict | None) -> set[str]:
+    """URIs treated as read notes, including tool results."""
+    uris: set[str] = set()
+    if isinstance(trace, dict):
+        uris.update(str(uri) for uri in (trace.get("resources_read") or []))
+        uris.update(training_constraint_note_texts(trace))
+    return uris
+
+
 def _tool_calls(trace: dict) -> list[dict]:
     return list(trace.get("tool_calls") or [])
 
@@ -40,6 +84,20 @@ def check_tools_and_resources(trace: dict, scenario: dict) -> dict:
     missing_views = [name for name in expected_views if name not in views_used]
 
     resources_used = set(_resources_read(trace))
+    resources_used.update(note_uris_from_trace(trace))
+    tool_note_roles = set()
+    for call in _tool_calls(trace):
+        if str(call.get("name")) != "training_constraints":
+            continue
+        payload = call.get("result")
+        if not isinstance(payload, dict):
+            continue
+        for key, role_name in (("restrictions", "restrictions"), ("current_cycle", "current_cycle")):
+            for entry in payload.get(key) or []:
+                if isinstance(entry, dict):
+                    uri = entry.get("uri")
+                    if isinstance(uri, str) and role_of(uri) == role_name:
+                        tool_note_roles.add(role_name)
     role_names = []
     for role in scenario.get("expected_resource_roles") or scenario.get("resource_roles") or []:
         name = role["role"] if isinstance(role, dict) else str(role)
@@ -47,9 +105,11 @@ def check_tools_and_resources(trace: dict, scenario: dict) -> dict:
             role_names.append(name)
     if role_names:
         # The role map or the generic tokens decide. A topic word in the URI does not.
+        # A training_constraints result that carries the role counts as reading it.
         missing_resources = [
             name for name in role_names
-            if not any(role_of(uri) == name for uri in resources_used)
+            if not (tool_note_roles and name in tool_note_roles)
+            and not any(role_of(uri) == name for uri in resources_used)
         ]
     else:
         expected_resources = [str(uri) for uri in scenario.get("expected_resources") or []]

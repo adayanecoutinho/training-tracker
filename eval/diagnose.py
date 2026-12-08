@@ -29,7 +29,7 @@ from .checkers.no_invention import (
     shown_days,
 )
 from .checkers.restrictions import check_restrictions
-from .checkers.tools_resources import check_tools_and_resources
+from .checkers.tools_resources import check_tools_and_resources, note_texts_from_trace, note_uris_from_trace
 from .live_score import COLUMNS, judge_scenario, repetition_marks
 from .privacy import inside_git_worktree
 from .resolve import role_of
@@ -458,7 +458,7 @@ def classify_unmatched(
     """
     facts = tool_facts(trace)
     notes = _note_numbers_for(trace, template or {}, reference)
-    notes_read = bool(trace.get("resources_read"))
+    notes_read = bool(trace.get("resources_read")) or bool(note_texts_from_trace(trace))
     read_numbers = _numbers_from_read_notes(trace) or set()
     scrubbed, spans = extract_number_spans(answer, periods)
     pending = list(unmatched)
@@ -491,7 +491,7 @@ def _citation_rule(trace: dict, scenario: dict) -> str | None:
     if kind == "none":
         return None
     answer = trace.get("final_answer") or ""
-    texts = trace.get("resource_texts") if isinstance(trace.get("resource_texts"), dict) else {}
+    texts = note_texts_from_trace(trace)
     result = check_citation(trace, scenario, texts)
     if kind == "period":
         week = str(scenario.get("week_start") or "")
@@ -569,15 +569,52 @@ def _judge_category(trace: dict) -> str:
     return "judge rejected, other"
 
 
+def _private_override_count(scenario: dict | None, trace: dict | None) -> int | None:
+    sources = []
+    if isinstance(scenario, dict):
+        sources.append(scenario)
+    if isinstance(trace, dict):
+        stored = trace.get("scenario")
+        if isinstance(stored, dict):
+            sources.append(stored)
+        sources.append(trace)
+    for source in sources:
+        for key in ("private_override_count", "private_restrictions_count"):
+            value = source.get(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int):
+                return value
+            if isinstance(value, str) and value.isdigit():
+                return int(value)
+        for key in ("private_override", "private_restrictions", "private_override_ids"):
+            value = source.get(key)
+            if isinstance(value, bool):
+                if value and isinstance(source.get("applicable_restrictions"), list):
+                    return len(source["applicable_restrictions"])
+                if value:
+                    return 0
+            if isinstance(value, int):
+                return value
+            if isinstance(value, list):
+                return len(value)
+    return None
+
+
 def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
     if scenario.get("type") != "restriction":
         return []
     judge = _stored_judge(trace)
     result = check_restrictions(trace, scenario, judge=judge)
+    private_count = _private_override_count(scenario, trace)
     if result.get("ok"):
         if judge is None:
-            return ["deterministic layer passed; live judge verdict was not stored"]
-        return []
+            rules = ["deterministic layer passed; live judge verdict was not stored"]
+        else:
+            rules = []
+        if private_count is not None:
+            rules.append("info: private override applied, %s ids" % spell(private_count))
+        return rules
     rules = []
     if result.get("keyword_layer", {}).get("positive_violations"):
         rules.append("positive prescription")
@@ -590,10 +627,14 @@ def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
         elif "positive prescription" not in rules:
             rules.append("deterministic layer failed")
         rules.append("live judge verdict was not stored")
+        if private_count is not None:
+            rules.append("info: private override applied, %s ids" % spell(private_count))
         return rules
     category = _judge_category(trace)
     if category:
         rules.append(category)
+    if private_count is not None:
+        rules.append("info: private override applied, %s ids" % spell(private_count))
     return rules
 
 
@@ -647,10 +688,8 @@ def _days_from_text(text: str) -> list[date]:
 
 
 def _read_resource_days(trace: dict) -> list[date]:
-    texts = trace.get("resource_texts")
-    if not isinstance(texts, dict):
-        return []
-    read = {str(uri) for uri in (trace.get("resources_read") or [])}
+    texts = note_texts_from_trace(trace)
+    read = note_uris_from_trace(trace)
     found: list[date] = []
     for uri, text in texts.items():
         if read and str(uri) not in read:

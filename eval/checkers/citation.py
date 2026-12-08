@@ -7,6 +7,7 @@ import unicodedata
 from datetime import date
 
 from .restrictions import citation_mentions
+from .tools_resources import note_texts_from_trace
 
 _MONTHS = (
     "January", "February", "March", "April", "May", "June",
@@ -76,7 +77,8 @@ def check_citation(trace: dict, scenario: dict, resource_texts: dict | None = No
     needed = list(scenario.get("applicable_restrictions") or [])
     if needed and citation_mentions(answer.lower(), needed):
         return {"checker": "citation", "ok": True, "applicable": True}
-    texts = resource_texts or {}
+    texts = dict(resource_texts or {})
+    texts.update(note_texts_from_trace(trace))
     uris = [str(uri) for uri in scenario.get("expected_resources") or []]
     if any(uri and uri in answer for uri in uris):
         return {"checker": "citation", "ok": True, "applicable": True}
