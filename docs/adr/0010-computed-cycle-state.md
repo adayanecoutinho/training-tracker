@@ -13,7 +13,7 @@ The current-cycle note says in prose which routine is next and which week of the
 ## Decision
 
 1. **View `v_session_routine`** (migration `20261208120000`): local São Paulo `date`, `seq` (order within the day), `source` and the opaque `routine_id`. The `treino_mcp` role gets `SELECT` on those four columns only. No title, description or time.
-2. **Rules as data, in a flat front matter block of the current-cycle note**, read with the stdlib. Only the keys below are parsed. Other properties are ignored. A list is `[A, B]` or `- A` lines under the key.
+2. **Rules as data, in a flat front matter block of the current-cycle note**, read with the stdlib. Only the keys below are parsed. Other properties are ignored. A list is `[A, B]` or `- A` lines under the key. Each cycle key starts the line, unquoted, as `key_name: value`. A line that looks like a cycle key in any other form (indented, quoted, with a hyphen such as `rotina-A`, as a list item) makes the block invalid.
 
 | Key | Meaning |
 |---|---|
@@ -24,9 +24,9 @@ The current-cycle note says in prose which routine is next and which week of the
 | `semana_conta_com` | routines a Monday–Sunday week needs to count |
 | `rotina_<letter>` | Hevy routine id for each letter in the two lists |
 
-3. **The computation.** A routine of `fila_alternada` advances the queue only when it is the due one. A repetition out of turn and the extras do not move it. Before the first one in the cycle, the due one is the first of the list. A week counts when it has every routine of `semana_conta_com`. `mesocycle_week` is 1 plus the counted weeks before the current one. In the current week, once it counts, the next routine is the first extra not done yet. Otherwise, it is the due one. With every extra done, it is the due one and `current_week.complete` is true. A workout without a mapped id is counted in `unclassified_sessions`. "Today" is the São Paulo date.
-4. **Exposure.** A read-only tool `cycle_state`, and the same object inside `training_constraints`. A database failure returns `status: unavailable` there, and the notes are still served. A missing block returns `not_configured`. An invalid one returns `invalid_block` with the key name, never the value.
-5. **The block never leaves.** `read_note` removes the cycle keys from the current-cycle note before serving it in the tool, the resource and the instructions. The state returns letters only.
+3. **The computation.** A routine of `fila_alternada` advances the queue only when it is the due one. A repetition out of turn and the extras do not move it. Before the first one in the cycle, the due one is the first of the list. A week counts when it has every routine of `semana_conta_com`. `mesocycle_week` is 1 plus the counted weeks before the current one. In the current week, once it counts, the next extra is the first of `extras_na_semana` not done yet in the week, by label, not by the count of workouts: A, B, C gives D, and A, B, A also gives D. Otherwise, it is the due one. With every extra done, it is the due one and `current_week.complete` is true. A workout without a mapped id is counted in `unclassified_sessions`. "Today" is the São Paulo date.
+4. **Exposure.** A read-only tool `cycle_state`, and the same object inside `training_constraints`. Any failure of the computation, of the database or not, returns `status: unavailable` there, and the restrictions and the notes are still served. A missing block returns `not_configured`. An invalid one returns `invalid_block` with the key name, never the value.
+5. **The block never leaves.** When the front matter of the current-cycle note has anything that looks like a cycle key, valid or not, `read_note` removes the whole front matter before serving the note in the tool, the resource and the instructions. It fails closed: a malformed key is never served. The state returns letters only.
 6. **Precedence.** For the next routine and the mesocycle week, the state wins. The prose wins for everything else: phase, intent, swaps. Phase, RPE range and deload stay in the prose (`TODO(metodologia)`).
 
 Fictional example:

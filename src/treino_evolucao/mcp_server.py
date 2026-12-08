@@ -138,6 +138,21 @@ def cycle_state(served_notes, connect, today):
     return payload
 
 
+def safe_cycle_state(served_notes, connect, today):
+    """cycle_state que nunca levanta: qualquer falha vira `status: unavailable`."""
+    try:
+        return cycle_state(served_notes, connect, today())
+    except Exception as error:  # noqa: BLE001 - não derruba restrições nem notas
+        return {
+            "view": mcp_data.VIEWS["session_routine"].name,
+            "source": CYCLE_SOURCE,
+            "data_through": None,
+            "rules_from": None,
+            "state": {"status": "unavailable",
+                      "reason": f"cycle state failed ({type(error).__name__})"},
+        }
+
+
 def build_server(connect=None, notes=None, today=None):
     """Monta o servidor. `connect`, `notes` e `today` (função sem argumentos) existem para os testes."""
     connect = connect or mcp_data.connect_readonly
@@ -233,7 +248,7 @@ def build_server(connect=None, notes=None, today=None):
         "routine are counted in `unclassified_sessions`. The result carries "
         "`data_through`, the date of the most recent data in the view. No arguments."))
     def cycle_state_tool() -> dict:
-        return cycle_state(served_notes, connect, today())
+        return safe_cycle_state(served_notes, connect, today)
 
     @server.tool(annotations=READ_ONLY, description=(
         "Operational restrictions and the current training cycle from the methodology "
@@ -267,7 +282,7 @@ def build_server(connect=None, notes=None, today=None):
         return {
             "restrictions": restrictions,
             "current_cycle": current_cycle,
-            "cycle_state": cycle_state(served_notes, connect, today()),
+            "cycle_state": safe_cycle_state(served_notes, connect, today),
             "source": "methodology notes, read-only",
         }
 

@@ -98,6 +98,31 @@ class QueueTests(unittest.TestCase):
         self.assertEqual((result["next_routine"], result["next_routine_rule"]), ("A", "queue"))
         self.assertEqual(result["current_week"]["done"], ["A", "B", "D", "C"])
 
+    def test_next_extra_is_the_first_not_done_this_week(self):
+        # C antes de D: o próximo extra é o primeiro de extras_na_semana que falta.
+        result = state([(2, "A"), (3, "B"), (4, "C")], 5)
+        self.assertEqual((result["next_routine"], result["next_routine_rule"]), ("D", "weekly_extra"))
+        # Repetição fora da vez não conta como extra: A, B, A dá D.
+        self.assertEqual(state([(2, "A"), (3, "B"), (4, "A")], 5)["next_routine"], "D")
+        # Semana com A, B, D e C: na semana seguinte vem a ficha A/B devida.
+        result = state([(2, "A"), (3, "B"), (4, "D"), (5, "C")], 9)
+        self.assertEqual((result["next_routine"], result["next_routine_rule"]), ("A", "queue"))
+        self.assertEqual(result["current_week"]["done"], [])
+
+    def test_week_boundary_uses_sao_paulo_local_dates(self):
+        # Domingo 23:30 em São Paulo (segunda 02:30 UTC) e segunda 07:00 em São Paulo.
+        sunday_night = datetime(2026, 11, 9, 2, 30, tzinfo=timezone.utc)
+        monday_morning = datetime(2026, 11, 9, 10, 0, tzinfo=timezone.utc)
+        self.assertEqual(mcp_cycle.local_date(sunday_night), date(2026, 11, 8))
+        self.assertEqual(mcp_cycle.local_date(monday_morning), date(2026, 11, 9))
+        rows = [(mcp_cycle.local_date(sunday_night), 1, IDS["A"]),
+                (mcp_cycle.local_date(monday_morning), 1, IDS["B"])]
+        result = mcp_cycle.compute_state(block(), rows, date(2026, 11, 9))
+        # A ficou na semana 1 e B na semana 2: a semana 1 não conta e a fila segue (A).
+        self.assertEqual((result["mesocycle_week"], result["counted_weeks"]), (1, 0))
+        self.assertEqual(result["current_week"]["done"], ["B"])
+        self.assertEqual(result["next_routine"], "A")
+
     def test_extras_do_not_carry_to_next_week(self):
         result = state([(2, "A"), (3, "B"), (4, "D")], 9)
         self.assertEqual(result["next_routine"], "A")
@@ -198,13 +223,29 @@ class BlockTests(unittest.TestCase):
 
 
 class StripTests(unittest.TestCase):
-    def test_strip_removes_only_cycle_keys(self):
+    def test_strip_removes_the_whole_front_matter_of_the_block(self):
         stripped = mcp_cycle.strip_cycle_block(BLOCK)
         self.assertNotIn("rot-ficticia", stripped)
         self.assertNotIn("fila_alternada", stripped)
-        self.assertIn("description: Ciclo fictício para testes.", stripped)
+        self.assertNotIn("description:", stripped)
+        self.assertTrue(stripped.startswith("# Current cycle (fictional)"))
         self.assertIn("- Block: hypertrophy.", stripped)
-        self.assertTrue(stripped.startswith("---\n"))
+
+    def test_malformed_routine_keys_never_leak_and_are_invalid(self):
+        variants = {
+            "indented": BLOCK.replace("rotina_A: rot-ficticia-a", "  rotina_A: rot-ficticia-a"),
+            "quoted": BLOCK.replace("rotina_A: rot-ficticia-a", '"rotina_A": rot-ficticia-a'),
+            "hyphen": BLOCK.replace("rotina_A: rot-ficticia-a", "rotina-A: rot-ficticia-a"),
+            "list item": BLOCK.replace("rotina_A: rot-ficticia-a", "- rotina_A: rot-ficticia-a"),
+            "only bad key": "---\ndescription: x\n  rotina_A: rot-ficticia-a\n---\n# Nota\n",
+            "not closed": "---\nrotina_A: rot-ficticia-a\n# Nota\n",
+        }
+        for name, text in variants.items():
+            with self.subTest(name):
+                self.assertNotIn("rot-ficticia", mcp_cycle.strip_cycle_block(text))
+                with self.assertRaises(mcp_cycle.BlockError) as raised:
+                    mcp_cycle.parse_cycle_block(text)
+                self.assertNotIn("rot-ficticia", str(raised.exception))
 
     def test_strip_drops_empty_front_matter_and_block_lists(self):
         text = BLOCK.replace("description: Ciclo fictício para testes.\n", "").replace(
@@ -373,6 +414,37 @@ class CycleServerTests(unittest.TestCase):
         self.assertEqual(state["status"], "invalid_block")
         self.assertIn("rotina_C", state["reason"])
         self.assertEqual(CycleConn.calls, [])
+
+    def test_invalid_routine_key_in_server_is_invalid_block_and_never_served(self):
+        server = self.server(BLOCK.replace("rotina_A: rot-ficticia-a", "  rotina_A: rot-ficticia-a"))
+
+        async def fn(client):
+            constraints = await client.call_tool("training_constraints", {})
+            resources = (await client.list_resources()).resources
+            texts = [(await client.read_resource(r.uri)).contents[0].text for r in resources]
+            return constraints, texts, client.instructions
+        constraints, texts, instructions = self.run_client(server, fn)
+        payload = json.loads(constraints.content[0].text)
+        self.assertEqual(payload["cycle_state"]["state"]["status"], "invalid_block")
+        for text in [constraints.content[0].text, *texts, instructions or ""]:
+            self.assertNotIn("rot-ficticia", text)
+
+    def test_unexpected_failure_keeps_training_constraints_working(self):
+        server = self.server(BLOCK, sessions((2, "A")))
+
+        async def fn(client):
+            return (await client.call_tool("training_constraints", {}),
+                    await client.call_tool("cycle_state", {}))
+        with patch.object(mcp_cycle, "compute_state", side_effect=RuntimeError("boom")):
+            constraints, state = self.run_client(server, fn)
+        self.assertFalse(constraints.is_error)
+        payload = json.loads(constraints.content[0].text)
+        self.assertEqual(payload["cycle_state"]["state"],
+                         {"status": "unavailable", "reason": "cycle state failed (RuntimeError)"})
+        self.assertIn("Max RPE 8", payload["restrictions"][0]["text"])
+        self.assertIn("hypertrophy", payload["current_cycle"][0]["text"])
+        self.assertFalse(state.is_error)
+        self.assertNotIn("boom", constraints.content[0].text + state.content[0].text)
 
     def test_database_failure_keeps_training_constraints_working(self):
         def broken():

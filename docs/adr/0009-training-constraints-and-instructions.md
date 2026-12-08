@@ -85,8 +85,8 @@ note text is committed.
 
 `training_constraints` also returns `cycle_state`, the computed state of the
 cycle from [0010](0010-computed-cycle-state.md). It is the only part of the tool
-that reads the database. A database failure returns `status: unavailable` in
-that field, and the notes are still served. The cycle keys of the note's front
-matter are removed before the note is served or embedded, so the routine ids do
-not reach the instructions. The computed state is not embedded, because it would
+that reads the database. Any failure of that computation returns `status:
+unavailable` in that field, and the restrictions and the notes are still served.
+The front matter that holds the cycle block is removed before the note is served
+or embedded, so the routine ids do not reach the instructions. The computed state is not embedded, because it would
 go stale after each workout.

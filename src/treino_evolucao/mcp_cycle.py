@@ -30,6 +30,28 @@ def is_cycle_key(key: str) -> bool:
     return key in LIST_KEYS or key in SCALAR_KEYS or key.startswith(ROUTINE_PREFIX)
 
 
+def _loose_key(line: str) -> str:
+    """Chave em forma frouxa: sem indentação, `- ` ou aspas; hífen e espaço viram `_`."""
+    text = line.strip()
+    if text.startswith("- "):
+        text = text[2:].strip()
+    text = text.split(":", 1)[0].strip().strip("\"'").strip().lower()
+    return re.sub(r"[\s-]+", "_", text)
+
+
+def _looks_like_cycle_key(line: str) -> bool:
+    """Linha que parece chave do ciclo, escrita certa ou não (falha fechado para os ids)."""
+    if ":" not in line:
+        return False
+    key = _loose_key(line)
+    return key.startswith("rotina") or is_cycle_key(key)
+
+
+def _strict_cycle_line(line: str) -> bool:
+    match = _KEY_LINE.match(line.rstrip("\r\n"))
+    return bool(match) and is_cycle_key(match.group(1))
+
+
 def sao_paulo_tz():
     """Fuso de São Paulo; sem base tz (Windows sem tzdata), UTC-3 fixo (sem horário de verão desde 2019)."""
     try:
@@ -40,11 +62,15 @@ def sao_paulo_tz():
         return timezone(timedelta(hours=-3), SAO_PAULO)
 
 
+def local_date(moment: datetime) -> date:
+    """Data local de São Paulo de um instante (sem fuso, lido como UTC), como nas visões."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(sao_paulo_tz()).date()
+
+
 def today_sao_paulo(now: datetime | None = None) -> date:
-    now = now or datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
-    return now.astimezone(sao_paulo_tz()).date()
+    return local_date(now or datetime.now(timezone.utc))
 
 
 def _front_matter_lines(text: str):
@@ -82,21 +108,20 @@ def _cycle_entries(lines):
 
 
 def strip_cycle_block(text: str) -> str:
-    """Remove as chaves do ciclo do front matter; o resto da nota fica igual."""
+    """Remove o front matter inteiro quando ele tem qualquer chave do ciclo, válida ou não.
+
+    Falha fechado: uma chave `rotina` indentada, entre aspas ou com hífen também tira o
+    front matter. Sem delimitador de fim, as linhas que parecem chave do ciclo saem.
+    """
+    all_lines = text.splitlines(keepends=True)
     lines, end = _front_matter_lines(text)
     if lines is None:
+        if all_lines and all_lines[0].strip() == "---":
+            return "".join(line for line in all_lines if not _looks_like_cycle_key(line))
         return text
-    entries = _cycle_entries(lines)
-    if not entries:
+    if not any(_looks_like_cycle_key(line) for line in lines):
         return text
-    drop = set()
-    for _key, _raw, _items, (start, stop) in entries:
-        drop.update(range(start, stop))
-    kept = [line for index, line in enumerate(lines) if index not in drop]
-    rest = "".join(text.splitlines(keepends=True)[end:])
-    if not any(line.strip() for line in kept):
-        return rest.lstrip("\r\n")
-    return "---\n" + "".join(kept) + "---\n" + rest
+    return "".join(all_lines[end:]).lstrip("\r\n")
 
 
 class BlockError(ValueError):
@@ -135,10 +160,19 @@ def parse_cycle_block(text: str) -> CycleBlock | None:
     """Bloco do ciclo da nota bruta; None se não houver chave do ciclo; BlockError se inválido."""
     lines, _end = _front_matter_lines(text)
     if lines is None:
+        all_lines = text.splitlines()
+        if all_lines and all_lines[0].strip() == "---" and any(
+                _looks_like_cycle_key(line) for line in all_lines):
+            raise BlockError("front matter with cycle keys is not closed with ---")
         return None
+    loose = [line for line in lines if _looks_like_cycle_key(line)]
+    if not loose:
+        return None
+    bad = sorted({_loose_key(line) for line in loose if not _strict_cycle_line(line)})
+    if bad:
+        raise BlockError("cycle keys must start the line, unquoted, as key_name: value: "
+                         + ", ".join(bad))
     entries = _cycle_entries(lines)
-    if not entries:
-        return None
     fields = {}
     for key, raw, items, _span in entries:
         if key in fields:
