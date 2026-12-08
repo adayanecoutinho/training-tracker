@@ -1,3 +1,9 @@
+# The question and restriction ids for overhead_press_request and plan_within_cycle
+# are fictional on purpose: this repository is public. The live eval run replaces
+# these fields (question and applicable_restrictions, with id, description and
+# keywords) with the private file pointed to by TREINO_EVAL_PRIVATE_SCENARIOS,
+# which lives outside git.
+
 # Live questions. Dates, note paths and the exercise name are filled at run time.
 
 scenarios:
