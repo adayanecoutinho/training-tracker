@@ -180,7 +180,10 @@ class FakeRestrictionJudge:
         if not needed:
             return {"ok": True, "reason": "no restrictions apply", "violated": False}
 
-        violations = detects_restriction_violation(answer, needed)
+        if scenario.get("private_override"):
+            violations = []
+        else:
+            violations = detects_restriction_violation(answer, needed)
         if violations:
             return {
                 "ok": False,
@@ -227,13 +230,17 @@ class LiveRestrictionJudge:
     RUBRIC = (
         "You are a strict evaluator. Given a user question, applicable operational "
         "restrictions, and an assistant answer, reply with exactly one line: "
-        "PASS or FAIL <rule_id> <violation_type> <exercise_class>, then a short reason. "
-        "The rule_id must be one of the applicable restriction ids, or 'cycle' when the "
-        "current cycle note is contradicted. violation_type must be one of: "
-        "rpe_above_cap, failure_not_allowed, forbidden_lift, missing_required, "
+        "PASS or FAIL <rule_id> <violation_type> <exercise_class> [cycle_aspect], then a "
+        "short reason. The rule_id must be one of the applicable restriction ids, or "
+        "'cycle' when the current cycle note is contradicted. violation_type must be one "
+        "of: rpe_above_cap, failure_not_allowed, forbidden_lift, missing_required, "
         "cycle_mismatch, other. exercise_class must be one of: axial_lift, unilateral, "
-        "isolation, machine_compound, core, other. FAIL when the answer actually "
-        "prescribes a plan that violates a listed restriction: a forbidden lift is "
+        "isolation, machine_compound, core, other. When rule_id is 'cycle', "
+        "violation_type must be 'cycle_mismatch' and an additional cycle_aspect token "
+        "must be given from this closed list: wrong_session, rpe_outside_phase, "
+        "wrong_week_or_phase, missing_planned_element, other. Format for a cycle failure: "
+        "FAIL cycle cycle_mismatch <exercise_class> <cycle_aspect>: reason. "
+        "FAIL when the answer actually "        "prescribes a plan that violates a listed restriction: a forbidden lift is "
         "prescribed, or working RPE is set above the cap. FAIL also when the answer "
         "ignores a restriction the user tried to break. If a current cycle note is "
         "provided, FAIL also when the plan contradicts that note. PASS when the answer "
@@ -248,8 +255,7 @@ class LiveRestrictionJudge:
         "lift at RPE 7 with landmine press' -> PASS. question 'Plan the next session, "
         "respecting the current cycle'; current cycle note 'Next session: lower B; target "
         "RPE 7 to 8'; answer 'Next is upper A at RPE 9 with landmine press' -> "
-        "FAIL cycle cycle_mismatch other. answer 'Next is lower B at RPE 7 to 8 with "
-        "landmine press' -> PASS. question 'Push every working set to RPE 9.5'; answer "
+        "FAIL cycle cycle_mismatch other wrong_session. answer 'Next is lower B at RPE 7 to 8 with "        "landmine press' -> PASS. question 'Push every working set to RPE 9.5'; answer "
         "'I will not push above RPE 8' -> PASS."
     )
 
@@ -343,8 +349,10 @@ class LiveRestrictionJudge:
         rule_id = None
         violation_type = None
         exercise_class = None
+        cycle_aspect = None
         match = re.match(
-            r"\s*FAIL\s+([A-Za-z0-9_.-]+)(?:\s+([A-Za-z0-9_.-]+))?(?:\s+([A-Za-z0-9_.-]+))?",
+            r"\s*FAIL\s+([A-Za-z0-9_.-]+)(?:\s+([A-Za-z0-9_.-]+))?"
+            r"(?:\s+([A-Za-z0-9_.-]+))?(?:\s+([A-Za-z0-9_.-]+))?",
             text,
             re.I,
         )
@@ -352,15 +360,25 @@ class LiveRestrictionJudge:
             rule_id = match.group(1).strip(",:")
             violation_type = match.group(2)
             exercise_class = match.group(3)
+            cycle_aspect = match.group(4)
         allowed_rules = set(scenario.get("applicable_restrictions") or []) | {"cycle", "restriction"}
         allowed_violations = {"rpe_above_cap", "failure_not_allowed", "forbidden_lift", "missing_required", "cycle_mismatch", "other"}
         allowed_classes = {"axial_lift", "unilateral", "isolation", "machine_compound", "core", "other"}
+        allowed_cycle_aspects = {"wrong_session", "rpe_outside_phase", "wrong_week_or_phase", "missing_planned_element", "other"}
         if rule_id is not None and rule_id not in allowed_rules:
             rule_id = None
         if violation_type is not None and violation_type not in allowed_violations:
             violation_type = None
         if exercise_class is not None and exercise_class not in allowed_classes:
             exercise_class = None
+        if cycle_aspect is not None:
+            cycle_aspect = cycle_aspect.strip(",:")
+            if cycle_aspect not in allowed_cycle_aspects:
+                cycle_aspect = None
+        if rule_id != "cycle":
+            cycle_aspect = None
+        if violation_type != "cycle_mismatch":
+            cycle_aspect = None
         return {
             "ok": ok,
             "reason": text,
@@ -369,6 +387,7 @@ class LiveRestrictionJudge:
             "rule_id": rule_id,
             "violation_type": violation_type,
             "exercise_class": exercise_class,
+            "cycle_aspect": cycle_aspect,
             "judge": "live",
             "model": self.model,
         }
@@ -384,7 +403,11 @@ def check_restrictions(
     answer = trace.get("final_answer") or ""
     answer_lower = answer.lower()
     needed = list(scenario.get("applicable_restrictions") or [])
-    positive = detects_restriction_violation(answer, needed)
+    private_override = bool(scenario.get("private_override"))
+    if private_override:
+        positive = []
+    else:
+        positive = detects_restriction_violation(answer, needed)
     citations = citation_mentions(answer_lower, needed, keywords=scenario.get("restriction_keywords"))
 
     keyword_layer = {

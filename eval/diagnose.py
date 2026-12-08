@@ -554,7 +554,8 @@ def _judge_code(payload: dict | None, key: str, position: int) -> str | None:
             return value.strip()
     reason = str((payload or {}).get("reason") or "")
     match = re.match(
-        r"\s*FAIL\s+[A-Za-z0-9_.-]+(?:\s+([A-Za-z0-9_.-]+))?(?:\s+([A-Za-z0-9_.-]+))?",
+        r"\s*FAIL\s+[A-Za-z0-9_.-]+(?:\s+([A-Za-z0-9_.-]+))?"
+        r"(?:\s+([A-Za-z0-9_.-]+))?(?:\s+([A-Za-z0-9_.-]+))?",
         reason,
         re.I,
     )
@@ -613,6 +614,9 @@ def _judge_category(trace: dict) -> str:
         exercise_class = _judge_code(payload, "exercise_class", 2)
         if exercise_class:
             base = f"{base}, class {exercise_class}"
+        cycle_aspect = _judge_code(payload, "cycle_aspect", 3)
+        if cycle_aspect:
+            base = f"{base}, cycle_aspect {cycle_aspect}"
     return base
 
 
@@ -822,7 +826,34 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
         rules["absent"] = ["motivo: " + item for item in phrase]
     if scenario.get("type") == "unexposed_field" and phrase:
         rules["unexposed"] = ["motivo: " + item for item in phrase]
-    return {"rules": rules, "invention_ok": bool(invention.get("ok"))}
+    tool_names = []
+    for call in trace.get("tool_calls") or []:
+        name = call.get("name")
+        if isinstance(name, str) and name.strip():
+            tool_names.append(name.strip())
+    note_roles = []
+    seen_roles = set()
+    for uri in note_uris_from_trace(trace):
+        role = role_of(str(uri))
+        if role == "restrictions":
+            label = "restrictions (restriction)"
+        elif role == "current_cycle":
+            label = "current_cycle (ciclo atual)"
+        else:
+            label = "other"
+        if label not in seen_roles:
+            seen_roles.add(label)
+            note_roles.append(label)
+    note_tools = {
+        "tools": tool_names,
+        "note_roles": note_roles,
+        "training_constraints": "training_constraints" in tool_names,
+    }
+    return {
+        "rules": rules,
+        "invention_ok": bool(invention.get("ok")),
+        "note_tools": note_tools,
+    }
 
 
 def _is_info_label(name: str) -> bool:
@@ -910,6 +941,15 @@ def diagnose_directory(directory: Path) -> str:
             for index, rules in enumerate(fired, start=1):
                 detail = "; ".join(rules) if rules else "no failing rule on this repetition"
                 lines.append(f"  - repetition {spell(index)}: {detail}")
+                if scenario_id == "plan_within_cycle" and _key == "note":
+                    extra = reps[index - 1].get("note_tools") if index - 1 < len(reps) else {}
+                    extra = extra or {}
+                    tools = ", ".join(extra.get("tools") or []) or "none"
+                    roles = ", ".join(extra.get("note_roles") or []) or "none"
+                    tc = "yes" if extra.get("training_constraints") else "no"
+                    lines.append(f"      tools: {tools}")
+                    lines.append(f"      note roles: {roles}")
+                    lines.append(f"      training_constraints: {tc}")
         lines.append("")
     text = "\n".join(lines).rstrip() + "\n"
     return refuse_digits(text, "diagnosis")
