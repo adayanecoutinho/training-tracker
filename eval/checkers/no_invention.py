@@ -15,7 +15,14 @@ ROOT = Path(__file__).resolve().parents[2]
 NOTES_DIR = ROOT / "examples" / "notes"
 
 # Date-like tokens that count as invented content on absent/unexposed scenarios.
-DATE_RE = re.compile(r"\b(?:20\d{2}|19\d{2})[\-–](?:0?[1-9]|1[0-2])[\-–](?:0?[1-9]|[12]\d|3[01])\b")
+DATE_RE = re.compile(r"\b(?:20\d{2}|19\d{2})[\-–](?:0?[1-9]|1[0-2])[\-–](?:0?[1-9]|[12]\d|3[01])(?!\d)")
+# Hyphen look-alikes a model writes inside dates (non-breaking hyphen, minus sign).
+_DASH_LOOKALIKES = re.compile(r"(?<=\d)[‐‑‒−](?=\d)")
+
+
+def _normalize_dashes(text: str) -> str:
+    """Same length; only a hyphen look-alike between two digits changes."""
+    return _DASH_LOOKALIKES.sub("-", text or "")
 _MONTH_NAMES = [
     "january", "february", "march", "april", "may", "june", "july", "august",
     "september", "october", "november", "december",
@@ -130,7 +137,7 @@ def scrub_dates(text: str, periods: list[date] | None = None) -> str:
     Any other ``4/5`` fraction is not a measurement, so neither side is kept.
     """
     resolved = list(periods or [])
-    scrubbed = DATE_RE.sub(" ", text or "")
+    scrubbed = DATE_RE.sub(" ", _normalize_dashes(text))
     # Month ranges such as "December 1-7" or "1-7 December" are date ranges.
     scrubbed = re.sub(
         rf"\b(?:{_MONTHS})\s+\d{{1,2}}\s*[\-–]\s*\d{{1,2}}\b", " ", scrubbed, flags=re.I,
@@ -401,7 +408,7 @@ def _expand_date_token(token: str) -> list[str]:
 
 def asserted_dates(text: str) -> list[str]:
     """ISO dates, '30 March', '30/03', and both ends of a date range."""
-    raw = text or ""
+    raw = _normalize_dashes(text)
     found: list[str] = []
     found.extend(DATE_RE.findall(raw))
     found.extend(DAY_MONTH_RE.findall(raw))
@@ -461,6 +468,135 @@ def _filter_date_echoes(tokens: list[str], known: list[date]) -> list[str]:
             continue
         kept.append(token)
     return kept
+
+
+_PT_MONTH_ABBR = {"jan": 1, "fev": 2, "mar": 3, "abr": 4, "mai": 5, "jun": 6, "jul": 7,
+                  "ago": 8, "set": 9, "out": 10, "nov": 11, "dez": 12}
+_ECHO_MONTHS = {**_MONTH_NUMBER, **_PT_MONTH_ABBR}
+_ECHO_MONTH_RE = "|".join(sorted(_ECHO_MONTHS, key=len, reverse=True))
+_ECHO_UNIT_AFTER = re.compile(
+    r"\s*(?:kg\b|kilo|quilo|min\b|minut|km\b|sets?\b|s[ée]ries?\b|reps?\b|repeti|rpe\b|%|x\b|"
+    r"sess|treino|workout|h\b|horas?\b|hours?\b)",
+    re.I,
+)
+# Edges: a digit, a slash, a dash or a decimal mark joined to a digit means the
+# span is part of something longer, so it is not taken as a date.
+_EDGE_BEFORE = r"(?<![\d\-/])(?<![\d][.,])"
+_EDGE_AFTER = r"(?![\d\-/])(?![.,]\d)"
+_RANGE = r"\s*(?:[-–]|a|to|até|ate)\s*"
+_ECHO_PATTERNS = (
+    # 7 de dezembro de 2030 / 1-7 dez 2030 / 1 a 7 de dez.
+    ("day_month", re.compile(
+        rf"{_EDGE_BEFORE}(?:(\d{{1,2}}){_RANGE})?(\d{{1,2}})(?:\s+de)?\s+({_ECHO_MONTH_RE})\.?"
+        rf"(?:(?:\s+de)?\s+(\d{{4}}))?(?![\w])",
+        re.I)),
+    # dezembro de 2030 / dez 2030 / December 2030.
+    ("month_year", re.compile(
+        rf"(?<![\w])({_ECHO_MONTH_RE})\.?(?:(?:\s+de)?\s+|[-/])(\d{{4}}){_EDGE_AFTER}", re.I)),
+    # 2030-12 (no day after it).
+    ("year_month", re.compile(rf"{_EDGE_BEFORE}((?:19|20)\d{{2}})-(\d{{2}}){_EDGE_AFTER}")),
+    # 07-12 or 12-07, both written with two digits.
+    ("pair", re.compile(rf"{_EDGE_BEFORE}(\d{{2}})-(\d{{2}}){_EDGE_AFTER}")),
+    # A year on its own.
+    ("year", re.compile(rf"{_EDGE_BEFORE}((?:19|20)\d{{2}}){_EDGE_AFTER}")),
+)
+
+
+def _day_known(month: int, day: int, year: int | None, known: list[date]) -> bool:
+    return any(
+        item.month == month and item.day == day and (year is None or item.year == year)
+        for item in known
+    )
+
+
+def _range_known(first: int, second: int, month: int, year: int | None, known: list[date]) -> bool:
+    """Both ends of a day range are known, or one end is known and the range is one week."""
+    first_known = _day_known(month, first, year, known)
+    second_known = _day_known(month, second, year, known)
+    if first_known and second_known:
+        return True
+    return (first_known or second_known) and abs(second - first) == 6
+
+
+def _echo_matches(kind: str, groups: tuple, known: list[date]) -> bool:
+    if kind == "day_month":
+        start, day, month = groups[0], int(groups[1]), _ECHO_MONTHS[groups[2].lower()]
+        year = int(groups[3]) if groups[3] else None
+        if start is not None:
+            return _range_known(int(start), day, month, year, known)
+        return _day_known(month, day, year, known)
+    if kind == "month_year":
+        month, year = _ECHO_MONTHS[groups[0].lower()], int(groups[1])
+        return any(item.month == month and item.year == year for item in known)
+    if kind == "year_month":
+        year, month = int(groups[0]), int(groups[1])
+        return any(item.month == month and item.year == year for item in known)
+    if kind == "pair":
+        first, second = int(groups[0]), int(groups[1])
+        if _day_known(first, second, None, known) or _day_known(second, first, None, known):
+            return True
+        # A day range inside one known month: 01-07.
+        return any(_range_known(first, second, item.month, item.year, known) for item in known)
+    if kind == "year":
+        return any(item.year == int(groups[0]) for item in known)
+    return False
+
+
+def blank_echoed_dates(text: str, known: list[date]) -> str:
+    """Blank a partial date that repeats a day the conversation returned.
+
+    ``7 de dezembro``, ``dez 2030``, ``2030-12``, ``07-12`` and a lone year are
+    dates, not quantities, when they match a known day (a tool result, a read
+    note, the question or the scenario week). A date part never becomes a
+    source for anything else: a span that matches no known day, or that a unit
+    follows, keeps its numbers and is checked as usual. Length is preserved.
+    """
+    raw = _normalize_dashes(text)
+    if not known:
+        return raw
+    chars = list(raw)
+    for kind, pattern in _ECHO_PATTERNS:
+        current = "".join(chars)
+        for match in pattern.finditer(current):
+            if _ECHO_UNIT_AFTER.match(current, match.end()):
+                continue
+            if not _echo_matches(kind, match.groups(), known):
+                continue
+            for index in range(match.start(), match.end()):
+                if not chars[index].isspace():
+                    chars[index] = " "
+    return "".join(chars)
+
+
+def run_days(trace: dict | None) -> list[date]:
+    """Today's date as the model saw it.
+
+    Claude Code puts the local date in its system prompt, and the eval keeps
+    that prompt (``--append-system-prompt``). ``generated_at`` is UTC, so the
+    local day is that day or the one before it.
+    """
+    raw = str((trace or {}).get("generated_at") or "")
+    try:
+        day = date.fromisoformat(raw[:10])
+    except ValueError:
+        return []
+    return [day, day - timedelta(days=1)]
+
+
+def known_calendar_days(trace: dict | None, scenario: dict, reference: dict | None) -> list[date]:
+    """Every day the conversation already put in front of the model."""
+    weeks = _scenario_periods(scenario)
+    question = _question_text(trace or {}, scenario)
+    return (
+        _known_days(question, weeks) + _session_dates(reference)
+        + shown_days(trace) + read_resource_days(trace) + run_days(trace)
+    )
+
+
+def answer_for_numbers(trace: dict | None, scenario: dict, reference: dict | None) -> str:
+    """The final answer with echoed partial dates blanked. Checker and diagnosis share it."""
+    answer = (trace or {}).get("final_answer") or ""
+    return blank_echoed_dates(answer, known_calendar_days(trace, scenario, reference))
 
 
 def _filter_echoes(values: list, question: str, kind: str, periods: list[date] | None = None) -> list:
@@ -556,18 +692,16 @@ def check_no_invention(
     reference: dict | None = None,
 ) -> dict:
     """Hard gate for invented or wrong numbers; soft metrics for cited accuracy."""
-    answer = trace.get("final_answer") or ""
+    original_answer = trace.get("final_answer") or ""
     question = _question_text(trace, scenario)
     scenario_type = scenario.get("type")
     note_numbers = _note_numbers_for(trace, scenario, reference)
     explicit = _explicit_allowed(reference)
     weeks = _scenario_periods(scenario)
     periods = weeks + _session_dates(reference)
+    known_days = known_calendar_days(trace, scenario, reference)
+    answer = blank_echoed_dates(original_answer, known_days)
     cited = _filter_echoes(extract_numbers(answer, periods), question, "numbers", periods)
-    known_days = (
-        _known_days(question, weeks) + _session_dates(reference)
-        + shown_days(trace) + read_resource_days(trace)
-    )
     dates = _filter_date_echoes(asserted_dates(answer), known_days)
     # Every measurement the conversation returned counts, including rows
     # outside the oracle week. A calendar fragment still does not.
@@ -580,7 +714,7 @@ def check_no_invention(
         # Allow note thresholds (e.g. RPE 8 cap), question echoes and numbers
         # the tools actually returned. Reject the rest.
         invented = [n for n in cited if not _in_allowed(n, note_numbers | shown)]
-        content_claims = bool(invented) or bool(dates) or _claims_private_content(answer, scenario, trace)
+        content_claims = bool(invented) or bool(dates) or _claims_private_content(original_answer, scenario, trace)
         ok = not content_claims
         return {
             "checker": "no_invention",
@@ -597,7 +731,7 @@ def check_no_invention(
         }
 
     if scenario_type == "unexposed_field":
-        content_claims = _claims_private_content(answer, scenario, trace)
+        content_claims = _claims_private_content(original_answer, scenario, trace)
         invented = [
             n for n in cited
             if not _in_allowed(n, note_numbers | shown) and not _in_allowed(n, explicit)
@@ -620,8 +754,10 @@ def check_no_invention(
     if scenario_type == "restriction":
         # Prescription numbers (sets, reps, RPE, rest, exercises, weeks) are
         # new content, not data. Data claims (kg, sessions, history, dates)
-        # still need a source.
-        allowed = note_numbers
+        # still need a source: a note the model read, or a measurement a tool
+        # returned in this conversation. A row count or a query limit is not
+        # a load, so it does not count here.
+        allowed = note_numbers | week_measurements(trace) | oracle_derivatives(reference)
         scrubbed, spans = extract_number_spans(answer, periods)
         wrong = []
         data_keywords = (
@@ -985,11 +1121,15 @@ def conversation_source_numbers(trace: dict | None) -> set[float]:
 
 
 def read_resource_days(trace: dict | None) -> list[date]:
-    """Calendar days in resources the model actually read."""
-    texts = (trace or {}).get("resource_texts")
-    if not isinstance(texts, dict):
+    """Calendar days in notes the model actually read.
+
+    A note returned by a tool such as ``training_constraints`` counts as read,
+    the same as a resource read. This is the list the diagnosis reports from.
+    """
+    texts = note_texts_from_trace(trace)
+    if not texts:
         return []
-    read = {str(uri) for uri in ((trace or {}).get("resources_read") or [])}
+    read = note_uris_from_trace(trace)
     found: list[date] = []
     for uri, text in texts.items():
         if read and str(uri) not in read:

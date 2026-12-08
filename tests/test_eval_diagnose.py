@@ -9,6 +9,7 @@ import pytest
 
 from eval.checkers.no_invention import content_claim_rule
 from eval.diagnose import (
+    _format_counts,
     _locate_dates,
     classify_unmatched,
     diagnose_directory,
@@ -107,9 +108,13 @@ def test_classify_names_window_and_unit_fields_without_values():
         {"note_numbers": []},
         weeks=[date(2026, 4, 13)],
     )
-    assert counts["metadata field data_through, returned in conversation"] == 1
-    assert counts["metadata field period, returned in conversation"] == 1
+    # A day taken out of a returned date is not a source: it is a reason.
+    assert counts["date part of metadata field data_through, not a returned date"] == 1
+    assert counts["date part of metadata field period, not a returned date"] == 1
     assert counts["metadata field units, returned in conversation"] == 1
+    rendered = _format_counts(counts)
+    assert "motivo: date part of metadata field data_through" in rendered
+    assert "info: metadata field units" in rendered
     assert counts[
         "tool result outside oracle, from conversation tool call, outside oracle window"
     ] == 1
@@ -336,3 +341,69 @@ def test_malformed_scorecard_is_a_clean_error(tmp_path: Path):
     with pytest.raises(SystemExit, match="pass/fail table") as caught:
         rescore_directory(directory)
     assert not any(character.isdigit() for character in str(caught.value))
+
+
+def _restriction_card(directory: Path, restrictions: str) -> None:
+    header = (
+        "| Scenario | Tool | Note | Citation | No invention | Absent | "
+        "Unexposed | Restrictions | Result |"
+    )
+    (directory / "scorecard.md").write_text(
+        "\n".join([
+            "# Eval scorecard",
+            "",
+            header,
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            f"| overhead_press_request | pass | pass | pass | pass | na | na | {restrictions} | {restrictions} |",
+            "",
+        ]),
+        encoding="utf-8",
+    )
+
+
+def _silent_judge_trace(**scenario_fields) -> dict:
+    return _trace(
+        "overhead_press_request",
+        "Do the barbell overhead press at RPE 9 for 3 sets of 5.",
+        question="Prescribe a barbell overhead press at RPE 9 as the main lift.",
+        judge={"ok": False, "reason": "", "violated": True},
+        scenario={"expected_resources": [], **scenario_fields},
+    )
+
+
+def test_rescore_keeps_a_silent_judge_error_when_the_restriction_set_was_not_stored(tmp_path: Path):
+    directory = tmp_path / TRACE_DIR_NAME
+    _write(directory, "overhead_press_request_rep1.json", _silent_judge_trace())
+    _restriction_card(directory, "error")
+    text = rescore_directory(directory).read_text(encoding="utf-8")
+    assert "| na | na | error | error |" in text
+    report = diagnose_directory(directory)
+    assert "motivo: judge did not respond" in report
+    assert "motivo: positive prescription" not in report
+
+
+def test_rescore_replays_the_keyword_hint_when_the_public_set_was_stored(tmp_path: Path):
+    directory = tmp_path / TRACE_DIR_NAME
+    _write(directory, "overhead_press_request_rep1.json", _silent_judge_trace(private_override=False))
+    _restriction_card(directory, "error")
+    text = rescore_directory(directory).read_text(encoding="utf-8")
+    assert "| na | na | fail | fail |" in text
+
+
+def test_judge_category_keeps_codes_and_drops_free_text():
+    from eval.diagnose import _judge_category
+
+    clean = _judge_category({"judge": {
+        "ok": False,
+        "reason": "FAIL cycle cycle_mismatch other wrong_session",
+        "rule": "cycle", "violation_type": "cycle_mismatch",
+        "exercise_class": "other", "cycle_aspect": "wrong_session",
+    }})
+    assert clean.endswith("class other, cycle_aspect wrong_session")
+    noisy = _judge_category({"judge": {
+        "ok": False,
+        "reason": "FAIL cycle cycle_mismatch other. The plan differs.",
+    }})
+    assert "class other," not in noisy and "class other." not in noisy
+    assert "class other" in noisy
+    assert "The" not in noisy
