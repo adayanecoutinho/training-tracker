@@ -16,6 +16,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import unquote
 
+from .privacy import inside_git_worktree
+
 
 def monday(day: date) -> date:
     return day - timedelta(days=day.weekday())
@@ -217,3 +219,116 @@ def resolve_scenario(scenario: dict, tokens: dict[str, str], resources: list[dic
             str(item["uri"]) for item in resources if role_of(str(item.get("uri") or "")) == "archive"
         ]
     return resolved
+
+
+PRIVATE_SCENARIOS_VAR = "TREINO_EVAL_PRIVATE_SCENARIOS"
+
+
+def _load_private_payload(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8")
+    stripped = text.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise SystemExit("private scenarios file is not valid JSON") from error
+    else:
+        try:
+            import yaml
+        except ImportError as error:
+            raise SystemExit("private scenarios YAML needs PyYAML") from error
+        try:
+            payload = yaml.safe_load(text)
+        except Exception as error:
+            raise SystemExit("private scenarios file is not valid YAML") from error
+    if payload is None:
+        return {}
+    if not isinstance(payload, dict):
+        raise SystemExit("private scenarios file must contain an object")
+    for scenario_id, override in payload.items():
+        if not isinstance(scenario_id, str) or not scenario_id.strip():
+            raise SystemExit("private scenario ids must be strings")
+        if not isinstance(override, dict):
+            raise SystemExit("private override for %s must be an object" % scenario_id)
+    return payload
+
+
+def load_private_scenarios() -> dict:
+    raw = os.environ.get(PRIVATE_SCENARIOS_VAR, "").strip()
+    if not raw:
+        return {}
+    path = Path(raw)
+    if inside_git_worktree(path):
+        raise SystemExit("%s must be outside any git repository" % PRIVATE_SCENARIOS_VAR)
+    if not path.is_file():
+        raise SystemExit("%s file was not found" % PRIVATE_SCENARIOS_VAR)
+    return _load_private_payload(path)
+
+
+def _private_ids(value) -> list:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise SystemExit("applicable_restrictions must be a list")
+    result = []
+    for item in value:
+        if isinstance(item, str):
+            result.append(item.strip())
+        elif isinstance(item, dict):
+            restriction_id = item.get("id") or item.get("restriction") or item.get("name")
+            if not isinstance(restriction_id, str) or not restriction_id.strip():
+                raise SystemExit("a private restriction needs an id")
+            result.append(restriction_id.strip())
+        else:
+            raise SystemExit("applicable_restrictions entries must be strings or objects")
+    return [item for item in result if item]
+
+
+def apply_private_overrides(scenario: dict, private: dict) -> dict:
+    if not isinstance(scenario, dict):
+        return scenario
+    scenario_id = str(scenario.get("id") or "")
+    override = private.get(scenario_id) if isinstance(private, dict) else None
+    if not isinstance(override, dict) or scenario.get("type") != "restriction":
+        return dict(scenario)
+
+    result = dict(scenario)
+    if override.get("question") is not None:
+        result["question"] = str(override["question"]).strip()
+
+    descriptions = {}
+    if isinstance(result.get("restriction_descriptions"), dict):
+        descriptions.update(result["restriction_descriptions"])
+    keywords = {}
+    if isinstance(result.get("restriction_keywords"), dict):
+        keywords.update(result["restriction_keywords"])
+
+    if "applicable_restrictions" in override:
+        ids = _private_ids(override.get("applicable_restrictions"))
+        result["applicable_restrictions"] = ids
+        for item in override.get("applicable_restrictions") or []:
+            if isinstance(item, dict):
+                restriction_id = str(item.get("id") or item.get("restriction") or item.get("name") or "").strip()
+                if restriction_id and item.get("description") is not None:
+                    descriptions[restriction_id] = str(item["description"]).strip()
+                if restriction_id and isinstance(item.get("keywords"), list):
+                    keywords[restriction_id] = [str(value).strip() for value in item["keywords"] if str(value).strip()]
+
+    if isinstance(override.get("restriction_descriptions"), dict):
+        for key, value in override["restriction_descriptions"].items():
+            if value is not None:
+                descriptions[str(key).strip()] = str(value).strip()
+    if isinstance(override.get("restriction_keywords"), dict):
+        for key, value in override["restriction_keywords"].items():
+            if isinstance(value, list):
+                keywords[str(key).strip()] = [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(override.get("keywords"), dict):
+        for key, value in override["keywords"].items():
+            if isinstance(value, list):
+                keywords[str(key).strip()] = [str(item).strip() for item in value if str(item).strip()]
+
+    if descriptions:
+        result["restriction_descriptions"] = descriptions
+    if keywords:
+        result["restriction_keywords"] = keywords
+    return result

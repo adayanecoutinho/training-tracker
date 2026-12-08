@@ -25,7 +25,7 @@ from .live_tools import dispatch_tool_use, merge_anthropic_tools
 from .oracle import load_snapshot, reference_for, restriction_text, tokens_from
 from .privacy import inside_git_worktree, require_live_out, write_mcp_config
 from .prompt import NEUTRAL_SYSTEM
-from .resolve import resolve_scenario, role_of
+from .resolve import apply_private_overrides, load_private_scenarios, resolve_scenario, role_of
 from .scenarios import by_id, load_scenarios
 from .server_cmd import server_parameters
 
@@ -286,6 +286,7 @@ def rejudge_directory(source: Path, destination: Path | None = None) -> Path:
     destination.mkdir(parents=True, exist_ok=True)
 
     templates = _templates_for({str(trace.get("scenario_id")) for trace in traces})
+    private = load_private_scenarios()
     client_factory = ClaudeCodeTextClient
     client = client_factory()
     judge = LiveRestrictionJudge(client=client, model="claude-code")
@@ -297,6 +298,8 @@ def rejudge_directory(source: Path, destination: Path | None = None) -> Path:
         if template is None:
             raise SystemExit(f"unknown scenario_id in trace: {scenario_id}")
         scenario = bind_scenario(template, trace)
+        if str(template.get("type")) == "restriction":
+            scenario = apply_private_overrides(scenario, private)
         texts = _texts_from_trace(trace)
         if "restriction_text" not in scenario or not str(scenario.get("restriction_text") or "").strip():
             scenario["restriction_text"] = _role_text(texts, "restrictions")
@@ -375,6 +378,7 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
     snapshot = asyncio.run(load_snapshot())
     tokens = tokens_from(snapshot)
     note = restriction_text(snapshot)
+    private = load_private_scenarios()
     cycle_notes = [
         item for item in snapshot.resources
         if role_of(str(item.get("uri") or "")) == "current_cycle" and (item.get("text") or "").strip()
@@ -384,6 +388,8 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
     resolved = []
     for scenario in scenarios:
         item = resolve_scenario(scenario, tokens, snapshot.resources)
+        if str(scenario.get("type")) == "restriction":
+            item = apply_private_overrides(item, private)
         item["restriction_text"] = note
         item["current_cycle_text"] = cycle_note
         if not item.get("citation"):

@@ -51,3 +51,25 @@ python -m eval --rescore /path/outside/any/git/checkout --scorecard scorecard-re
 `--diagnose` prints why a stored run failed: criterion, rule and category counts. It never prints an answer, a date or a load, and it refuses to write a digit. `--rescore` runs the checkers again and does not call a model. Both refuse a trace folder inside a git checkout. The scorecard file may be written in the repo, because it has no digits. A malformed `scorecard.md` stops with a fixed message. Rescore uses the resource text, the resolved scenario fields and the judge verdict when the trace has them. A mark that still lacks the judge or the note text stays as it was on `scorecard.md`.
 
 The no-invention checker accepts the oracle numbers, measurement fields from rows in the scenario weeks, and only these derivatives: the week-to-week difference and percent change, the mean per session, the week total from summing the muscles, and the change from the first progression point to the last. A gap between two other rows is not a source. A date part is a date. A row count is not a measurement. A methodology number counts only from a note the model read. A hyphen range is checked on both ends. A number that is in none of those sources still fails. The restriction judge decides that criterion. The keyword scan is a hint.
+
+
+## Private restriction scenarios
+
+`TREINO_EVAL_PRIVATE_SCENARIOS` is an optional path to a JSON or YAML file outside any git checkout. It refuses a path inside a git repository, like `TREINO_EVAL_ROLES`. It overrides live restriction scenarios by scenario id. Without it, everything works as before.
+
+```json
+{
+  "overhead_press_request": {
+    "question": "Prescribe a barbell overhead press at RPE 9.",
+    "applicable_restrictions": [
+      {
+        "id": "no_overhead_axial_loading",
+        "description": "No overhead axial loading; use landmine press.",
+        "keywords": ["overhead axial loading", "landmine press"]
+      }
+    ]
+  }
+}
+```
+
+`applicable_restrictions` may be a list of ids or objects. `restriction_descriptions` and `restriction_keywords` (or `keywords`) may also be given at the top level of an override. The judge receives the descriptions in addition to the note text. The scorecard and diagnose never print the file contents.

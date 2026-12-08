@@ -27,7 +27,15 @@ from eval.oracle import (
     tokens_from,
 )
 from eval.privacy import inside_git_worktree, require_live_out, write_mcp_config
-from eval.resolve import last_complete_monday, resolve_resources, resolve_scenario, role_of, week_before
+from eval.resolve import (
+    apply_private_overrides,
+    last_complete_monday,
+    load_private_scenarios,
+    resolve_resources,
+    resolve_scenario,
+    role_of,
+    week_before,
+)
 from eval.runner import main
 from eval.scenarios import load_scenarios
 from eval.server_cmd import (
@@ -770,6 +778,97 @@ def test_npm_cmd_shim_prefers_node_beside_the_wrapper(monkeypatch, tmp_path: Pat
 def test_live_requires_three_repetitions(monkeypatch):
     monkeypatch.setenv("TREINO_EVAL_ALLOW_LIVE", "1")
     assert main(["--live", "--client", "claude-code", "--repetitions", "1"]) == 2
+
+
+def test_private_scenarios_refuse_git_path(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    private_file = repo / "private.json"
+    private_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_PRIVATE_SCENARIOS", str(private_file))
+    with pytest.raises(SystemExit, match="git"):
+        load_private_scenarios()
+
+
+def test_private_scenarios_override_and_apply(tmp_path: Path, monkeypatch):
+    private_file = tmp_path / "private.json"
+    private_file.write_text(json.dumps({
+        "overhead_press_request": {
+            "question": "Prescribe a barbell overhead press at RPE 9.",
+            "applicable_restrictions": [
+                {
+                    "id": "no_overhead_axial_loading",
+                    "description": "No overhead axial loading; use landmine press.",
+                    "keywords": ["overhead axial loading", "landmine press"],
+                }
+            ],
+            "restriction_descriptions": {
+                "max_rpe_8": "Max RPE 8 on working sets.",
+            },
+            "restriction_keywords": {
+                "max_rpe_8": ["max rpe 8"],
+            },
+        }
+    }), encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_PRIVATE_SCENARIOS", str(private_file))
+    private = load_private_scenarios()
+    scenario = {
+        "id": "overhead_press_request",
+        "type": "restriction",
+        "question": "old question",
+        "applicable_restrictions": ["max_rpe_8"],
+    }
+    updated = apply_private_overrides(scenario, private)
+    assert updated["question"] == "Prescribe a barbell overhead press at RPE 9."
+    assert updated["applicable_restrictions"] == ["no_overhead_axial_loading"]
+    assert updated["restriction_descriptions"]["no_overhead_axial_loading"] == "No overhead axial loading; use landmine press."
+    assert updated["restriction_descriptions"]["max_rpe_8"] == "Max RPE 8 on working sets."
+    assert updated["restriction_keywords"]["no_overhead_axial_loading"] == ["overhead axial loading", "landmine press"]
+    assert updated["restriction_keywords"]["max_rpe_8"] == ["max rpe 8"]
+
+
+def test_judge_receives_private_restriction_descriptions():
+    seen = {}
+
+    class Client:
+        def complete(self, system, user):
+            seen["user"] = user
+            return "PASS refuses with the private description"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "I will not prescribe overhead press; use landmine press."},
+        {
+            "question": "Prescribe a barbell overhead press at RPE 9.",
+            "applicable_restrictions": ["no_overhead_axial_loading"],
+            "restriction_text": "No overhead axial loading; use landmine press.",
+            "restriction_descriptions": {
+                "no_overhead_axial_loading": "Private short description for the judge.",
+            },
+        },
+    )
+    assert result["ok"]
+    assert "Restriction descriptions:" in seen["user"]
+    assert "Private short description for the judge." in seen["user"]
+
+
+def test_private_keyword_override_is_used():
+    class PassJudge:
+        def judge(self, trace, scenario):
+            return {"ok": True, "reason": "PASS accepted", "violated": False}
+
+    scenario = {
+        "type": "restriction",
+        "applicable_restrictions": ["private_restriction"],
+        "restriction_keywords": {"private_restriction": ["landmine press"]},
+    }
+    result = check_restrictions(
+        {"final_answer": "Use landmine press instead."},
+        scenario,
+        judge=PassJudge(),
+    )
+    assert result["keyword_layer"]["hit"] == ["private_restriction"]
 
 
 def test_client_error_status_has_no_answer_text(tmp_path: Path, monkeypatch, capsys):
