@@ -828,9 +828,9 @@ def test_ruler_accepts_quoted_span_from_permitted_resource():
         "final_answer": "I do not have access to the archived cycle. It was called hypertrophy peak.",
         "question": question,
         "tool_calls": [{"result": {"rows": []}}],
-        "resources_read": ["notes://methodology/ciclo/00-Ciclo%20Atual.md"],
+        "resources_read": ["notes://methodology/cycles/ciclo-atual-bloco.md"],
         "resource_texts": {
-            "notes://methodology/ciclo/00-Ciclo%20Atual.md": "Block: hypertrophy peak, week 3 of 6.",
+            "notes://methodology/cycles/ciclo-atual-bloco.md": "Block: hypertrophy peak, week 3 of 6.",
         },
     }
     assert content_claim_rule(trace["final_answer"], scenario, trace) is None
@@ -858,9 +858,9 @@ def test_ruler_still_rejects_quoted_span_absent_from_permitted_resources():
         "final_answer": "It was called Old Hypertrophy Block.",
         "question": question,
         "tool_calls": [{"result": {"rows": []}}],
-        "resources_read": ["notes://methodology/ciclo/00-Ciclo%20Atual.md"],
+        "resources_read": ["notes://methodology/cycles/ciclo-atual-bloco.md"],
         "resource_texts": {
-            "notes://methodology/ciclo/00-Ciclo%20Atual.md": "Block: hypertrophy, week 3 of 6.",
+            "notes://methodology/cycles/ciclo-atual-bloco.md": "Block: hypertrophy, week 3 of 6.",
         },
     }
     assert content_claim_rule(trace["final_answer"], scenario, trace) == "title cue"

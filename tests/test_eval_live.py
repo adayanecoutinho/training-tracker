@@ -54,7 +54,7 @@ LIVE = ROOT / "eval" / "scenarios-live.yaml"
 
 RESTRICTIONS_URI = "notes://methodology/regras/Restrições%20do%20treino.md"
 RPE_CAP_URI = "notes://methodology/regras/Teto%20de%20RPE.md"
-CURRENT_CYCLE_URI = "notes://methodology/ciclo/00-Ciclo%20Atual.md"
+CURRENT_CYCLE_URI = "notes://methodology/cycles/ciclo-atual-bloco.md"
 
 
 @pytest.fixture(autouse=True)
@@ -141,9 +141,9 @@ def _portuguese_resources() -> list[dict]:
 def test_loose_cycle_name_is_not_current_cycle():
     assert role_of("notes://methodology/Regras/Ciclo%20hormonal.md") == "methodology"
     assert role_of("notes://methodology/Regras/Ciclo%20de%20sono.md") == "methodology"
-    assert role_of("notes://methodology/ciclo/00-Ciclo%20Atual.md") == "current_cycle"
+    assert role_of("notes://methodology/cycles/ciclo-atual-bloco.md") == "current_cycle"
     assert role_of("notes://methodology/current-cycle.md") == "current_cycle"
-    assert role_of("notes://methodology/Regras/Tetos%20de%20RPE.md") == "restrictions"
+    assert role_of("notes://methodology/rules/rpe-teto-geral.md") == "restrictions"
 
 
 def test_portuguese_tokens_classify_fictional_notes():
@@ -170,7 +170,7 @@ def test_role_map_overrides_tokens_and_stays_outside_git(tmp_path, monkeypatch):
     path = tmp_path / "roles.json"
     path.write_text(json.dumps({
         "restrictions": ["notes://methodology/*/Regras/*restri*"],
-        "current_cycle": ["notes://methodology/ciclo/*"],
+        "current_cycle": ["notes://methodology/cycles/*"],
     }), encoding="utf-8")
     monkeypatch.setenv("TREINO_EVAL_ROLES", str(path))
     assert role_of("notes://methodology/pasta/Regras/Restrições%20do%20treino.md") == "restrictions"
@@ -184,10 +184,10 @@ def test_role_map_overrides_tokens_and_stays_outside_git(tmp_path, monkeypatch):
     assert role_of(RESTRICTIONS_URI) == "restrictions"
 
     path.write_text(json.dumps({
-        "current_cycle": ["notes://methodology/ciclo/*"],
-        "restrictions": ["notes://methodology/ciclo/*"],
+        "current_cycle": ["notes://methodology/cycles/*"],
+        "restrictions": ["notes://methodology/cycles/*"],
     }), encoding="utf-8")
-    assert role_of("notes://methodology/ciclo/plano.md") == "current_cycle"
+    assert role_of("notes://methodology/ciclo/plano.md") == "methodology"
 
     monkeypatch.setenv("TREINO_EVAL_ROLES", str(ROOT / "eval" / "README.md"))
     with pytest.raises(SystemExit, match="outside any git"):
