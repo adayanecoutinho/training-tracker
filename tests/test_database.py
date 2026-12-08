@@ -142,15 +142,17 @@ class QuickStartDatabaseTests(unittest.TestCase):
                            for name in ("session_summary", "weekly_volume_by_muscle",
                                         "exercise_progression", "weekly_cardio")}
                 results["list_exercises"] = await client.call_tool("list_exercises", {})
+                results["training_constraints"] = await client.call_tool("training_constraints", {})
                 resources = (await client.list_resources()).resources
                 return tools, results, resources
 
         tools, results, resources = asyncio.run(run())
-        self.assertEqual(len(tools), 5)
+        self.assertEqual(len(tools), 6)
         for name, result in results.items():
             self.assertFalse(result.is_error, f"{name}: {result.content[0].text}")
             payload = json.loads(result.content[0].text)
-            self.assertNotIn("title", json.dumps(payload["rows"]))
+            if "rows" in payload:
+                self.assertNotIn("title", json.dumps(payload["rows"]))
         sessions = json.loads(results["session_summary"].content[0].text)
         self.assertEqual(sessions["row_count"], self.counts()["v_session_summary"])
         self.assertEqual(len(resources), 4)

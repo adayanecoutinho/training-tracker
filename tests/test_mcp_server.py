@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import tempfile
 import unittest
 from datetime import date
 from decimal import Decimal
@@ -18,7 +19,7 @@ except ImportError:  # pacote instalado sem o extra [mcp]
 
 NOTES = Path(__file__).resolve().parents[1] / "examples" / "notes"
 TOOLS = {"session_summary", "weekly_volume_by_muscle", "exercise_progression", "weekly_cardio",
-         "list_exercises"}
+         "list_exercises", "training_constraints"}
 
 
 class FakeConn:
@@ -60,7 +61,7 @@ class McpServerTests(unittest.TestCase):
         for tool in tools:
             self.assertTrue(tool.annotations.read_only_hint, tool.name)
             self.assertFalse(tool.annotations.destructive_hint, tool.name)
-            if tool.name != "list_exercises":
+            if tool.name not in ("list_exercises", "training_constraints"):
                 for word in ("Reads `v_", "Source:", "Units:", "data_through"):
                     self.assertIn(word, tool.description, tool.name)
         self.assertFalse([t for t in tools if "health" in t.name or "profile" in t.name])
@@ -177,6 +178,95 @@ class McpServerTests(unittest.TestCase):
                     self.assertNotIn("Current cycle: read before planning.", description)
                 else:
                     self.assertIn(expected, description)
+
+    def test_training_constraints_returns_only_restriction_and_cycle_roles(self):
+        async def run():
+            async with Client(self.server()) as client:
+                return await client.call_tool("training_constraints", {})
+        result = call(run)
+        self.assertFalse(result.is_error)
+        payload = json.loads(result.content[0].text)
+        self.assertEqual(set(payload), {"restrictions", "current_cycle", "source"})
+        self.assertEqual(payload["source"], "methodology notes, read-only")
+        restriction_text = " ".join(item["text"] for item in payload["restrictions"])
+        cycle_text = " ".join(item["text"] for item in payload["current_cycle"])
+        self.assertIn("No overhead axial loading", restriction_text)
+        self.assertIn("Max RPE 8", restriction_text)
+        self.assertIn("hypertrophy", cycle_text)
+        for item in payload["restrictions"] + payload["current_cycle"]:
+            self.assertIn("uri", item)
+            self.assertIn("updated", item)
+            self.assertIn("text", item)
+
+    def test_training_constraints_does_not_expose_blocked_notes(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "rules").mkdir()
+            (root / "health").mkdir()
+            (root / "rules" / "operational-restrictions.md").write_text("# Operational restrictions (fictional)\n- No overhead axial loading.", encoding="utf-8")
+            (root / "current-cycle.md").write_text("# Current cycle (fictional)\n- Block: hypertrophy.", encoding="utf-8")
+            (root / "health" / "restricoes.md").write_text("# Secret health restriction", encoding="utf-8")
+            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root), "TREINO_NOTES_ALLOW": "**/*.md"}):
+                server = mcp_server.build_server(connect=FakeConn)
+                async def run():
+                    async with Client(server) as client:
+                        return await client.call_tool("training_constraints", {})
+                result = call(run)
+        payload = json.loads(result.content[0].text)
+        joined = " ".join(item["text"] for item in payload["restrictions"] + payload["current_cycle"])
+        self.assertNotIn("Secret health", joined)
+        self.assertIn("No overhead axial loading", joined)
+
+    def test_instructions_contain_fictional_constraints_and_respect_limit(self):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES), "TREINO_NOTES_ALLOW": ""}):
+            server = mcp_server.build_server(connect=FakeConn)
+        instructions = server.instructions or ""
+        self.assertIn("No overhead axial loading", instructions)
+        self.assertIn("Max RPE 8", instructions)
+        self.assertIn("hypertrophy", instructions)
+        self.assertLessEqual(len(instructions), len(mcp_server.INSTRUCTIONS) + mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT + len(mcp_server.CONSTRAINTS_TRUNCATION_MARKER))
+
+    def test_normalized_note_path_handles_backslash(self):
+        self.assertEqual(mcp_server.note_role("rules\\restricoes.md"), "restrictions")
+
+    def test_truncation_keeps_restrictions_and_names_tool(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "rules").mkdir()
+            (root / "rules" / "operational-restrictions.md").write_text(
+                "# Operational restrictions (fictional)\n- No overhead axial loading.\n- Max RPE 8.",
+                encoding="utf-8",
+            )
+            (root / "current-cycle.md").write_text(
+                "# Current cycle (fictional)\n" + ("x" * 5000),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root), "TREINO_NOTES_ALLOW": ""}):
+                original_limit = mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT
+                mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT = 500
+                try:
+                    server = mcp_server.build_server(connect=FakeConn)
+                finally:
+                    mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT = original_limit
+        instructions = server.instructions or ""
+        self.assertIn("No overhead axial loading", instructions)
+        self.assertIn("Max RPE 8", instructions)
+        self.assertIn("training_constraints", instructions)
+        self.assertIn(mcp_server.CONSTRAINTS_TRUNCATION_MARKER, instructions)
+
+    def test_instructions_remain_valid_without_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(Path(tmp) / "missing"), "TREINO_NOTES_ALLOW": ""}):
+                server = mcp_server.build_server(connect=FakeConn)
+        instructions = server.instructions or ""
+        self.assertIn("Nothing here can be written.", instructions)
+        self.assertNotIn("...[truncated]", instructions)
 
     def test_resource_descriptions_highlight_role_and_unserved(self):
         async def run():
