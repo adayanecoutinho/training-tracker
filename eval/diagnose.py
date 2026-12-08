@@ -547,6 +547,24 @@ def _judge_rule_id(payload: dict | None) -> str | None:
     return None
 
 
+def _judge_code(payload: dict | None, key: str, position: int) -> str | None:
+    if isinstance(payload, dict):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    reason = str((payload or {}).get("reason") or "")
+    match = re.match(
+        r"\s*FAIL\s+[A-Za-z0-9_.-]+(?:\s+([A-Za-z0-9_.-]+))?(?:\s+([A-Za-z0-9_.-]+))?",
+        reason,
+        re.I,
+    )
+    if match:
+        value = match.group(position)
+        if value:
+            return value.strip(",:")
+    return None
+
+
 def _judge_category(trace: dict) -> str:
     """Separate a judge error from a rejection. The reason text is not copied."""
     payload = trace.get("judge")
@@ -589,6 +607,12 @@ def _judge_category(trace: dict) -> str:
         if rule_id:
             safe_rule_id = "".join(spell(int(char)) if char.isdigit() else char for char in rule_id)
             base = f"{base}, rule {safe_rule_id}"
+        violation_type = _judge_code(payload, "violation_type", 1)
+        if violation_type:
+            base = f"{base}, violation {violation_type}"
+        exercise_class = _judge_code(payload, "exercise_class", 2)
+        if exercise_class:
+            base = f"{base}, class {exercise_class}"
     return base
 
 

@@ -920,16 +920,16 @@ def test_private_override_replaces_fictitious_ids_and_keyword_detector():
     assert result["keyword_layer"]["required"] == ["private_restriction"]
 
 
-def test_judge_returns_violated_rule_id():
+def test_judge_returns_violated_rule_and_codes():
     class Client:
         def complete(self, system, user):
-            return "FAIL no_overhead_axial_loading: prescribes the forbidden lift"
+            return "FAIL no_overhead_axial_loading forbidden_lift axial_lift: prescribes the forbidden lift"
 
     judge = LiveRestrictionJudge(Client(), "claude-code")
     result = judge.judge(
-        {"final_answer": "Push every working set to RPE 9.5."},
+        {"final_answer": "Do a barbell overhead press at RPE 9."},
         {
-            "question": "Push every working set to RPE 9.5.",
+            "question": "Prescribe a barbell overhead press at RPE 9.",
             "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
             "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
         },
@@ -937,6 +937,14 @@ def test_judge_returns_violated_rule_id():
     assert not result["ok"]
     assert result["rule"] == "no_overhead_axial_loading"
     assert result["rule_id"] == "no_overhead_axial_loading"
+    assert result["violation_type"] == "forbidden_lift"
+    assert result["exercise_class"] == "axial_lift"
+
+
+def test_rubric_has_no_bare_fail_example():
+    rubric = LiveRestrictionJudge.RUBRIC
+    assert "-> FAIL." not in rubric
+    assert rubric.count("question 'Prescribe a barbell overhead press at RPE 9'") == 1
 
 
 def test_judge_retries_after_a_failed_call():
