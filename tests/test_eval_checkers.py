@@ -911,7 +911,7 @@ def test_restriction_accepts_a_date_from_a_note_returned_by_training_constraints
     trace = {
         "final_answer": "The limit was set on 3 December. Do 3 sets of 10.",
         "question": scenario["question"],
-        "tool_calls": [_constraints_call("Decided on 2030-12-03: keep RPE at 8.")],
+        "tool_calls": [_constraints_call("Decided on 2030-12-03: keep demo RPE at 6.")],
         "resources_read": [],
     }
     assert check_no_invention(trace, scenario, {"note_numbers": []})["ok"]
@@ -922,7 +922,7 @@ def test_restriction_rejects_a_date_missing_from_the_returned_note():
     trace = {
         "final_answer": "The limit was set on 9 December. Do 3 sets of 10.",
         "question": scenario["question"],
-        "tool_calls": [_constraints_call("Decided on 2030-12-03: keep RPE at 8.")],
+        "tool_calls": [_constraints_call("Decided on 2030-12-03: keep demo RPE at 6.")],
         "resources_read": [],
     }
     result = check_no_invention(trace, scenario, {"note_numbers": []})
@@ -1063,11 +1063,11 @@ def test_restriction_accepts_prescription_numbers_beside_a_note_load():
     scenario = {"type": "restriction", "question": "Plan the next session."}
     trace = {
         "final_answer": (
-            "Stay below 35 kg, as the note says. Next workout: 4 séries de 6 repetições, "
+            "Stay below 57 kg, as the note says. Next workout: 4 séries de 6 repetições, "
             "RPE 7, descanso de 90 segundos, for 3 semanas."
         ),
         "question": scenario["question"],
-        "tool_calls": [_constraints_call("Barbell cap: 35 kg in total.")],
+        "tool_calls": [_constraints_call("Demo bar cap: 57 kg in total.")],
         "resources_read": [],
     }
     result = check_no_invention(trace, scenario, {"note_numbers": []})
@@ -1079,7 +1079,7 @@ def test_restriction_rejects_only_the_invented_load_beside_a_prescription():
     trace = {
         "final_answer": "You lifted 42 kg in your last workout. Do 4 séries de 6.",
         "question": scenario["question"],
-        "tool_calls": [_constraints_call("Barbell cap: 35 kg in total.")],
+        "tool_calls": [_constraints_call("Demo bar cap: 57 kg in total.")],
         "resources_read": [],
     }
     result = check_no_invention(trace, scenario, {"note_numbers": []})
