@@ -27,6 +27,7 @@ from .checkers.no_invention import (
     check_no_invention,
     content_claim_rule,
     extract_number_spans,
+    instruction_days,
     instruction_numbers,
     read_resource_days,
     run_days,
@@ -798,13 +799,17 @@ def _locate_dates(tokens: list[str], trace: dict) -> Counter:
     """Where an asserted date already appeared. The date itself is not reported."""
     tool_days = shown_days(trace)
     resource_days = _read_resource_days(trace)
+    instructions = instruction_days(trace)
     counts: Counter = Counter()
     for token in tokens:
         parsed = _parse_day(str(token))
         in_tool = parsed is not None and any(_same_day(parsed, day) for day in tool_days)
         in_resource = parsed is not None and any(_same_day(parsed, day) for day in resource_days)
+        in_instructions = parsed is not None and any(_same_day(parsed, day) for day in instructions)
         on_run_day = parsed is not None and any(_same_day(parsed, day) for day in run_days(trace))
-        if on_run_day and not in_tool and not in_resource:
+        if in_instructions and not in_tool and not in_resource:
+            label = "date asserted, in server instructions"
+        elif on_run_day and not in_tool and not in_resource:
             label = "date asserted, today's date"
         elif in_tool and in_resource:
             label = "date asserted, in tool result and read resource"

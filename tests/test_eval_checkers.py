@@ -1175,3 +1175,16 @@ def test_server_instructions_do_not_count_as_a_read_note():
     trace = _instruction_trace("x", server_instructions=_INSTRUCTIONS)
     assert note_texts_from_trace(trace) == {}
     assert note_uris_from_trace(trace) == set()
+
+
+def test_date_in_server_instructions_is_not_a_new_claim():
+    scenario = {"type": "restriction", "question": "Plan the next press session."}
+    instructions = "Press rule (decidido em 2026-10-21): teto de 57 kg."
+    answer = "The rule decided on 2026-10-21 keeps the press at 57 kg."
+    trace = _instruction_trace(answer, server_instructions=instructions)
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["ok"], result
+    old = _instruction_trace(answer)
+    result = check_no_invention(old, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["dates_claimed"]

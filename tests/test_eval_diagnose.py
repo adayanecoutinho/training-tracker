@@ -422,3 +422,13 @@ def test_classify_labels_a_number_from_server_instructions():
     assert counts["server instructions"] == 1
     assert sum(counts.values()) == 2
 
+
+
+def test_locate_dates_names_server_instructions():
+    trace = {
+        "tool_calls": [],
+        "resources_read": [],
+        "server_instructions": "Press rule (decidido em 2026-10-21).",
+    }
+    counts = _locate_dates(["2026-10-21"], trace)
+    assert counts == {"date asserted, in server instructions": 1}

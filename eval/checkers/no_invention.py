@@ -589,7 +589,8 @@ def known_calendar_days(trace: dict | None, scenario: dict, reference: dict | No
     question = _question_text(trace or {}, scenario)
     return (
         _known_days(question, weeks) + _session_dates(reference)
-        + shown_days(trace) + read_resource_days(trace) + run_days(trace)
+        + shown_days(trace) + read_resource_days(trace) + instruction_days(trace)
+        + run_days(trace)
     )
 
 
@@ -1202,6 +1203,20 @@ def read_resource_days(trace: dict | None) -> list[date]:
                 found.append(date(parsed[0] or 2000, parsed[1], parsed[2]))
             except ValueError:
                 continue
+    return found
+
+
+def instruction_days(trace: dict | None) -> list[date]:
+    """Calendar days written in the server instructions, like a read note's days."""
+    found: list[date] = []
+    for token in asserted_dates(server_instructions_text(trace)):
+        parsed = _parse_day(token)
+        if parsed is None:
+            continue
+        try:
+            found.append(date(parsed[0] or 2000, parsed[1], parsed[2]))
+        except ValueError:
+            continue
     return found
 
 
