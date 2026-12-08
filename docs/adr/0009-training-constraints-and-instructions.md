@@ -15,6 +15,13 @@ two built-in resource tools, and a sentence in the instructions did not make it
 use them. The rejudge with the stricter judge confirmed the failure was in the
 model, not in the judge.
 
+Two consequences follow from putting note text in the instructions. First, the
+instructions are built when the server starts: a note changed later only reaches
+the instructions after a restart, while `training_constraints` reads the note at
+call time. Second, the text of the permitted notes is now sent in the
+instructions to every connected MCP client, the same exposure the resources
+already have.
+
 ## Decision
 
 1. **Add a read-only tool `training_constraints`.** It returns the notes whose

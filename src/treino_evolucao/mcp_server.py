@@ -34,7 +34,7 @@ INSTRUCTIONS = (
 # Operational restrictions and the current cycle are appended at runtime from the
 # notes the server is allowed to serve. The limit keeps the instructions usable.
 INSTRUCTIONS_CONSTRAINTS_LIMIT = 4000
-CONSTRAINTS_TRUNCATION_MARKER = "\n...[truncated]"
+CONSTRAINTS_TRUNCATION_MARKER = "\n...[truncated; call training_constraints for the full text]"
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
                             openWorldHint=False)
 PERIOD_HELP = ("Period: `since`/`until` as YYYY-MM-DD, or the last `weeks` weeks "
@@ -45,7 +45,7 @@ def _normalized_note_path(relative):
     text = unicodedata.normalize("NFKD", str(relative))
     text = "".join(char for char in text if not unicodedata.combining(char))
     text = text.lower()
-    for separator in ("-", "_", "/", "\\\\"):
+    for separator in ("-", "_", "/", "\\"):
         text = text.replace(separator, " ")
     return " ".join(text.split())
 
@@ -63,8 +63,12 @@ def note_role(relative):
 
 def _constraints_text(notes):
     """Texto das notas de restricao e ciclo, com limite e marcador de truncamento."""
+    ordered = sorted(
+        notes,
+        key=lambda note: (0 if note_role(note.relative) == "restrictions" else 1, note.relative),
+    )
     parts = []
-    for note in notes:
+    for note in ordered:
         role = note_role(note.relative)
         if role not in ("restrictions", "current_cycle"):
             continue
@@ -188,23 +192,14 @@ def build_server(connect=None, notes=None):
             "source": "methodology notes, read-only",
         }
 
-    def _normalized_note_path(relative):
-        text = unicodedata.normalize("NFKD", str(relative))
-        text = "".join(char for char in text if not unicodedata.combining(char))
-        text = text.lower()
-        for separator in ("-", "_", "/", "\\\\"):
-            text = text.replace(separator, " ")
-        return " ".join(text.split())
-
     def note_description(note):
-        normalized = _normalized_note_path(note.relative)
-        role = ""
-        if "restric" in normalized:
-            role = "Operational restrictions: read before prescribing. "
-        elif ("current cycle" in normalized or "ciclo atual" in normalized
-              or "ciclo" in normalized.split()):
-            role = "Current cycle: read before planning. "
-        return (role + "Methodology note, read-only. Archive, inbox, logs and health notes "
+        role = note_role(note.relative)
+        role_text = ""
+        if role == "restrictions":
+            role_text = "Operational restrictions: read before prescribing. "
+        elif role == "current_cycle":
+            role_text = "Current cycle: read before planning. "
+        return (role_text + "Methodology note, read-only. Archive, inbox, logs and health notes "
                 "are not served. Updated " + note.updated + " (UTC) when the server started; "
                 "the text starts with the current update time. Rules and thresholds are only "
                 "those written in this note; do not add ranges not present.")

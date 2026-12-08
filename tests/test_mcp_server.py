@@ -229,6 +229,37 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("hypertrophy", instructions)
         self.assertLessEqual(len(instructions), len(mcp_server.INSTRUCTIONS) + mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT + len(mcp_server.CONSTRAINTS_TRUNCATION_MARKER))
 
+    def test_normalized_note_path_handles_backslash(self):
+        self.assertEqual(mcp_server.note_role("rules\\restricoes.md"), "restrictions")
+
+    def test_truncation_keeps_restrictions_and_names_tool(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "rules").mkdir()
+            (root / "rules" / "operational-restrictions.md").write_text(
+                "# Operational restrictions (fictional)\n- No overhead axial loading.\n- Max RPE 8.",
+                encoding="utf-8",
+            )
+            (root / "current-cycle.md").write_text(
+                "# Current cycle (fictional)\n" + ("x" * 5000),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root), "TREINO_NOTES_ALLOW": ""}):
+                original_limit = mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT
+                mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT = 500
+                try:
+                    server = mcp_server.build_server(connect=FakeConn)
+                finally:
+                    mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT = original_limit
+        instructions = server.instructions or ""
+        self.assertIn("No overhead axial loading", instructions)
+        self.assertIn("Max RPE 8", instructions)
+        self.assertIn("training_constraints", instructions)
+        self.assertIn(mcp_server.CONSTRAINTS_TRUNCATION_MARKER, instructions)
+
     def test_instructions_remain_valid_without_notes(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(Path(tmp) / "missing"), "TREINO_NOTES_ALLOW": ""}):
