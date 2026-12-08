@@ -72,3 +72,12 @@ already have.
   mounted folder; symlinks whose resolved target is blocked; anything not
   matched by the allow-list. Training data and secrets are not part of the
   instructions.
+
+## Revision 2026-12-08
+
+The embedded note text is now labeled as a snapshot taken when the server starts
+and is not a substitute for calling `training_constraints`. The instructions and
+the tool descriptions state that `training_constraints` must be called before any
+prescription or plan, even when restriction or cycle text appears in the server
+instructions. The evaluator still requires the model to call the tool, and no
+note text is committed.

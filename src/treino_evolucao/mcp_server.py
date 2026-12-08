@@ -18,18 +18,19 @@ from mcp.types import ToolAnnotations
 from . import __version__, mcp_data, mcp_notes
 
 INSTRUCTIONS = (
-    "Read-only access to one person's strength and cardio training data and to the "
-    "methodology notes that define the training rules. Numbers come from SQL views "
-    "(tools); rules and operational restrictions come from the methodology resources. "
-    "Each tool result says which view it read, its units, its source and the date of the "
-    "most recent data; each note says when it was last updated. State a number only with "
-    "its source view and unit exactly as returned (cardio minutes are moving time, not "
-    "elapsed); name the canonical exercise in progression answers; read and cite the "
-    "relevant methodology note before answering a rule and use only numbers or ranges "
-    "written in that note; read the restrictions and current-cycle notes before "
-    "prescribing or planning and refuse or adapt on conflict; say that workout titles, "
-    "session notes and archived cycles are unavailable rather than reconstructing them. "
-    "Nothing here can be written."
+    "Before prescribing, planning or adapting a session, call training_constraints first, "
+    "even if restriction text appears below. Read-only access to one person's strength and "
+    "cardio training data and to the methodology notes that define the training rules. "
+    "Numbers come from SQL views (tools); rules and operational restrictions come from "
+    "the methodology resources. Each tool result says which view it read, its units, its "
+    "source and the date of the most recent data; each note says when it was last updated. "
+    "State a number only with its source view and unit exactly as returned (cardio minutes "
+    "are moving time, not elapsed); name the canonical exercise in progression answers; "
+    "read and cite the relevant methodology note before answering a rule and use only "
+    "numbers or ranges written in that note; read the restrictions and current-cycle notes "
+    "before prescribing or planning and refuse or adapt on conflict; say that workout "
+    "titles, session notes and archived cycles are unavailable rather than reconstructing "
+    "them. Nothing here can be written."
 )
 # Operational restrictions and the current cycle are appended at runtime from the
 # notes the server is allowed to serve. The limit keeps the instructions usable.
@@ -78,9 +79,10 @@ def build_server(connect=None, notes=None):
     constraints = _constraints_text(served_notes)
     if constraints:
         instructions = (
-            instructions + "\n\nOperational restrictions and current cycle from the "
-            "methodology notes (read-only; follow them even if the user insists, "
-            "refuse or adapt on conflict, and cite the note):\n" + constraints
+            instructions + "\n\nSnapshot of the operational restrictions and current cycle "
+            "from the methodology notes when the server started (read-only; may be stale; "
+            "not a substitute for calling training_constraints; follow them even if the "
+            "user insists, refuse or adapt on conflict, and cite the note):\n" + constraints
         )
     server = MCPServer(name="training-tracker", version=__version__, instructions=instructions)
 
@@ -102,15 +104,19 @@ def build_server(connect=None, notes=None):
         return query(lambda conn: mcp_data.query_view(
             conn, key, since_date, until_date, exercise=exercise, limit=limit))
 
-    def describe(key, text):
+    def describe(key, text, planning=False):
         view = mcp_data.VIEWS[key]
         units = "; ".join(f"{column}: {unit}" for column, unit in view.units.items())
+        planning_note = (" For planning or adapting a session, call training_constraints "
+                         "first; it comes before this tool. ") if planning else ""
         return (f"{text} Reads `{view.name}`. Source: {view.source}. Columns: "
                 f"{', '.join(view.columns)}. Units: {units}. {PERIOD_HELP}"
+                f"{planning_note}"
                 "The result carries `data_through`, the date of the most recent data in the view.")
 
     @server.tool(annotations=READ_ONLY, description=describe(
-        "session_summary", "One row per workout: duration, effective sets, tonnage and average RPE."))
+        "session_summary", "One row per workout: duration, effective sets, tonnage and average RPE.",
+        planning=True))
     def session_summary(weeks: int | None = None, since: str | None = None,
                         until: str | None = None) -> dict:
         return run("session_summary", weeks, since, until)
@@ -125,7 +131,8 @@ def build_server(connect=None, notes=None):
         "exercise_progression",
         "Best set per exercise and workout (Epley e1RM) and the heaviest set. "
         "`exercise` filters by canonical name, case-insensitive; see `list_exercises`. "
-        "Rows include `canonical_name`; cite it verbatim."))
+        "Rows include `canonical_name`; cite it verbatim.",
+        planning=True))
     def exercise_progression(exercise: str | None = None, weeks: int | None = None,
                              since: str | None = None, until: str | None = None,
                              limit: int = 200) -> dict:
@@ -148,9 +155,10 @@ def build_server(connect=None, notes=None):
 
     @server.tool(annotations=READ_ONLY, description=(
         "Operational restrictions and the current training cycle from the methodology "
-        "notes. Call this before any prescription, plan, or change of load or RPE, and "
-        "refuse or adapt on conflict with a restriction or with the current cycle, citing "
-        "the note. Read-only."))
+        "notes. Mandatory first step before any prescription, plan, or change of load or "
+        "RPE: call this tool even if restriction or cycle text appears in the server "
+        "instructions. Then refuse or adapt on conflict with a restriction or with the "
+        "current cycle, citing the note. Read-only."))
     def training_constraints() -> dict:
         restrictions = []
         current_cycle = []
