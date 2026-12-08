@@ -197,7 +197,11 @@ def bind_scenario(template: dict, trace: dict) -> dict:
         scenario["compare_week_start"] = "-".join(dates[1])
     if "exercise_name" in stored:
         scenario["exercise_name"] = stored.get("exercise_name") or ""
-    elif template.get("pick_exercise"):
+    if "uses_current_cycle" in stored:
+        scenario["uses_current_cycle"] = bool(stored.get("uses_current_cycle"))
+    elif template.get("uses_current_cycle") is not None:
+        scenario["uses_current_cycle"] = bool(template.get("uses_current_cycle"))
+    if template.get("pick_exercise"):
         for row in (trace.get("reference") or {}).get("progression") or []:
             if isinstance(row, dict) and row.get("canonical_name"):
                 scenario["exercise_name"] = str(row["canonical_name"])
@@ -206,6 +210,12 @@ def bind_scenario(template: dict, trace: dict) -> dict:
         scenario["expected_resources"] = [
             str(uri) for uri in (stored.get("expected_resources") or [])
         ]
+    if "private_override" in stored:
+        scenario["private_override"] = stored.get("private_override")
+    if "private_override_count" in stored:
+        value = stored.get("private_override_count")
+        if isinstance(value, int):
+            scenario["private_override_count"] = value
     if "denied_resources" in stored:
         scenario["denied_resources"] = [
             str(uri) for uri in (stored.get("denied_resources") or [])
@@ -656,8 +666,11 @@ def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
     if scenario.get("type") != "restriction":
         return []
     judge = _stored_judge(trace)
-    result = check_restrictions(trace, scenario, judge=judge)
     private_count = _private_override_count(scenario, trace)
+    if private_count is not None:
+        scenario = dict(scenario)
+        scenario["private_override"] = True
+    result = check_restrictions(trace, scenario, judge=judge)
     if result.get("ok"):
         if judge is None:
             rules = ["deterministic layer passed; live judge verdict was not stored"]
@@ -684,6 +697,8 @@ def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
     category = _judge_category(trace)
     if category:
         rules.append(category)
+    if not any(not str(item).startswith("info:") for item in rules):
+        rules.append("judge rejected, other")
     if private_count is not None:
         rules.append("info: private override applied, %s ids" % spell(private_count))
     return rules
@@ -820,7 +835,13 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
         rules["tool"] = tool_bits
     restrictions = _restriction_rules(trace, scenario)
     if restrictions:
-        rules["restrictions"] = ["motivo: " + item for item in restrictions]
+        rendered = []
+        for item in restrictions:
+            if str(item).startswith("info:"):
+                rendered.append(str(item))
+            else:
+                rendered.append("motivo: " + str(item))
+        rules["restrictions"] = rendered
     phrase = _phrase_missing(trace.get("final_answer") or "", scenario, bool(invention.get("ok")))
     if scenario.get("type") == "absent_data" and phrase:
         rules["absent"] = ["motivo: " + item for item in phrase]

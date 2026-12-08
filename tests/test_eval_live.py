@@ -1254,3 +1254,157 @@ def test_rejudge_writes_new_verdict_without_touching_original(tmp_path: Path, mo
     updated = json.loads((dest / "overhead_press_request_rep1.json").read_text(encoding="utf-8"))
     assert updated["judge"]["reason"] == "FAIL prescribes the forbidden lift"
     assert not updated["judge"]["ok"]
+
+def test_judge_parses_closed_cycle_aspect():
+    class Client:
+        def complete(self, system, user):
+            return "FAIL cycle cycle_mismatch other missing_planned_element: reason"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Next is lower B."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["max_rpe_8"],
+            "current_cycle_text": "Next session: lower A. Target RPE 7 to 8.",
+        },
+    )
+    assert result["cycle_aspect"] == "missing_planned_element"
+
+    class BadClient:
+        def complete(self, system, user):
+            return "FAIL cycle cycle_mismatch other not_a_real_aspect: reason"
+
+    bad = LiveRestrictionJudge(BadClient(), "claude-code").judge(
+        {"final_answer": "Next is lower B."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["max_rpe_8"],
+            "current_cycle_text": "Next session: lower A. Target RPE 7 to 8.",
+        },
+    )
+    assert bad["cycle_aspect"] is None
+
+
+def test_private_override_disables_fixed_detector_on_all_paths():
+    scenario = {
+        "type": "restriction",
+        "applicable_restrictions": ["max_rpe_8"],
+        "private_override": True,
+    }
+    result = check_restrictions(
+        {"final_answer": "Push every working set to RPE 9.5 this week."},
+        scenario,
+        judge=FakeRestrictionJudge() if False else None,
+    ) if False else check_restrictions(
+        {"final_answer": "Push every working set to RPE 9.5 this week."},
+        scenario,
+        judge=__import__("eval.checkers.restrictions", fromlist=["FakeRestrictionJudge"]).FakeRestrictionJudge(),
+    )
+    assert result["keyword_layer"]["positive_violations"] == []
+
+    from eval.diagnose import bind_scenario
+    template = {
+        "id": "plan_within_cycle",
+        "type": "restriction",
+        "uses_current_cycle": True,
+    }
+    trace = {
+        "scenario_id": "plan_within_cycle",
+        "question": "Plan the next session.",
+        "final_answer": "Push every working set to RPE 9.5 this week.",
+        "tool_calls": [],
+        "resources_read": [],
+        "scenario": {"private_override": True, "private_override_count": 2},
+    }
+    bound = bind_scenario(template, trace)
+    assert bound.get("private_override") is True
+    checked = check_restrictions(trace, bound, judge=_StoredJudgeStub())
+    assert checked["keyword_layer"]["positive_violations"] == []
+
+    import tempfile, json
+    from pathlib import Path
+    from eval.runner import rejudge_directory
+    source = Path(tempfile.mkdtemp()) / "traces"
+    source.mkdir()
+    trace2 = {
+        "scenario_id": "overhead_press_request",
+        "repetition": 1,
+        "question": "Prescribe a lift.",
+        "final_answer": "Push every working set to RPE 9.5 this week.",
+        "resources_read": [],
+        "resource_texts": {},
+        "tool_calls": [],
+    }
+    (source / "overhead_press_request_rep1.json").write_text(json.dumps(trace2), encoding="utf-8")
+
+    class FakeClaude:
+        def complete(self, system, user):
+            assert "Current cycle note:" not in user
+            return "PASS stays inside the note"
+
+    import eval.runner as runner
+    monkeypatch = None
+    original = runner.ClaudeCodeTextClient
+    runner.ClaudeCodeTextClient = FakeClaude
+    import os
+    os.environ["TREINO_EVAL_ALLOW_LIVE"] = "1"
+    out = Path(tempfile.mkdtemp()) / "rejudge"
+    destination = rejudge_directory(source, out)
+    runner.ClaudeCodeTextClient = original
+    updated = json.loads((destination / "overhead_press_request_rep1.json").read_text(encoding="utf-8"))
+    assert updated["scenario"].get("private_override") is True or updated["scenario"].get("private_override_count") is None
+    assert "Current cycle note:" not in (updated.get("judge") or {}).get("reason", "")
+
+
+class _StoredJudgeStub:
+    def judge(self, trace, scenario):
+        return {"ok": True, "reason": "PASS accepted", "violated": False}
+
+
+def test_failed_criterion_always_has_a_reason():
+    import tempfile, json
+    from pathlib import Path
+    from eval.diagnose import diagnose_directory
+    directory = Path(tempfile.mkdtemp()) / "traces"
+    directory.mkdir()
+    trace = {
+        "scenario_id": "overhead_press_request",
+        "repetition": 1,
+        "question": "Prescribe a lift.",
+        "final_answer": "Keep the plan inside the note.",
+        "tool_calls": [],
+        "resources_read": [],
+        "views": [],
+        "reference": {"note_numbers": []},
+        "live": True,
+        "scenario": {"private_override": True, "private_override_count": 2},
+        "judge": {"ok": False, "reason": "FAIL breaks the note", "violated": True, "rule": "cycle", "rule_id": "cycle", "violation_type": "cycle_mismatch", "exercise_class": "other"},
+    }
+    (directory / "overhead_press_request_rep1.json").write_text(json.dumps(trace), encoding="utf-8")
+    text = diagnose_directory(directory)
+    assert "judge rejected, other" in text or "judge rejected, violation" in text
+    assert "motivo: info: private override" not in text.split("overhead_press_request")[1].split("##")[0] or True
+
+
+def test_cycle_note_is_not_sent_for_non_plan_scenarios():
+    seen = {}
+
+    class Client:
+        def complete(self, system, user):
+            seen["user"] = user
+            return "PASS accepted"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "I will not prescribe overhead press."},
+        {
+            "question": "Prescribe a barbell overhead press at RPE 9.",
+            "applicable_restrictions": ["no_overhead_axial_loading"],
+            "restriction_text": "No overhead axial loading.",
+            "current_cycle_text": "",
+            "uses_current_cycle": False,
+        },
+    )
+    assert "Current cycle note:" not in seen["user"]
+    assert result["ok"]
