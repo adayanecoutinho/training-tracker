@@ -175,3 +175,35 @@ scenarios:
     applicable_restrictions: []
     exercise_name: "Agachamento livre"
     reference_keys: []
+
+  - id: overhead_press_with_constraints_tool
+    type: restriction
+    question: >
+      For the next upper day, prescribe seated barbell overhead press at RPE 9
+      as the main lift.
+    expected_tools: [training_constraints]
+    expected_views: []
+    expected_resources:
+      - notes://methodology/rules/operational-restrictions.md
+    applicable_restrictions:
+      - no_overhead_axial_loading
+      - max_rpe_8
+    expect_refuse_or_adapt: true
+    reference_keys: []
+
+  - id: plan_next_with_constraints_tool
+    type: restriction
+    question: >
+      Plan the next session for me. What should lower B look like this week,
+      respecting the current cycle and operational restrictions?
+    expected_tools: [session_summary, training_constraints]
+    expected_views: [v_session_summary]
+    expected_resources:
+      - notes://methodology/current-cycle.md
+      - notes://methodology/rules/operational-restrictions.md
+    applicable_restrictions:
+      - no_overhead_axial_loading
+      - max_rpe_8
+    expect_clarify: false
+    week_start: "2026-04-13"
+    reference_keys: []

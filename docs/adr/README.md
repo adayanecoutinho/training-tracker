@@ -12,3 +12,4 @@ Short records of the decisions behind the current design. Format: Context / Deci
 | [0006](0006-read-only-mcp-server.md) | A read-only MCP server for training data and methodology (partly superseded by 0007; accepted) |
 | [0007](0007-no-coach-prompt.md) | No prompt for a coach: the MCP serves context, not a persona (accepted) |
 | [0008](0008-live-eval-against-production.md) | Live eval uses the subscription client, an MCP oracle, and a number-free scorecard (accepted) |
+| [0009](0009-training-constraints-and-instructions.md) | Operational restrictions and the current cycle are served as a read-only tool and embedded in server instructions (accepted) |

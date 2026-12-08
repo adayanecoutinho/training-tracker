@@ -31,16 +31,69 @@ INSTRUCTIONS = (
     "session notes and archived cycles are unavailable rather than reconstructing them. "
     "Nothing here can be written."
 )
+# Operational restrictions and the current cycle are appended at runtime from the
+# notes the server is allowed to serve. The limit keeps the instructions usable.
+INSTRUCTIONS_CONSTRAINTS_LIMIT = 4000
+CONSTRAINTS_TRUNCATION_MARKER = "\n...[truncated]"
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
                             openWorldHint=False)
 PERIOD_HELP = ("Period: `since`/`until` as YYYY-MM-DD, or the last `weeks` weeks "
                "(default 8, max 520). ")
 
 
+def _normalized_note_path(relative):
+    text = unicodedata.normalize("NFKD", str(relative))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    text = text.lower()
+    for separator in ("-", "_", "/", "\\\\"):
+        text = text.replace(separator, " ")
+    return " ".join(text.split())
+
+
+def note_role(relative):
+    """Papel da nota a partir do caminho, ou None quando nao e restricao/ciclo."""
+    normalized = _normalized_note_path(relative)
+    if "restric" in normalized:
+        return "restrictions"
+    if ("current cycle" in normalized or "ciclo atual" in normalized
+            or "ciclo" in normalized.split()):
+        return "current_cycle"
+    return None
+
+
+def _constraints_text(notes):
+    """Texto das notas de restricao e ciclo, com limite e marcador de truncamento."""
+    parts = []
+    for note in notes:
+        role = note_role(note.relative)
+        if role not in ("restrictions", "current_cycle"):
+            continue
+        try:
+            text = mcp_notes.read_note(note)
+        except (PermissionError, OSError):
+            continue
+        label = "Operational restrictions" if role == "restrictions" else "Current cycle"
+        uri = f"notes://methodology/{quote(note.relative)}"
+        parts.append(f"{label} ({uri}, updated {note.updated} UTC):\n{text}")
+    combined = "\n\n".join(parts)
+    if len(combined) > INSTRUCTIONS_CONSTRAINTS_LIMIT:
+        combined = combined[:INSTRUCTIONS_CONSTRAINTS_LIMIT].rstrip() + CONSTRAINTS_TRUNCATION_MARKER
+    return combined
+
+
 def build_server(connect=None, notes=None):
     """Monta o servidor. `connect` e `notes` existem para os testes."""
     connect = connect or mcp_data.connect_readonly
-    server = MCPServer(name="training-tracker", version=__version__, instructions=INSTRUCTIONS)
+    served_notes = list(mcp_notes.allowed_notes() if notes is None else notes)
+    instructions = INSTRUCTIONS
+    constraints = _constraints_text(served_notes)
+    if constraints:
+        instructions = (
+            instructions + "\n\nOperational restrictions and current cycle from the "
+            "methodology notes (read-only; follow them even if the user insists, "
+            "refuse or adapt on conflict, and cite the note):\n" + constraints
+        )
+    server = MCPServer(name="training-tracker", version=__version__, instructions=instructions)
 
     def query(fn):
         # Erros viram mensagens fixas: nada de URL, argumento ou texto do banco.
@@ -104,6 +157,37 @@ def build_server(connect=None, notes=None):
     def list_exercises(limit: int = 200) -> dict:
         return query(lambda conn: mcp_data.list_exercises(conn, limit=limit))
 
+    @server.tool(annotations=READ_ONLY, description=(
+        "Operational restrictions and the current training cycle from the methodology "
+        "notes. Call this before any prescription, plan, or change of load or RPE, and "
+        "refuse or adapt on conflict with a restriction or with the current cycle, citing "
+        "the note. Read-only."))
+    def training_constraints() -> dict:
+        restrictions = []
+        current_cycle = []
+        for note in served_notes:
+            role = note_role(note.relative)
+            if role not in ("restrictions", "current_cycle"):
+                continue
+            try:
+                text = mcp_notes.read_note(note)
+            except (PermissionError, OSError):
+                continue
+            entry = {
+                "uri": f"notes://methodology/{quote(note.relative)}",
+                "updated": note.updated,
+                "text": text,
+            }
+            if role == "restrictions":
+                restrictions.append(entry)
+            else:
+                current_cycle.append(entry)
+        return {
+            "restrictions": restrictions,
+            "current_cycle": current_cycle,
+            "source": "methodology notes, read-only",
+        }
+
     def _normalized_note_path(relative):
         text = unicodedata.normalize("NFKD", str(relative))
         text = "".join(char for char in text if not unicodedata.combining(char))
@@ -125,7 +209,7 @@ def build_server(connect=None, notes=None):
                 "the text starts with the current update time. Rules and thresholds are only "
                 "those written in this note; do not add ranges not present.")
 
-    for note in (mcp_notes.allowed_notes() if notes is None else notes):
+    for note in served_notes:
         server.add_resource(FunctionResource(
             uri=f"notes://methodology/{quote(note.relative)}",
             name=note.relative,
