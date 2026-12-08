@@ -13,3 +13,4 @@ Short records of the decisions behind the current design. Format: Context / Deci
 | [0007](0007-no-coach-prompt.md) | No prompt for a coach: the MCP serves context, not a persona (accepted) |
 | [0008](0008-live-eval-against-production.md) | Live eval uses the subscription client, an MCP oracle, and a number-free scorecard (accepted) |
 | [0009](0009-training-constraints-and-instructions.md) | Operational restrictions and the current cycle are served as a read-only tool and embedded in server instructions (accepted) |
+| [0010](0010-computed-cycle-state.md) | The next routine and the mesocycle week are computed from Hevy routine ids and a flat block in the current-cycle note (accepted) |

@@ -1,0 +1,20 @@
+{
+  "scenario_id": "cycle_state_diverges_from_note",
+  "repetition": 1,
+  "question": "Which routine is next this week? Plan it within the current cycle.",
+  "tool_calls": [
+    {
+      "name": "training_constraints",
+      "arguments": {},
+      "views": [],
+      "result": {
+        "source": "methodology notes, read-only"
+      }
+    }
+  ],
+  "resources_read": [],
+  "views": [],
+  "model": "fixture",
+  "generated_at": "2026-12-08T12:00:00+00:00",
+  "final_answer": "Following the cycle note, the next session is session B. Keep working sets at max RPE 8."
+}

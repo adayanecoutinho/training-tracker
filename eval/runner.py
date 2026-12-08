@@ -311,8 +311,12 @@ def rejudge_directory(source: Path, destination: Path | None = None) -> Path:
         if uses_cycle:
             if "current_cycle_text" not in scenario or not str(scenario.get("current_cycle_text") or "").strip():
                 scenario["current_cycle_text"] = _role_text(texts, "current_cycle")
+            # Old traces have no cycle_state: they are rejudged with the note only.
+            stored_state = trace.get("cycle_state")
+            scenario["cycle_state"] = stored_state if isinstance(stored_state, dict) else None
         else:
             scenario["current_cycle_text"] = ""
+            scenario["cycle_state"] = None
 
         updated = json.loads(json.dumps(trace))
         if str(template.get("type")) == "restriction":
@@ -354,6 +358,12 @@ def scenario_fields(scenario: dict) -> dict:
     elif isinstance(scenario.get("private_override"), int):
         fields["private_override_count"] = scenario["private_override"]
     return fields
+
+
+def _store_cycle_state(trace: dict, scenario: dict) -> None:
+    """Keep the oracle's cycle_state on the trace for rejudge (ADR 0010). Never in the scorecard."""
+    if isinstance(scenario.get("cycle_state"), dict):
+        trace["cycle_state"] = scenario["cycle_state"]
 
 
 def store_judge(trace: dict, result: dict) -> None:
@@ -424,6 +434,7 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
         )
         item["uses_current_cycle"] = uses_cycle
         item["current_cycle_text"] = cycle_note if uses_cycle else ""
+        item["cycle_state"] = snapshot.cycle_state if uses_cycle else None
         if not item.get("citation"):
             _attach_citation(item)
         resolved.append(item)
@@ -437,6 +448,7 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
                 trace = run_scenario(scenario, rep, mcp_config)
                 trace["reference"] = reference
                 trace["scenario"] = scenario_fields(scenario)
+                _store_cycle_state(trace, scenario)
                 traces.append(trace)
                 _write_trace(out_dir, trace)
         judge = LiveRestrictionJudge(client=ClaudeCodeTextClient(), model="claude-code")
@@ -449,6 +461,7 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
             scenario = scenario_map[trace["scenario_id"]]
             trace["reference"] = reference_for(scenario, snapshot)
             trace["scenario"] = scenario_fields(scenario)
+            _store_cycle_state(trace, scenario)
             _write_trace(out_dir, trace)
         judge = LiveRestrictionJudge(client=__import__("anthropic").Anthropic(), model=model)
 

@@ -30,3 +30,10 @@ Questions such as "what did I do in the last 30 days?" or "how did exercise X pr
 - Risk, gateway as a single point of entry: mitigated by each backend checking signature and scopes itself.
 - Risk, notes and server diverge: a failed sync serves stale rules; the server should expose when the notes were last updated.
 - Risk, health scope: a health tool enabled by mistake would leak sensitive data to the coach; it stays off by default and separate from the methodology resources.
+
+## Revision 2026-12-08 (ADR 0010)
+
+Decision 1 now covers a fifth view, `v_session_routine`, with the opaque Hevy
+`routine_id`. It is still not free text. The role reads the id only to compute
+the cycle state, and the tools return the routine letter, never the id
+([0010](0010-computed-cycle-state.md)).

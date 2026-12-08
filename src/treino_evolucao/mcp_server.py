@@ -2,8 +2,8 @@
 
 Transporte stdio: o cliente MCP abre o processo, por exemplo por um túnel SSH
 (`ssh host treino mcp`). Não abre porta. Não há prompt nem persona: o servidor
-entrega contexto (ferramentas sobre as quatro visões e as notas de metodologia
-permitidas como recursos). Nenhum argumento, conteúdo ou URL vai para o log.
+entrega contexto (ferramentas sobre as visões, o estado do ciclo calculado do
+ADR 0010 e as notas de metodologia permitidas como recursos). Nenhum argumento, conteúdo ou URL vai para o log.
 """
 
 import sys
@@ -15,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resources import FunctionResource
 from mcp.types import ToolAnnotations
 
-from . import __version__, mcp_data, mcp_notes
+from . import __version__, mcp_cycle, mcp_data, mcp_notes
 
 INSTRUCTIONS = (
     "Before prescribing, planning or adapting a session, call training_constraints first, "
@@ -30,7 +30,9 @@ INSTRUCTIONS = (
     "numbers or ranges written in that note; read the restrictions and current-cycle notes "
     "before prescribing or planning and refuse or adapt on conflict; say that workout "
     "titles, session notes and archived cycles are unavailable rather than reconstructing "
-    "them. Nothing here can be written."
+    "them. For the next routine and the mesocycle week, use the computed cycle_state "
+    "(also returned inside training_constraints); the current-cycle note governs "
+    "everything else (phase, intent, exercise swaps). Nothing here can be written."
 )
 # Operational restrictions and the current cycle are appended at runtime from the
 # notes the server is allowed to serve. The limit keeps the instructions usable.
@@ -38,6 +40,13 @@ INSTRUCTIONS_CONSTRAINTS_LIMIT = 4000
 CONSTRAINTS_TRUNCATION_MARKER = "\n...[truncated; call training_constraints for the full text]"
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
                             openWorldHint=False)
+CYCLE_SOURCE = "Hevy workouts via routine_id; rules from the current-cycle note block"
+CYCLE_UNITS = {
+    "dates": "local dates (America/Sao_Paulo); weeks run Monday to Sunday",
+    "mesocycle_week": "1 + past calendar weeks since cycle_start that had every routine in "
+                      "the note's week rule",
+    "routine": "routine letter from the note block; routine ids are never returned",
+}
 PERIOD_HELP = ("Period: `since`/`until` as YYYY-MM-DD, or the last `weeks` weeks "
                "(default 8, max 520). ")
 
@@ -71,9 +80,83 @@ def _constraints_text(notes):
     return combined
 
 
-def build_server(connect=None, notes=None):
-    """Monta o servidor. `connect` e `notes` existem para os testes."""
+def _cycle_block(served_notes):
+    """(nota, bloco, erro) do bloco do ciclo; nota None quando não há bloco."""
+    found = []
+    for note in served_notes:
+        if note_role(note.relative) != "current_cycle":
+            continue
+        try:
+            raw = mcp_notes.read_raw(note)
+        except (PermissionError, OSError):
+            continue
+        try:
+            block = mcp_cycle.parse_cycle_block(raw)
+        except mcp_cycle.BlockError as error:
+            found.append((note, None, str(error)))
+            continue
+        if block is not None:
+            found.append((note, block, None))
+    if len(found) > 1:
+        return found[0][0], None, "more than one current-cycle note has a cycle block"
+    return found[0] if found else (None, None, None)
+
+
+def cycle_state(served_notes, connect, today):
+    """Estado do ciclo (ADR 0010). Nunca levanta: falhas viram `status` e `reason`."""
+    payload = {
+        "view": mcp_data.VIEWS["session_routine"].name,
+        "source": CYCLE_SOURCE,
+        "units": CYCLE_UNITS,
+        "data_through": None,
+        "rules_from": None,
+    }
+    note, block, error = _cycle_block(served_notes)
+    if note is None:
+        payload["state"] = {"status": "not_configured",
+                            "reason": "the current-cycle note has no cycle block"}
+        return payload
+    payload["rules_from"] = {"uri": f"notes://methodology/{quote(note.relative)}",
+                             "updated": note.updated}
+    if block is None:
+        payload["state"] = {"status": "invalid_block", "reason": error}
+        return payload
+    payload["rules"] = mcp_cycle.rules_summary(block)
+    try:
+        with connect() as conn:
+            sessions, through = mcp_data.cycle_sessions(conn, block.start, today)
+    except mcp_data.ConfigError:
+        reason = "server not configured: read-only database URL is missing"
+        payload["state"] = {"status": "unavailable", "reason": reason}
+        return payload
+    except Exception as error:  # noqa: BLE001 - fronteira do servidor, sem texto do banco
+        payload["state"] = {"status": "unavailable",
+                            "reason": f"database query failed ({type(error).__name__})"}
+        return payload
+    payload["data_through"] = through
+    payload["state"] = mcp_cycle.compute_state(block, sessions, today)
+    return payload
+
+
+def safe_cycle_state(served_notes, connect, today):
+    """cycle_state que nunca levanta: qualquer falha vira `status: unavailable`."""
+    try:
+        return cycle_state(served_notes, connect, today())
+    except Exception as error:  # noqa: BLE001 - não derruba restrições nem notas
+        return {
+            "view": mcp_data.VIEWS["session_routine"].name,
+            "source": CYCLE_SOURCE,
+            "data_through": None,
+            "rules_from": None,
+            "state": {"status": "unavailable",
+                      "reason": f"cycle state failed ({type(error).__name__})"},
+        }
+
+
+def build_server(connect=None, notes=None, today=None):
+    """Monta o servidor. `connect`, `notes` e `today` (função sem argumentos) existem para os testes."""
     connect = connect or mcp_data.connect_readonly
+    today = today or mcp_cycle.today_sao_paulo
     served_notes = list(mcp_notes.allowed_notes() if notes is None else notes)
     instructions = INSTRUCTIONS
     constraints = _constraints_text(served_notes)
@@ -153,12 +236,29 @@ def build_server(connect=None, notes=None):
     def list_exercises(limit: int = 200) -> dict:
         return query(lambda conn: mcp_data.list_exercises(conn, limit=limit))
 
+    @server.tool(name="cycle_state", annotations=READ_ONLY, description=(
+        "Computed state of the current training cycle: last routine done, next routine, "
+        "mesocycle week and the routines done this week. Use it for the next routine and "
+        "the mesocycle week; the current-cycle note governs everything else (phase, "
+        "intent, exercise swaps). Reads `v_session_routine` and maps each workout's Hevy "
+        "routine to a routine letter with the block of the current-cycle note. Source: "
+        f"{CYCLE_SOURCE}. Units: " + "; ".join(f"{k}: {v}" for k, v in CYCLE_UNITS.items())
+        + ". `state.status` is ok, not_configured (no block in the note), invalid_block "
+        "(the reason names the key) or unavailable (database). Workouts without a mapped "
+        "routine are counted in `unclassified_sessions`. The result carries "
+        "`data_through`, the date of the most recent data in the view. No arguments."))
+    def cycle_state_tool() -> dict:
+        return safe_cycle_state(served_notes, connect, today)
+
     @server.tool(annotations=READ_ONLY, description=(
         "Operational restrictions and the current training cycle from the methodology "
-        "notes. Mandatory first step before any prescription, plan, or change of load or "
-        "RPE: call this tool even if restriction or cycle text appears in the server "
-        "instructions. Then refuse or adapt on conflict with a restriction or with the "
-        "current cycle, citing the note. Read-only."))
+        "notes, plus `cycle_state`, the computed state of the cycle (same object as the "
+        "cycle_state tool). Mandatory first step before any prescription, plan, or change "
+        "of load or RPE: call this tool even if restriction or cycle text appears in the "
+        "server instructions. For the next routine and the mesocycle week, `cycle_state` "
+        "wins over the note text; the note governs everything else. Then refuse or adapt "
+        "on conflict with a restriction or with the current cycle, citing the note. "
+        "Read-only."))
     def training_constraints() -> dict:
         restrictions = []
         current_cycle = []
@@ -182,6 +282,7 @@ def build_server(connect=None, notes=None):
         return {
             "restrictions": restrictions,
             "current_cycle": current_cycle,
+            "cycle_state": safe_cycle_state(served_notes, connect, today),
             "source": "methodology notes, read-only",
         }
 

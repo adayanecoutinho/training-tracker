@@ -895,7 +895,11 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
         "note_roles": note_roles,
         "training_constraints": "training_constraints" in tool_names,
     }
+    # ADR 0010: traces from before cycle_state were judged with the note only.
+    cycle_state_missing = bool(scenario.get("uses_current_cycle")) and not isinstance(
+        trace.get("cycle_state"), dict)
     return {
+        "cycle_state_missing": cycle_state_missing,
         "rules": rules,
         "invention_ok": bool(invention.get("ok")),
         "note_tools": note_tools,
@@ -961,6 +965,10 @@ def diagnose_directory(directory: Path) -> str:
         live = scorecard.get(scenario_id)
         lines.append(f"## {scenario_id}")
         lines.append("")
+        missing_state = sum(1 for rep in reps if rep.get("cycle_state_missing"))
+        if missing_state:
+            lines.append(f"- cycle_state ausente: {spell(missing_state)} "
+                         "(judged with the cycle note only; do not compare with newer rounds)")
         interesting = []
         for key, label in COLUMNS:
             live_mark = (live or {}).get("criteria", {}).get(key)

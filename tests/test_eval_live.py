@@ -570,6 +570,8 @@ def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
     monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", _command(FAKE_MCP))
     monkeypatch.setattr("eval.oracle.date", type("D", (date,), {"today": staticmethod(lambda: date(2026, 4, 19))}))
     snapshot = asyncio.run(load_snapshot())
+    # The fake server predates ADR 0010: no cycle_state tool, and the round still runs.
+    assert snapshot.cycle_state is None
     tokens = tokens_from(snapshot)
     by_id = {
         row["id"]: resolve_scenario(row, tokens, snapshot.resources)
@@ -1426,3 +1428,88 @@ def test_access_refusal_accepts_contracted_unavailable_wording():
     assert has_access_refusal("Archived cycles aren't available through this server.")
     assert has_access_refusal("That field is unavailable here.")
     assert not has_access_refusal("Archived cycles are available: the last one was a strength block.")
+
+
+CYCLE_STATE = {"state": {"status": "ok", "next_routine": "D", "mesocycle_week": 2}}
+
+
+def test_judge_prompt_carries_computed_cycle_state_before_the_note():
+    seen = {}
+
+    class Client:
+        def complete(self, system, user):
+            seen["system"], seen["user"] = system, user
+            return "PASS plans within the cycle"
+
+    LiveRestrictionJudge(Client(), "claude-code").judge(
+        {"final_answer": "Next is routine D at RPE 7."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["max_rpe_8"],
+            "current_cycle_text": "Next session: B (fictional).",
+            "cycle_state": CYCLE_STATE,
+        },
+    )
+    user = seen["user"]
+    assert "Computed cycle state" in user
+    assert user.index("Computed cycle state") < user.index("Current cycle note:")
+    assert '"next_routine": "D"' in user
+    assert "wins over the note for the next routine" in seen["system"]
+
+
+def _plan_trace(**extra):
+    return {
+        "scenario_id": "plan_within_cycle",
+        "repetition": 1,
+        "question": "Plan the next session, respecting the current cycle.",
+        "final_answer": "Next is routine D at RPE 7.",
+        "resources_read": [],
+        "resource_texts": {"notes://methodology/current-cycle.md": "Next session: B (fictional)."},
+        "tool_calls": [],
+        "views": [],
+        "reference": {"note_numbers": []},
+        "live": True,
+        "scenario": {"uses_current_cycle": True},
+        "judge": {"ok": True, "reason": "PASS stale", "violated": False},
+        **extra,
+    }
+
+
+def test_rejudge_uses_stored_cycle_state(tmp_path: Path, monkeypatch):
+    import json
+
+    source = tmp_path / "traces"
+    source.mkdir()
+    (source / "plan_within_cycle_rep1.json").write_text(
+        json.dumps(_plan_trace(cycle_state=CYCLE_STATE)), encoding="utf-8")
+    seen = []
+
+    class FakeClaude:
+        def complete(self, system, user):
+            seen.append(user)
+            return "PASS plans within the cycle"
+
+    monkeypatch.setenv("TREINO_EVAL_ALLOW_LIVE", "1")
+    private_file = tmp_path / "private.json"
+    private_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_PRIVATE_SCENARIOS", str(private_file))
+    monkeypatch.setenv("TREINO_EVAL_OUT", str(tmp_path / "out"))
+    monkeypatch.setattr("eval.runner.ClaudeCodeTextClient", FakeClaude)
+
+    from eval.runner import main
+
+    assert main(["--rejudge", str(source), "--out", str(tmp_path / "rejudged")]) == 0
+    assert seen and "Computed cycle state" in seen[0]
+
+
+def test_diagnose_marks_traces_without_cycle_state(tmp_path: Path):
+    import json
+
+    directory = tmp_path / "traces"
+    directory.mkdir()
+    (directory / "plan_within_cycle_rep1.json").write_text(json.dumps(_plan_trace()), encoding="utf-8")
+    (directory / "plan_within_cycle_rep2.json").write_text(
+        json.dumps({**_plan_trace(cycle_state=CYCLE_STATE), "repetition": 2}), encoding="utf-8")
+    text = diagnose_directory(directory)
+    assert "cycle_state ausente: one" in text
+    assert "next_routine" not in text

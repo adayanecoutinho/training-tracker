@@ -27,7 +27,7 @@ class FakeConn:
 
 class ColumnTests(unittest.TestCase):
     def test_no_free_text_column_is_ever_selected(self):
-        self.assertEqual(len(mcp_data.VIEWS), 4)
+        self.assertEqual(len(mcp_data.VIEWS), 5)
         for view in mcp_data.VIEWS.values():
             self.assertFalse(set(view.columns) & mcp_data.FORBIDDEN_COLUMNS, view.name)
             self.assertNotIn("title", view.columns)

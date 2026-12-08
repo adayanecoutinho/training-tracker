@@ -81,3 +81,12 @@ the tool descriptions state that `training_constraints` must be called before an
 prescription or plan, even when restriction or cycle text appears in the server
 instructions. The evaluator still requires the model to call the tool, and no
 note text is committed.
+## Revision 2026-12-08 (ADR 0010)
+
+`training_constraints` also returns `cycle_state`, the computed state of the
+cycle from [0010](0010-computed-cycle-state.md). It is the only part of the tool
+that reads the database. Any failure of that computation returns `status:
+unavailable` in that field, and the restrictions and the notes are still served.
+The front matter that holds the cycle block is removed before the note is served
+or embedded, so the routine ids do not reach the instructions. The computed state is not embedded, because it would
+go stale after each workout.

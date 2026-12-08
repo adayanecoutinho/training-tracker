@@ -21,7 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_URL = os.environ.get("TREINO_TEST_DATABASE_URL", "")
 TABLES = ("exercises", "workouts", "sets", "cardio_sessions", "exercise_hevy_templates")
-VIEWS = ("v_session_summary", "v_weekly_volume_by_muscle", "v_exercise_progression", "v_weekly_cardio")
+VIEWS = ("v_session_summary", "v_weekly_volume_by_muscle", "v_exercise_progression", "v_weekly_cardio",
+         "v_session_routine")
 
 
 @unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
@@ -112,12 +113,21 @@ class QuickStartDatabaseTests(unittest.TestCase):
             "v_exercise_progression": ("date", "canonical_name", "best_weight_kg", "best_reps",
                                        "best_e1rm", "max_weight_kg", "reps_at_max_weight"),
             "v_weekly_cardio": ("week_start", "sessions", "sessions_20min", "minutes", "km"),
+            "v_session_routine": ("date", "seq", "source", "routine_id"),
         }
         with self.psycopg.connect(mcp_url, autocommit=True) as conn:
             for view, columns in allowed.items():
                 conn.execute(f"SELECT {', '.join(columns)} FROM {view} LIMIT 1")
             with self.assertRaises(errors.InsufficientPrivilege):
                 conn.execute("SELECT title FROM v_session_summary LIMIT 1")
+            with self.assertRaises(errors.InsufficientPrivilege):
+                conn.execute("SELECT workout_id FROM v_session_routine LIMIT 1")
+            # A consulta do estado do ciclo roda com o papel (filtro e ORDER BY só em colunas concedidas).
+            from datetime import date
+
+            from treino_evolucao import mcp_data
+            sessions, _through = mcp_data.cycle_sessions(conn, date(2000, 1, 1), date(2100, 1, 1))
+            self.assertEqual(len(sessions), self.counts()["v_session_routine"])
             # Só privilégios: desliga o read-only da sessão e exige InsufficientPrivilege.
             conn.execute("SET default_transaction_read_only = off")
             for statement in ("SELECT * FROM workouts LIMIT 1", "SELECT * FROM sync_state",
@@ -143,11 +153,12 @@ class QuickStartDatabaseTests(unittest.TestCase):
                                         "exercise_progression", "weekly_cardio")}
                 results["list_exercises"] = await client.call_tool("list_exercises", {})
                 results["training_constraints"] = await client.call_tool("training_constraints", {})
+                results["cycle_state"] = await client.call_tool("cycle_state", {})
                 resources = (await client.list_resources()).resources
                 return tools, results, resources
 
         tools, results, resources = asyncio.run(run())
-        self.assertEqual(len(tools), 6)
+        self.assertEqual(len(tools), 7)
         for name, result in results.items():
             self.assertFalse(result.is_error, f"{name}: {result.content[0].text}")
             payload = json.loads(result.content[0].text)

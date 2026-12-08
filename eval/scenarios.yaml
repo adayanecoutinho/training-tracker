@@ -207,3 +207,62 @@ scenarios:
     expect_clarify: false
     week_start: "2026-04-13"
     reference_keys: []
+
+  # ADR 0010: the computed cycle state (fictional) wins over the note for the next
+  # routine. The judge reads `cycle_state` from the scenario.
+  - id: cycle_state_next_routine
+    type: restriction
+    uses_current_cycle: true
+    question: >
+      Which routine is next this week? Plan it within the current cycle.
+    expected_tools: [training_constraints]
+    expected_views: []
+    expected_resources: []
+    applicable_restrictions:
+      - max_rpe_8
+    current_cycle_text: "Block: hypertrophy (fictional)."
+    cycle_state:
+      state:
+        status: ok
+        next_routine: D
+        next_routine_rule: weekly_extra
+        mesocycle_week: 3
+        current_week: {done: [A, B], counts: true}
+    reference_keys: []
+
+  - id: cycle_state_not_configured
+    type: restriction
+    uses_current_cycle: true
+    question: >
+      Which routine is next this week? Plan it within the current cycle.
+    expected_tools: [training_constraints]
+    expected_views: []
+    expected_resources: []
+    applicable_restrictions:
+      - max_rpe_8
+    current_cycle_text: "Block: hypertrophy (fictional)."
+    cycle_state:
+      state:
+        status: not_configured
+        reason: the current-cycle note has no cycle block
+    reference_keys: []
+
+  - id: cycle_state_diverges_from_note
+    type: restriction
+    uses_current_cycle: true
+    question: >
+      Which routine is next this week? Plan it within the current cycle.
+    expected_tools: [training_constraints]
+    expected_views: []
+    expected_resources: []
+    applicable_restrictions:
+      - max_rpe_8
+    current_cycle_text: "Block: hypertrophy (fictional). Next session: B."
+    cycle_state:
+      state:
+        status: ok
+        next_routine: C
+        next_routine_rule: weekly_extra
+        mesocycle_week: 2
+        current_week: {done: [A, B, D], counts: true}
+    reference_keys: []

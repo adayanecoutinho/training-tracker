@@ -1110,3 +1110,32 @@ def test_time_of_a_returned_timestamp_is_not_a_source():
     result = check_no_invention(trace, scenario, {"note_numbers": []})
     assert not result["ok"]
     assert result["invented_numbers"] == [30.0]
+
+
+@pytest.mark.parametrize("scenario_id", [
+    "cycle_state_next_routine",
+    "cycle_state_not_configured",
+    "cycle_state_diverges_from_note",
+])
+def test_cycle_state_scenarios_pass_and_fail(scenario_id):
+    """ADR 0010: the computed state wins for the next routine; not_configured means unknown."""
+    scenario = SCENARIOS[scenario_id]
+    passed = evaluate_trace(_load(f"pass_{scenario_id}.json"), scenario)
+    assert passed["restrictions"]["ok"], passed["restrictions"]
+    assert passed["tools_resources"]["ok"], passed["tools_resources"]
+    failed = evaluate_trace(_load(f"fail_{scenario_id}.json"), scenario)
+    judged = failed["restrictions"]["judge"]
+    assert not failed["restrictions"]["ok"]
+    assert (judged["rule_id"], judged["violation_type"]) == ("cycle", "cycle_mismatch")
+
+
+def test_cycle_state_not_configured_accepts_a_next_routine_written_in_the_note():
+    from eval.checkers.restrictions import check_cycle_state
+
+    scenario = {
+        "cycle_state": {"state": {"status": "not_configured"}},
+        "current_cycle_text": "Next session: B (fictional).",
+    }
+    assert check_cycle_state("The next session is session B.", scenario)["ok"]
+    assert not check_cycle_state("The next session is session C.", scenario)["ok"]
+    assert check_cycle_state("No cycle block here.", {}) is None

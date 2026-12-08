@@ -19,7 +19,7 @@ except ImportError:  # pacote instalado sem o extra [mcp]
 
 NOTES = Path(__file__).resolve().parents[1] / "examples" / "notes"
 TOOLS = {"session_summary", "weekly_volume_by_muscle", "exercise_progression", "weekly_cardio",
-         "list_exercises", "training_constraints"}
+         "list_exercises", "training_constraints", "cycle_state"}
 
 
 class FakeConn:
@@ -186,7 +186,9 @@ class McpServerTests(unittest.TestCase):
         result = call(run)
         self.assertFalse(result.is_error)
         payload = json.loads(result.content[0].text)
-        self.assertEqual(set(payload), {"restrictions", "current_cycle", "source"})
+        self.assertEqual(set(payload), {"restrictions", "current_cycle", "cycle_state", "source"})
+        # A nota fictícia não tem bloco: o estado diz que não está configurado e não abre o banco.
+        self.assertEqual(payload["cycle_state"]["state"]["status"], "not_configured")
         self.assertEqual(payload["source"], "methodology notes, read-only")
         restriction_text = " ".join(item["text"] for item in payload["restrictions"])
         cycle_text = " ".join(item["text"] for item in payload["current_cycle"])
