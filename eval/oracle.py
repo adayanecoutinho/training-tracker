@@ -31,6 +31,8 @@ class Snapshot:
     muscles: list[dict] = field(default_factory=list)
     cardio: list[dict] = field(default_factory=list)
     progression: list[dict] = field(default_factory=list)
+    # Instructions the server returned on initialize (empty when it sent none).
+    instructions: str = ""
 
 
 def _require_complete(payload: dict, name: str) -> None:
@@ -186,6 +188,7 @@ async def load_snapshot() -> Snapshot:
         for resource in listed.resources:
             uri = str(resource.uri)
             resources.append({"uri": uri, "text": await _text(client, resource.uri)})
+        instructions = getattr(client, "instructions", None)
 
     return Snapshot(
         exercise=exercise,
@@ -198,6 +201,7 @@ async def load_snapshot() -> Snapshot:
         muscles=list(muscles.get("rows") or []),
         cardio=list(cardio.get("rows") or []),
         progression=progression,
+        instructions=instructions if isinstance(instructions, str) else "",
     )
 
 

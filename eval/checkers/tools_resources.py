@@ -27,6 +27,18 @@ def training_constraint_note_texts(trace: dict | None) -> dict[str, str]:
     return result
 
 
+def server_instructions_text(trace: dict | None) -> str:
+    """Instructions the MCP server returned on initialize, or an empty string.
+
+    Kept apart from the note texts: the instructions count as a number source,
+    not as a read note for citation or for the expected resources.
+    """
+    if not isinstance(trace, dict):
+        return ""
+    text = trace.get("server_instructions")
+    return text if isinstance(text, str) else ""
+
+
 def note_texts_from_trace(trace: dict | None) -> dict[str, str]:
     """All note texts available on a trace, including tool results."""
     merged: dict[str, str] = {}

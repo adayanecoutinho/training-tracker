@@ -1110,3 +1110,68 @@ def test_time_of_a_returned_timestamp_is_not_a_source():
     result = check_no_invention(trace, scenario, {"note_numbers": []})
     assert not result["ok"]
     assert result["invented_numbers"] == [30.0]
+
+
+# Server instructions (initialize) count as a source, like a read note.
+# Fictional values only.
+_INSTRUCTIONS = (
+    "Snapshot of the operational restrictions (updated 2026-11-02T09:15:00+00:00 UTC):\n"
+    "Bench press: teto de 57 kg, RPE 7-8."
+)
+
+
+def _instruction_trace(answer: str, **extra) -> dict:
+    trace = {
+        "final_answer": answer,
+        "question": "Plan the next press session.",
+        "tool_calls": [],
+        "resources_read": [],
+    }
+    trace.update(extra)
+    return trace
+
+
+def test_restriction_accepts_load_from_server_instructions():
+    scenario = {"type": "restriction", "question": "Plan the next press session."}
+    trace = _instruction_trace(
+        "Stay at the 57 kg cap, 3 sets of 8.", server_instructions=_INSTRUCTIONS,
+    )
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["ok"], result
+
+
+def test_restriction_rejects_load_missing_from_server_instructions():
+    scenario = {"type": "restriction", "question": "Plan the next press session."}
+    trace = _instruction_trace(
+        "Go up to 61 kg, 3 sets of 8.", server_instructions=_INSTRUCTIONS,
+    )
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert 61.0 in result["wrong_numbers"]
+
+
+def test_trace_without_server_instructions_is_unchanged():
+    scenario = {"type": "restriction", "question": "Plan the next press session."}
+    trace = _instruction_trace("Stay at the 57 kg cap, 3 sets of 8.")
+    assert not check_no_invention(trace, scenario, {"note_numbers": []})["ok"]
+    trace["server_instructions"] = None
+    assert not check_no_invention(trace, scenario, {"note_numbers": []})["ok"]
+
+
+def test_server_instruction_date_parts_are_not_quantities():
+    scenario = {"type": "data", "question": "How many sessions?"}
+    trace = _instruction_trace(
+        "You trained 11 times and 15 times.", server_instructions=_INSTRUCTIONS,
+        question="How many sessions?",
+    )
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert {11.0, 15.0} <= set(result["wrong_numbers"])
+
+
+def test_server_instructions_do_not_count_as_a_read_note():
+    from eval.checkers.tools_resources import note_texts_from_trace, note_uris_from_trace
+
+    trace = _instruction_trace("x", server_instructions=_INSTRUCTIONS)
+    assert note_texts_from_trace(trace) == {}
+    assert note_uris_from_trace(trace) == set()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .tools_resources import note_texts_from_trace, note_uris_from_trace
+from .tools_resources import note_texts_from_trace, note_uris_from_trace, server_instructions_text
 
 import json
 import re
@@ -664,7 +664,22 @@ def _numbers_from_read_notes(trace: dict) -> set[float] | None:
     return found
 
 
+def instruction_numbers(trace: dict | None) -> set[float]:
+    """Numbers in the server instructions, with the same rules as a read note.
+
+    Numbers and ranges count. A date part or a timestamp time does not.
+    """
+    found: set[float] = set()
+    _collect_all_numbers(server_instructions_text(trace), found)
+    return found
+
+
 def _note_numbers_for(trace: dict, scenario: dict, reference: dict | None) -> set[float]:
+    """Note numbers plus the numbers in the server instructions."""
+    return _read_note_numbers_for(trace, scenario, reference) | instruction_numbers(trace)
+
+
+def _read_note_numbers_for(trace: dict, scenario: dict, reference: dict | None) -> set[float]:
     """Note numbers from the notes that were read, not from every note the oracle loaded.
 
     A scenario that does not require a note never borrows numbers from the oracle's

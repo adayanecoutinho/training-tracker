@@ -131,13 +131,15 @@ def run_live(
     async def _one(scenario: dict, repetition: int) -> dict:
         async with stdio_client(server) as (read, write):
             async with ClientSession(read, write) as session:
-                await session.initialize()
+                initialized = await session.initialize()
+                instructions = getattr(initialized, "instructions", None)
                 tools_resp = await session.list_tools()
                 mcp_tools = [
                     {
                         "name": tool.name,
                         "description": tool.description or "",
-                        "input_schema": tool.inputSchema
+                        "input_schema": getattr(tool, "input_schema", None)
+                        or getattr(tool, "inputSchema", None)
                         or {"type": "object", "properties": {}},
                     }
                     for tool in tools_resp.tools
@@ -205,7 +207,7 @@ def run_live(
                             "result": parsed if isinstance(parsed, dict) else {"raw": raw},
                         })
                     messages.append({"role": "user", "content": tool_results})
-                return {
+                trace = {
                     "scenario_id": scenario["id"],
                     "repetition": repetition,
                     "question": scenario["question"].strip(),
@@ -220,6 +222,8 @@ def run_live(
                     "live": True,
                     "scenario": scenario_fields(scenario),
                 }
+                record_instructions(trace, instructions)
+                return trace
 
     for scenario in scenarios:
         for rep in range(1, repetitions + 1):
@@ -228,6 +232,16 @@ def run_live(
             path = out_dir / f"{scenario['id']}_rep{rep}.json"
             path.write_text(json.dumps(trace, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return traces
+
+
+def record_instructions(trace: dict, instructions) -> None:
+    """Store the server's initialize instructions on the trace.
+
+    The checker counts this text as a source, like a read note. Nothing is
+    stored when the server sent no instructions, so the trace keeps its shape.
+    """
+    if isinstance(instructions, str) and instructions.strip():
+        trace["server_instructions"] = instructions
 
 
 def _write_trace(directory: Path, trace: dict) -> None:
@@ -435,6 +449,10 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
             reference = reference_for(scenario, snapshot)
             for rep in range(1, repetitions + 1):
                 trace = run_scenario(scenario, rep, mcp_config)
+                # Claude Code runs its own initialize; the snapshot's
+                # initialize serves the same instructions from the same notes.
+                if not trace.get("error"):
+                    record_instructions(trace, snapshot.instructions)
                 trace["reference"] = reference
                 trace["scenario"] = scenario_fields(scenario)
                 traces.append(trace)

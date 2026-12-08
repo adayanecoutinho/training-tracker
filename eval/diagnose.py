@@ -27,6 +27,7 @@ from .checkers.no_invention import (
     check_no_invention,
     content_claim_rule,
     extract_number_spans,
+    instruction_numbers,
     read_resource_days,
     run_days,
     shown_days,
@@ -414,6 +415,7 @@ def _source_label(
     read_numbers: set[float],
     template: dict | None,
     weeks: list[date] | None,
+    instructions: set[float] | None = None,
 ) -> str | None:
     matches = [fact for fact in facts if _in_allowed(value, [fact["value"]])]
     measurements = [fact for fact in matches if fact["kind"] == "measurement"]
@@ -424,6 +426,8 @@ def _source_label(
         return _metadata_label(metadata)
     if read_numbers and _in_allowed(value, read_numbers):
         return "note resource, in read resource"
+    if instructions and _in_allowed(value, instructions):
+        return "server instructions"
     if notes_read and _in_allowed(value, notes):
         return "oracle note number, not in a read resource, " + _required_roles(template)
     if not notes_read and _in_allowed(value, notes):
@@ -483,12 +487,15 @@ def classify_unmatched(
     notes = _note_numbers_for(trace, template or {}, reference)
     notes_read = bool(trace.get("resources_read")) or bool(note_texts_from_trace(trace))
     read_numbers = _numbers_from_read_notes(trace) or set()
+    instructions = instruction_numbers(trace)
     scrubbed, spans = extract_number_spans(answer, periods)
     pending = list(unmatched)
     counts: Counter = Counter()
 
     def take(value: float, start: int | None, end: int | None, lexeme: str) -> None:
-        label = _source_label(value, facts, notes, notes_read, read_numbers, template, weeks)
+        label = _source_label(
+            value, facts, notes, notes_read, read_numbers, template, weeks, instructions,
+        )
         if label is None and start is not None and end is not None:
             window = scrubbed[max(0, start - 10):end + 10]
             shape = _shape(scrubbed, start, end, lexeme)

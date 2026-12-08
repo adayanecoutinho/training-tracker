@@ -84,7 +84,10 @@ def _view(name: str, rows: list[dict]) -> dict:
 
 
 def build():
-    server = MCPServer(name="treino", version="0")
+    server = MCPServer(
+        name="treino", version="0",
+        instructions="Fictional snapshot: bench press teto de 57 kg.",
+    )
 
     @server.tool(description="Fictional session summary.")
     def session_summary(weeks: int | None = None, since: str | None = None,

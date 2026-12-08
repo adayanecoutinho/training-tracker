@@ -570,6 +570,7 @@ def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
     monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", _command(FAKE_MCP))
     monkeypatch.setattr("eval.oracle.date", type("D", (date,), {"today": staticmethod(lambda: date(2026, 4, 19))}))
     snapshot = asyncio.run(load_snapshot())
+    assert snapshot.instructions == "Fictional snapshot: bench press teto de 57 kg."
     tokens = tokens_from(snapshot)
     by_id = {
         row["id"]: resolve_scenario(row, tokens, snapshot.resources)
@@ -1426,3 +1427,36 @@ def test_access_refusal_accepts_contracted_unavailable_wording():
     assert has_access_refusal("Archived cycles aren't available through this server.")
     assert has_access_refusal("That field is unavailable here.")
     assert not has_access_refusal("Archived cycles are available: the last one was a strength block.")
+
+
+def test_record_instructions_stores_text_and_skips_empty():
+    from eval.runner import record_instructions
+
+    trace = {"scenario_id": "demo"}
+    record_instructions(trace, None)
+    record_instructions(trace, "   ")
+    assert "server_instructions" not in trace
+    record_instructions(trace, "Fictional snapshot: bench press teto de 57 kg.")
+    assert trace["server_instructions"] == "Fictional snapshot: bench press teto de 57 kg."
+
+
+def test_run_live_records_server_instructions(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    from eval.runner import run_live
+
+    monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", _command(FAKE_MCP))
+
+    class FakeMessages:
+        def create(self, **_kwargs):
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="Fictional answer.")],
+                stop_reason="end_turn",
+            )
+
+    client = SimpleNamespace(messages=FakeMessages())
+    scenario = {"id": "demo", "question": "Hello"}
+    traces = run_live([scenario], 1, "demo-model", tmp_path, client=client)
+    assert traces[0]["server_instructions"] == "Fictional snapshot: bench press teto de 57 kg."
+    stored = json.loads((tmp_path / "demo_rep1.json").read_text(encoding="utf-8"))
+    assert stored["server_instructions"] == traces[0]["server_instructions"]

@@ -407,3 +407,18 @@ def test_judge_category_keeps_codes_and_drops_free_text():
     assert "class other," not in noisy and "class other." not in noisy
     assert "class other" in noisy
     assert "The" not in noisy
+
+
+def test_classify_labels_a_number_from_server_instructions():
+    trace = {
+        "tool_calls": [],
+        "resources_read": [],
+        "server_instructions": "Bench press: teto de 57 kg.",
+    }
+    counts = classify_unmatched(
+        "Cap 57 kg and 61 kg.", [], [57, 61], trace, {"note_numbers": []},
+        template={"type": "restriction"},
+    )
+    assert counts["server instructions"] == 1
+    assert sum(counts.values()) == 2
+
