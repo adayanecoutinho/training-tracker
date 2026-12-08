@@ -229,6 +229,13 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("hypertrophy", instructions)
         self.assertLessEqual(len(instructions), len(mcp_server.INSTRUCTIONS) + mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT + len(mcp_server.CONSTRAINTS_TRUNCATION_MARKER))
 
+    def test_note_role_distinguishes_cycle_names(self):
+        self.assertIsNone(mcp_server.note_role("Regras/Ciclo hormonal.md"))
+        self.assertIsNone(mcp_server.note_role("Regras/Ciclo de sono.md"))
+        self.assertEqual(mcp_server.note_role("ciclo/00-Ciclo Atual.md"), "current_cycle")
+        self.assertEqual(mcp_server.note_role("current-cycle.md"), "current_cycle")
+        self.assertEqual(mcp_server.note_role("Regras/Tetos de RPE.md"), "restrictions")
+
     def test_normalized_note_path_handles_backslash(self):
         self.assertEqual(mcp_server.note_role("rules\\restricoes.md"), "restrictions")
 

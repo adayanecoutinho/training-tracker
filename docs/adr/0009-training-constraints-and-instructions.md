@@ -43,6 +43,11 @@ already have.
    scenarios.** `expected_tools` lists it only in new offline scenarios that are
    built to exercise it. The live restriction scenarios still pass when the model
    reads the notes directly.
+6. **Role detection is narrow and shared.** A note is `current_cycle` only when
+   its normalized path contains `current cycle` or `ciclo atual`; a loose
+   `ciclo` segment is not enough. A note is `restrictions` when its normalized
+   path contains `restric`, or `teto` together with `rpe`. The server and the
+   eval use the same rule from `mcp_notes.note_role`.
 
 ## Alternatives considered
 

@@ -130,6 +130,14 @@ def _portuguese_resources() -> list[dict]:
     ]
 
 
+def test_loose_cycle_name_is_not_current_cycle():
+    assert role_of("notes://methodology/Regras/Ciclo%20hormonal.md") == "methodology"
+    assert role_of("notes://methodology/Regras/Ciclo%20de%20sono.md") == "methodology"
+    assert role_of("notes://methodology/ciclo/00-Ciclo%20Atual.md") == "current_cycle"
+    assert role_of("notes://methodology/current-cycle.md") == "current_cycle"
+    assert role_of("notes://methodology/Regras/Tetos%20de%20RPE.md") == "restrictions"
+
+
 def test_portuguese_tokens_classify_fictional_notes():
     assert role_of(RESTRICTIONS_URI) == "restrictions"
     assert role_of("notes://methodology/regras/Restrições do treino.md") == "restrictions"
@@ -140,7 +148,7 @@ def test_portuguese_tokens_classify_fictional_notes():
     assert role_of(CURRENT_CYCLE_URI) == "current_cycle"
     assert role_of("notes://methodology/ciclo-atual.md") == "current_cycle"
     assert role_of("notes://methodology/ciclo_atual.md") == "current_cycle"
-    assert role_of("notes://methodology/ciclo/plano.md") == "current_cycle"
+    assert role_of("notes://methodology/ciclo/plano.md") == "methodology"
     assert role_of("notes://methodology/arquivo/Restrições%20do%20treino.md") == "archive"
     chosen = resolve_resources(
         {"expected_resource_roles": [{"role": "restrictions"}, {"role": "current_cycle"}]},

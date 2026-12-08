@@ -13,6 +13,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
 from .env import ROOT, load_env
 
@@ -95,6 +96,26 @@ def allowed_notes(root=None, patterns=None):
                 continue
             found[relative] = Note(relative, path)
     return [found[key] for key in sorted(found)]
+
+
+def _normalized_note_path(relative):
+    text = unquote(str(relative))
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    text = text.lower()
+    for separator in ("-", "_", "/", "\\"):
+        text = text.replace(separator, " ")
+    return " ".join(text.split())
+
+
+def note_role(relative):
+    """Papel da nota (restrictions/current_cycle) a partir do caminho, ou None."""
+    normalized = _normalized_note_path(relative)
+    if "restric" in normalized or ("teto" in normalized and "rpe" in normalized):
+        return "restrictions"
+    if "current cycle" in normalized or "ciclo atual" in normalized:
+        return "current_cycle"
+    return None
 
 
 def read_note(note, root=None):
