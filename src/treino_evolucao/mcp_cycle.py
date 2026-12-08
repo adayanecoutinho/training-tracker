@@ -2,9 +2,11 @@
 
 O bloco é front matter plano no topo da nota do ciclo atual: linhas
 `chave: valor` e listas `[A, B]` (ou linhas `- A` logo abaixo da chave, como o
-Obsidian regrava). Só as chaves do ciclo são validadas; as outras propriedades
-da nota são ignoradas. As regras da fila (quais fichas alternam, quais são
-extras da semana e o que faz a semana contar) vêm do bloco, nunca do código.
+Obsidian regrava). Cada `rotina_<letra>` aceita um id ou uma lista de ids: versões
+alternativas da mesma ficha contam como ela. Só as chaves do ciclo são validadas;
+as outras propriedades da nota são ignoradas. As regras da fila (quais fichas
+alternam, quais são extras da semana e o que faz a semana contar) vêm do bloco,
+nunca do código.
 
 O mapa de rotinas (ids opacos do Hevy) não sai do servidor: `strip_cycle_block`
 remove as chaves do ciclo antes de a nota ser servida, e o estado devolve só a
@@ -107,6 +109,20 @@ def _cycle_entries(lines):
     return entries
 
 
+def _drop_cycle_lines(lines):
+    """Linhas sem as que parecem chave do ciclo nem os itens indentados ou `- ` logo abaixo."""
+    kept, dropping = [], False
+    for line in lines:
+        if _looks_like_cycle_key(line):
+            dropping = True
+            continue
+        if dropping and line.strip() and (line[:1] in (" ", "	") or line.lstrip().startswith("- ")):
+            continue
+        dropping = False
+        kept.append(line)
+    return kept
+
+
 def strip_cycle_block(text: str) -> str:
     """Remove o front matter inteiro quando ele tem qualquer chave do ciclo, válida ou não.
 
@@ -117,7 +133,7 @@ def strip_cycle_block(text: str) -> str:
     lines, end = _front_matter_lines(text)
     if lines is None:
         if all_lines and all_lines[0].strip() == "---":
-            return "".join(line for line in all_lines if not _looks_like_cycle_key(line))
+            return "".join(_drop_cycle_lines(all_lines))
         return text
     if not any(_looks_like_cycle_key(line) for line in lines):
         return text
@@ -135,7 +151,7 @@ class CycleBlock:
     alternating: tuple[str, ...]
     weekly_extras: tuple[str, ...]
     week_counts_with: tuple[str, ...]
-    routines: dict  # routine_id -> letra
+    routines: dict  # routine_id -> letra (vários ids podem dar a mesma letra)
 
 
 def _as_list(key, raw, items):
@@ -154,6 +170,22 @@ def _as_list(key, raw, items):
     if len(set(values)) != len(values):
         raise BlockError(f"{key} repeats a routine label")
     return tuple(values)
+
+
+def _routine_ids(key, raw, items):
+    """Ids de uma ficha: um id só, `[id1, id2]` ou linhas `- id` (versões da mesma ficha)."""
+    if raw.startswith("["):
+        if not raw.endswith("]"):
+            raise BlockError(f"{key} must be an id or a list like [id1, id2]")
+        values = [_unquote(part) for part in raw[1:-1].split(",")]
+    elif raw:
+        values = [_unquote(raw)]
+    else:
+        values = [_unquote(item) for item in items]
+    values = [value for value in values if value]
+    if not values:
+        raise BlockError(f"{key} is empty")
+    return values
 
 
 def parse_cycle_block(text: str) -> CycleBlock | None:
@@ -206,13 +238,12 @@ def parse_cycle_block(text: str) -> CycleBlock | None:
         key = ROUTINE_PREFIX + label
         if key not in fields:
             raise BlockError(f"missing keys: {key}")
-        routine_id = _unquote(fields[key][0])
-        if not routine_id:
-            raise BlockError(f"{key} is empty")
-        if routine_id in routines:
-            keys = sorted((ROUTINE_PREFIX + routines[routine_id], key))
-            raise BlockError(f"{keys[0]} and {keys[1]} share the same routine id")
-        routines[routine_id] = label
+        for routine_id in _routine_ids(key, *fields[key]):
+            owner = routines.get(routine_id)
+            if owner is not None and owner != label:
+                keys = sorted((ROUTINE_PREFIX + owner, key))
+                raise BlockError(f"{keys[0]} and {keys[1]} share the same routine id")
+            routines[routine_id] = label
     extra_keys = [key for key in fields if key.startswith(ROUTINE_PREFIX)
                   and key[len(ROUTINE_PREFIX):] not in labels]
     if extra_keys:

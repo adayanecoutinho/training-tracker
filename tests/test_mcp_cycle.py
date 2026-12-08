@@ -222,6 +222,87 @@ class BlockTests(unittest.TestCase):
             self.assertNotIn("rot-ficticia", str(raised.exception))
 
 
+ALT_A = "rot-ficticia-a-min"
+INLINE_LIST = BLOCK.replace("rotina_A: rot-ficticia-a", f"rotina_A: [rot-ficticia-a, {ALT_A}]")
+BLOCK_LIST = BLOCK.replace("rotina_A: rot-ficticia-a",
+                           f"rotina_A:\n  - rot-ficticia-a\n  - \"{ALT_A}\"")
+
+
+class MultipleRoutineTests(unittest.TestCase):
+    """Uma ficha com mais de uma rotina do Hevy (versões alternativas da mesma ficha)."""
+
+    def test_scalar_inline_and_block_lists_map_ids_to_the_letter(self):
+        self.assertEqual(block().routines["rot-ficticia-a"], "A")
+        for name, text in {"inline": INLINE_LIST, "block": BLOCK_LIST}.items():
+            with self.subTest(name):
+                parsed = mcp_cycle.parse_cycle_block(text)
+                self.assertEqual(parsed.routines["rot-ficticia-a"], "A")
+                self.assertEqual(parsed.routines[ALT_A], "A")
+                self.assertEqual(parsed.routines["rot-ficticia-b"], "B")
+                self.assertEqual(len(parsed.routines), 5)
+
+    def test_same_id_in_two_letters_is_invalid_without_the_id(self):
+        cases = {
+            "inline": BLOCK.replace("rotina_B: rot-ficticia-b", "rotina_B: [rot-ficticia-b, rot-ficticia-a]"),
+            "block": BLOCK.replace("rotina_C: rot-ficticia-c",
+                                   "rotina_C:\n  - rot-ficticia-c\n  - rot-ficticia-d"),
+        }
+        for name, text in cases.items():
+            with self.subTest(name), self.assertRaises(mcp_cycle.BlockError) as raised:
+                mcp_cycle.parse_cycle_block(text)
+            self.assertIn("share the same routine id", str(raised.exception))
+            self.assertNotIn("rot-ficticia", str(raised.exception))
+
+    def test_empty_or_broken_list_is_invalid(self):
+        cases = {
+            "empty": BLOCK.replace("rotina_A: rot-ficticia-a", "rotina_A: []"),
+            "unclosed": BLOCK.replace("rotina_A: rot-ficticia-a", "rotina_A: [rot-ficticia-a"),
+        }
+        for name, text in cases.items():
+            with self.subTest(name), self.assertRaises(mcp_cycle.BlockError) as raised:
+                mcp_cycle.parse_cycle_block(text)
+            self.assertIn("rotina_A", str(raised.exception))
+            self.assertNotIn("rot-ficticia", str(raised.exception))
+
+    def test_secondary_routine_counts_in_the_queue_and_the_week(self):
+        for name, text in {"inline": INLINE_LIST, "block": BLOCK_LIST}.items():
+            with self.subTest(name):
+                parsed = mcp_cycle.parse_cycle_block(text)
+                # Semana 1: A pela versão mínima, depois B. A semana conta e a fila volta para A.
+                rows = sessions((2, ALT_A), (3, "B"))
+                result = mcp_cycle.compute_state(parsed, rows, date(2026, 11, 4))
+                self.assertEqual(result["last_session"], {"date": "2026-11-03", "routine": "B"})
+                self.assertEqual(result["current_week"]["done"], ["A", "B"])
+                self.assertTrue(result["current_week"]["counts"])
+                self.assertEqual(result["queue_due"], "A")
+                self.assertEqual(result["next_routine"], "D")
+                self.assertEqual(result["unclassified_sessions"], 0)
+                # Na semana 2, a versão mínima de A é a devida e passa a fila para B.
+                rows = sessions((2, ALT_A), (3, "B"), (9, ALT_A))
+                result = mcp_cycle.compute_state(parsed, rows, date(2026, 11, 10))
+                self.assertEqual((result["queue_due"], result["mesocycle_week"]), ("B", 2))
+                self.assertEqual(result["counted_weeks"], 1)
+
+    def test_strip_and_state_never_show_any_id(self):
+        for name, text in {"inline": INLINE_LIST, "block": BLOCK_LIST}.items():
+            with self.subTest(name):
+                stripped = mcp_cycle.strip_cycle_block(text)
+                self.assertTrue(stripped.startswith("# Current cycle (fictional)"))
+                self.assertNotIn("rot-ficticia", stripped)
+                result = mcp_cycle.compute_state(mcp_cycle.parse_cycle_block(text),
+                                                 sessions((2, ALT_A)), date(2026, 11, 4))
+                rules = mcp_cycle.rules_summary(mcp_cycle.parse_cycle_block(text))
+                self.assertNotIn("rot-ficticia", json.dumps([result, rules]))
+
+    def test_unclosed_front_matter_drops_block_list_ids(self):
+        text = f"---\nrotina_A:\n  - rot-ficticia-a\n  - {ALT_A}\n# Nota\n\n- item real\n"
+        stripped = mcp_cycle.strip_cycle_block(text)
+        self.assertNotIn("rot-ficticia", stripped)
+        self.assertIn("- item real", stripped)
+        with self.assertRaises(mcp_cycle.BlockError):
+            mcp_cycle.parse_cycle_block(text)
+
+
 class StripTests(unittest.TestCase):
     def test_strip_removes_the_whole_front_matter_of_the_block(self):
         stripped = mcp_cycle.strip_cycle_block(BLOCK)
@@ -392,6 +473,27 @@ class CycleServerTests(unittest.TestCase):
             self.assertNotIn("rot-ficticia", text)
             self.assertNotIn("rotina_", text)
         self.assertIn("use the computed cycle_state", instructions)
+
+    def test_routine_lists_never_leave_the_server(self):
+        for name, text in {"inline": INLINE_LIST, "block": BLOCK_LIST}.items():
+            with self.subTest(name):
+                server = self.server(text, sessions((2, ALT_A), (3, "B")))
+
+                async def fn(client):
+                    state = await client.call_tool("cycle_state", {})
+                    constraints = await client.call_tool("training_constraints", {})
+                    resources = (await client.list_resources()).resources
+                    texts = [(await client.read_resource(r.uri)).contents[0].text for r in resources]
+                    return state, constraints, texts, client.instructions
+                state, constraints, texts, instructions = self.run_client(server, fn)
+                payload = json.loads(state.content[0].text)
+                self.assertEqual(payload["state"]["status"], "ok")
+                self.assertEqual(payload["state"]["current_week"]["done"], ["A", "B"])
+                self.assertEqual(payload["state"]["next_routine"], "D")
+                for served in [state.content[0].text, constraints.content[0].text, *texts,
+                               instructions or ""]:
+                    self.assertNotIn("rot-ficticia", served)
+                    self.assertNotIn("rotina_", served)
 
     def test_not_configured_does_not_open_the_database(self):
         def connect():
