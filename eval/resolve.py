@@ -107,8 +107,8 @@ def role_of(uri: str) -> str | None:
 
     ``TREINO_EVAL_ROLES`` wins over tokens. Tokens run on the percent-decoded,
     accent-folded URI. ``restric`` and ``teto`` with ``rpe`` are restrictions.
-    ``ciclo atual``, ``ciclo-atual``, ``ciclo_atual`` or a ``ciclo`` segment
-    is the current cycle.
+    ``current cycle``, ``current-cycle``, ``ciclo atual``, ``ciclo-atual`` or
+    ``ciclo_atual`` is the current cycle.
     """
     mapped = _role_from_map(uri)
     if mapped is not None:
