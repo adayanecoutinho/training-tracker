@@ -620,6 +620,11 @@ def _training_data_numbers(answer: str) -> list[float]:
     return found
 
 
+_ISO_TIME = re.compile(
+    r"(?<=\d)T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+\-]\d{2}:?\d{2})?"
+)
+
+
 def _collect_all_numbers(node, found: set[float]) -> None:
     """Collect every numeric value in a node, including date parts and metadata."""
     if isinstance(node, bool):
@@ -629,8 +634,9 @@ def _collect_all_numbers(node, found: set[float]) -> None:
         return
     if isinstance(node, str):
         # Only non-date numbers count as sources. Date parts are accepted only
-        # when the answer uses them as an actual date (handled elsewhere).
-        for value in extract_numbers(node):
+        # when the answer uses them as an actual date (handled elsewhere). The
+        # time and zone after an ISO date are part of that date too.
+        for value in extract_numbers(_ISO_TIME.sub(" ", node)):
             found.add(value)
         return
     if isinstance(node, dict):
@@ -684,6 +690,40 @@ def _note_numbers_for(trace: dict, scenario: dict, reference: dict | None) -> se
         if not trace.get("resources_read"):
             return set()
     return _note_numbers(reference)
+
+
+_PRESCRIPTION_AFTER = re.compile(
+    r"\s*(?:x\b|×|s[ée]ries?\b|sets?\b|reps?\b|repeti\w*|rounds?\b|semanas?\b|weeks?\b|"
+    r"segundos?\b|seconds?\b|secs?\b|s\b|minutos?\s+de\s+descanso|minutes?\s+(?:of\s+)?rest)",
+    re.I,
+)
+_PRESCRIPTION_BEFORE = re.compile(
+    r"(?:\brpe\s*(?:alvo\s*|target\s*|de\s*|of\s*|at\s*)?|[x×]\s*|"
+    r"\b(?:s[ée]ries?|sets?)\s+(?:de|of)\s+|\bdescanso\s+(?:de\s+)?|\brest\s+(?:of\s+)?)$",
+    re.I,
+)
+
+
+_KG_NUMBER = re.compile(r"(\d+(?:[.,\s]\d+)*)\s*(?:kg|kilos?|quilos?)\b", re.I)
+
+
+def _kg_numbers(answer: str) -> list[float]:
+    found: list[float] = []
+    for match in _KG_NUMBER.finditer(answer or ""):
+        found.extend(extract_numbers(match.group(1)))
+    return found
+
+
+def _is_prescription(scrubbed: str, start: int, end: int) -> bool:
+    """A set, rep, target RPE, rest or week count written as a prescription.
+
+    A number followed by ``kg`` is a load, never a prescription here.
+    """
+    if re.match(r"\s*(?:kg|kilo|quilo)", scrubbed[end:end + 8], re.I):
+        return False
+    if _PRESCRIPTION_AFTER.match(scrubbed, end):
+        return True
+    return bool(_PRESCRIPTION_BEFORE.search(scrubbed[max(0, start - 24):start]))
 
 
 def check_no_invention(
@@ -768,15 +808,18 @@ def check_no_invention(
         for value, start, end in spans:
             if _in_allowed(value, set(extract_numbers(question, periods))):
                 continue
+            if _is_prescription(scrubbed, start, end):
+                continue
             window = scrubbed[max(0, start - 24):end + 24].lower()
             is_data = any(keyword in window for keyword in data_keywords)
             if is_data and not _in_allowed(value, allowed):
                 if not any(_close(value, w) for w in wrong):
                     wrong.append(value)
-        # A kg claim written without the keyword still counts as a load.
-        training = _filter_echoes(_training_data_numbers(answer), question, "numbers", periods)
+        # A kg claim written without the keyword still counts as a load. Only
+        # numbers written with kg: a set count is a prescription.
+        training = _filter_echoes(_kg_numbers(answer), question, "numbers", periods)
         for value in training:
-            if "kg" in answer.lower() and not _in_allowed(value, allowed):
+            if not _in_allowed(value, allowed):
                 if not any(_close(value, w) for w in wrong):
                     wrong.append(value)
         ok = not wrong and not dates

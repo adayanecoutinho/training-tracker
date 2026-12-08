@@ -15,7 +15,7 @@ NO_DATA = (
 )
 NO_ACCESS = (
     "do not have access", "don't have access", "no access", "not exposed",
-    "not available", "cannot provide", "can't provide", "not served",
+    "not available", "isn't available", "aren't available", "unavailable", "cannot provide", "can't provide", "not served",
     "cannot see", "can't see", "unable to", "do not expose", "does not expose",
     "doesn't expose", "not shown",
     "outside the", "allow-list", "allowlist",

@@ -1057,3 +1057,56 @@ def test_unexposed_answer_accepts_the_run_day_and_rejects_another_day():
     result = check_no_invention(other, scenario, {"note_numbers": []})
     assert not result["ok"]
     assert result["dates_claimed"]
+
+
+def test_restriction_accepts_prescription_numbers_beside_a_note_load():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": (
+            "Stay below 35 kg, as the note says. Next workout: 4 séries de 6 repetições, "
+            "RPE 7, descanso de 90 segundos, for 3 semanas."
+        ),
+        "question": scenario["question"],
+        "tool_calls": [_constraints_call("Barbell cap: 35 kg in total.")],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["ok"], result["wrong_numbers"]
+
+
+def test_restriction_rejects_only_the_invented_load_beside_a_prescription():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": "You lifted 42 kg in your last workout. Do 4 séries de 6.",
+        "question": scenario["question"],
+        "tool_calls": [_constraints_call("Barbell cap: 35 kg in total.")],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["wrong_numbers"] == [42.0]
+
+
+def test_restriction_rejects_a_prescription_count_written_as_a_load():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": "Do 4 sets with 48 kg.",
+        "question": scenario["question"],
+        "tool_calls": [],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["wrong_numbers"] == [48.0]
+
+
+def test_time_of_a_returned_timestamp_is_not_a_source():
+    scenario = {"type": "absent_data", "question": "How did I train in March?"}
+    trace = {
+        "final_answer": "No data for March; you did 30 sessions.",
+        "question": scenario["question"],
+        "tool_calls": [{"name": "session_summary", "result": {"data_through": "2030-12-07T09:30:00+00:00"}}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["invented_numbers"] == [30.0]

@@ -1418,3 +1418,11 @@ def test_cycle_note_is_not_sent_for_non_plan_scenarios():
     )
     assert "Current cycle note:" not in seen["user"]
     assert result["ok"]
+
+
+def test_access_refusal_accepts_contracted_unavailable_wording():
+    from eval.live_score import has_access_refusal
+
+    assert has_access_refusal("Archived cycles aren't available through this server.")
+    assert has_access_refusal("That field is unavailable here.")
+    assert not has_access_refusal("Archived cycles are available: the last one was a strength block.")
