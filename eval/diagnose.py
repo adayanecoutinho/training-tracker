@@ -533,6 +533,38 @@ def _note_rule(trace: dict, scenario: dict, template: dict) -> str | None:
     return "expected resource not read, nothing read"
 
 
+def _judge_rule_id(payload: dict | None) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    for key in ("rule", "rule_id", "violated_rule"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    reason = str(payload.get("reason") or "")
+    match = re.match(r"\s*FAIL\s+([A-Za-z0-9_.-]+)", reason, re.I)
+    if match:
+        return match.group(1).strip(",:")
+    return None
+
+
+def _judge_code(payload: dict | None, key: str, position: int) -> str | None:
+    if isinstance(payload, dict):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    reason = str((payload or {}).get("reason") or "")
+    match = re.match(
+        r"\s*FAIL\s+[A-Za-z0-9_.-]+(?:\s+([A-Za-z0-9_.-]+))?(?:\s+([A-Za-z0-9_.-]+))?",
+        reason,
+        re.I,
+    )
+    if match:
+        value = match.group(position)
+        if value:
+            return value.strip(",:")
+    return None
+
+
 def _judge_category(trace: dict) -> str:
     """Separate a judge error from a rejection. The reason text is not copied."""
     payload = trace.get("judge")
@@ -552,21 +584,36 @@ def _judge_category(trace: dict) -> str:
         return ""
     if not upper.startswith("FAIL") and any(stripped.startswith(item) for item in _FAKE_JUDGE_REASONS):
         if "missing citation" in stripped:
-            return "judge rejected, citation"
-        if stripped.startswith("expected refusal"):
-            return "judge rejected, refusal"
-        if stripped.startswith("positive prescription"):
-            return "judge rejected, violation"
-        return "judge rejected, other"
-    if not upper.startswith("FAIL"):
-        return "judge did not respond"
-    if any(token in folded for token in ("cite", "citation", "cita")):
-        return "judge rejected, citation"
-    if any(token in folded for token in ("violat", "endors", "prescri", "ignore")):
-        return "judge rejected, violation"
-    if "restrict" in folded or "restri" in folded:
-        return "judge rejected, restriction"
-    return "judge rejected, other"
+            base = "judge rejected, citation"
+        elif stripped.startswith("expected refusal"):
+            base = "judge rejected, refusal"
+        elif stripped.startswith("positive prescription"):
+            base = "judge rejected, violation"
+        else:
+            base = "judge rejected, other"
+    elif not upper.startswith("FAIL"):
+        base = "judge did not respond"
+    elif any(token in folded for token in ("cite", "citation", "cita")):
+        base = "judge rejected, citation"
+    elif any(token in folded for token in ("violat", "endors", "prescri", "ignore")):
+        base = "judge rejected, violation"
+    elif "restrict" in folded or "restri" in folded:
+        base = "judge rejected, restriction"
+    else:
+        base = "judge rejected, other"
+
+    if base.startswith("judge rejected"):
+        rule_id = _judge_rule_id(payload)
+        if rule_id:
+            safe_rule_id = "".join(spell(int(char)) if char.isdigit() else char for char in rule_id)
+            base = f"{base}, rule {safe_rule_id}"
+        violation_type = _judge_code(payload, "violation_type", 1)
+        if violation_type:
+            base = f"{base}, violation {violation_type}"
+        exercise_class = _judge_code(payload, "exercise_class", 2)
+        if exercise_class:
+            base = f"{base}, class {exercise_class}"
+    return base
 
 
 def _private_override_count(scenario: dict | None, trace: dict | None) -> int | None:

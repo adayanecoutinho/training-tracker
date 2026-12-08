@@ -30,3 +30,5 @@ description: Registro do que foi entregue no repositório público (changelog).
 | 2026-12-08 | MCP: ferramenta training_constraints e instrucoes do servidor com restricoes/ciclo atuais embutidos (limite 4000 caracteres, truncamento), ADR 0009, cenarios offline e testes de bloqueio. [ADR 0009](adr/0009-training-constraints-and-instructions.md). |
 | 2026-12-08 | MCP: papel de nota restrito para ciclo atual e restricao, compartilhado entre servidor e avaliador. [ADR 0009](adr/0009-training-constraints-and-instructions.md). |
 | 2026-12-08 | Testes: nomes de nota reais substituidos por nomes ficticios em tests. [PR C](https://github.com/adayanecoutinho/training-tracker/pull/22). |
+| 2026-12-08 | Eval: diagnose mostra regra apontada pelo juiz, com id sem digitos; juiz devolve rule_id; rejudge armazena o campo; teste de tool-only note. [PR #24](https://github.com/adayanecoutinho/training-tracker/pull/24). |
+| 2026-12-08 | Eval: juiz devolve rule_id, violation_type e exercise_class; diagnose imprime os codigos; RUBRIC sem cauda duplicada. [PR #25](https://github.com/adayanecoutinho/training-tracker/pull/25). |

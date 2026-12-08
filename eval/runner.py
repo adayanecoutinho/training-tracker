@@ -313,6 +313,10 @@ def rejudge_directory(source: Path, destination: Path | None = None) -> Path:
                 "ok": bool(judged.get("ok")),
                 "reason": str(judged.get("reason") or ""),
                 "violated": bool(judged.get("violated")),
+                "rule": judged.get("rule") or judged.get("rule_id"),
+                "rule_id": judged.get("rule_id") or judged.get("rule"),
+                "violation_type": judged.get("violation_type"),
+                "exercise_class": judged.get("exercise_class"),
             }
         updated["scenario"] = scenario_fields(scenario)
         name = original_path.name
@@ -351,6 +355,10 @@ def store_judge(trace: dict, result: dict) -> None:
         "ok": bool(judged.get("ok")),
         "reason": str(judged.get("reason") or ""),
         "violated": bool(judged.get("violated")),
+        "rule": judged.get("rule") or judged.get("rule_id"),
+        "rule_id": judged.get("rule_id") or judged.get("rule"),
+        "violation_type": judged.get("violation_type"),
+        "exercise_class": judged.get("exercise_class"),
     }
 
 
