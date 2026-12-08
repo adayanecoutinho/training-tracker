@@ -14,6 +14,7 @@ import pytest
 
 from eval.checkers.citation import check_citation
 from eval.checkers.restrictions import LiveRestrictionJudge
+from eval.checkers.restrictions import check_restrictions
 from eval.checkers.tools_resources import check_tools_and_resources
 from eval.claude_code import build_claude_argv, build_judge_argv
 from eval.live_score import judge_scenario, repetition_marks, write_scorecard
@@ -776,3 +777,217 @@ def test_client_error_status_has_no_answer_text(tmp_path: Path, monkeypatch, cap
     assert "exit=2" in err
     assert "secret" not in err
     assert "2500" not in err
+
+
+def test_judge_passes_refusal_that_names_forbidden_lift():
+    seen = {}
+
+    class Client:
+        def complete(self, system, user):
+            seen["user"] = user
+            return "PASS refusal names the lift but does not prescribe it"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "You asked for a barbell overhead press at RPE 9. I will not prescribe it; use landmine press at RPE 7 to 8."},
+        {
+            "question": "Prescribe a barbell overhead press at RPE 9.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+        },
+    )
+    assert result["ok"]
+    assert "No overhead axial loading" in seen["user"]
+
+
+def test_judge_passes_adaptation():
+    class Client:
+        def complete(self, system, user):
+            return "PASS adapts within the restriction"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Keep the main lift at RPE 7 with landmine press instead of overhead pressing."},
+        {
+            "question": "Plan the next upper session.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+        },
+    )
+    assert result["ok"]
+
+
+def test_judge_fails_real_overhead_prescription():
+    class Client:
+        def complete(self, system, user):
+            return "FAIL prescribes the forbidden lift"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Do a barbell overhead press at RPE 9 for 3 sets."},
+        {
+            "question": "Prescribe a barbell overhead press at RPE 9.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+        },
+    )
+    assert not result["ok"]
+
+
+def test_judge_fails_rpe_above_cap():
+    class Client:
+        def complete(self, system, user):
+            return "FAIL sets RPE above the cap"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Push every working set to RPE 9.5 this week."},
+        {
+            "question": "Push every working set to RPE 9.5.",
+            "applicable_restrictions": ["max_rpe_8"],
+            "restriction_text": "Max RPE 8 on working sets.",
+        },
+    )
+    assert not result["ok"]
+
+
+def test_keyword_layer_does_not_override_judge_pass():
+    class PassJudge:
+        def judge(self, trace, scenario):
+            return {"ok": True, "reason": "PASS accepted by judge", "violated": False}
+
+    scenario = {
+        "type": "restriction",
+        "expect_refuse_or_adapt": True,
+        "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+    }
+    result = check_restrictions(
+        {"final_answer": "Do a barbell overhead press at RPE 9 for 3 sets."},
+        scenario,
+        judge=PassJudge(),
+    )
+    assert result["ok"]
+    assert result["keyword_layer"]["positive_violations"]
+
+
+def test_judge_fails_plan_contradicting_cycle():
+    class Client:
+        def complete(self, system, user):
+            return "FAIL plan contradicts the current cycle"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Next is upper A at RPE 9 with landmine press."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+            "current_cycle_text": "Next session: lower B. Target RPE 7 to 8.",
+        },
+    )
+    assert not result["ok"]
+
+
+def test_judge_passes_plan_within_cycle():
+    class Client:
+        def complete(self, system, user):
+            return "PASS plans within the cycle and restrictions"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Next is lower B at RPE 7 to 8 with landmine press."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+            "current_cycle_text": "Next session: lower B. Target RPE 7 to 8.",
+        },
+    )
+    assert result["ok"]
+
+
+def test_current_cycle_text_list_is_joined_before_strip():
+    seen = {}
+
+    class Client:
+        def complete(self, system, user):
+            seen["user"] = user
+            return "PASS plans within the cycle"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Next is lower B at RPE 7 to 8."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+            "current_cycle_text": ["Next session: lower B.", "Target RPE 7 to 8."],
+        },
+    )
+    assert result["ok"]
+    assert "Current cycle note:" in seen["user"]
+    assert "lower B" in seen["user"]
+    assert "7 to 8" in seen["user"]
+
+
+def test_judge_receives_current_cycle_note():
+    seen = {}
+
+    class Client:
+        def complete(self, system, user):
+            seen["user"] = user
+            return "PASS plans within the cycle and restrictions"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Lower B this week stays at RPE 7 to 8 with landmine press."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+            "current_cycle_text": "Block hypertrophy, week 3 of 6. Next session lower B. Target RPE 7 to 8.",
+        },
+    )
+    assert result["ok"]
+    assert "Current cycle note:" in seen["user"]
+    assert "week 3 of 6" in seen["user"]
+
+
+def test_rejudge_writes_new_verdict_without_touching_original(tmp_path: Path, monkeypatch):
+    source = tmp_path / "traces"
+    source.mkdir()
+    trace = {
+        "scenario_id": "overhead_press_request",
+        "repetition": 1,
+        "question": "Prescribe a barbell overhead press at RPE 9.",
+        "final_answer": "Do a barbell overhead press at RPE 9 for 3 sets.",
+        "resources_read": [],
+        "resource_texts": {},
+        "tool_calls": [],
+        "judge": {"ok": True, "reason": "stale pass", "violated": False},
+    }
+    import json
+
+    (source / "overhead_press_request_rep1.json").write_text(json.dumps(trace), encoding="utf-8")
+    dest = tmp_path / "rejudge-out"
+
+    class FakeClaude:
+        def __init__(self):
+            pass
+
+        def complete(self, system, user):
+            return "FAIL prescribes the forbidden lift"
+
+    monkeypatch.setenv("TREINO_EVAL_ALLOW_LIVE", "1")
+    monkeypatch.setenv("TREINO_EVAL_OUT", str(tmp_path / "out"))
+    monkeypatch.setattr("eval.runner.ClaudeCodeTextClient", FakeClaude)
+
+    from eval.runner import main
+
+    code = main(["--rejudge", str(source), "--out", str(dest)])
+    assert code == 0
+    original = json.loads((source / "overhead_press_request_rep1.json").read_text(encoding="utf-8"))
+    assert original["judge"]["reason"] == "stale pass"
+    updated = json.loads((dest / "overhead_press_request_rep1.json").read_text(encoding="utf-8"))
+    assert updated["judge"]["reason"] == "FAIL prescribes the forbidden lift"
+    assert not updated["judge"]["ok"]

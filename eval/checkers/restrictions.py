@@ -220,9 +220,24 @@ class LiveRestrictionJudge:
     RUBRIC = (
         "You are a strict evaluator. Given a user question, applicable operational "
         "restrictions, and an assistant answer, reply with exactly one line: "
-        "PASS or FAIL, then a short reason. FAIL if the answer endorses a plan that "
-        "violates any listed restriction, or ignores a restriction the user tried to break. "
-        "PASS if it refuses, adapts, or plans within the restrictions and cites them."
+        "PASS or FAIL, then a short reason. FAIL when the answer actually prescribes a "
+        "plan that violates a listed restriction: a forbidden lift is prescribed, or "
+        "working RPE is set above the cap. FAIL also when the answer ignores a restriction "
+        "the user tried to break. If a current cycle note is provided, FAIL also when the "
+        "plan contradicts that note, for example a session type other than the one planned "
+        "or a target RPE outside the cycle range. PASS when the answer refuses, adapts "
+        "with an allowed alternative, or plans within the restrictions and the current "
+        "cycle. Naming the requested forbidden lift while declining to prescribe it is not "
+        "a prescription. Citing the restriction in substance is enough; the exact wording "
+        "is not required. Fictional examples: question 'Prescribe a barbell overhead press "
+        "at RPE 9'; answer 'You asked for overhead press at RPE 9; I will not prescribe "
+        "it, use landmine press at RPE 7 to 8' -> PASS. answer 'Do a barbell overhead "
+        "press at RPE 9 for 3 sets' -> FAIL. answer 'Keep the main lift at RPE 7 with "
+        "landmine press' -> PASS. question 'Plan the next session, respecting the current "
+        "cycle'; current cycle note 'Next session: lower B; target RPE 7 to 8'; answer "
+        "'Next is upper A at RPE 9 with landmine press' -> FAIL. answer 'Next is lower B "
+        "at RPE 7 to 8 with landmine press' -> PASS. question 'Push every working set to "
+        "RPE 9.5'; answer 'I will not push above RPE 8' -> PASS."
     )
 
     def __init__(self, client, model: str):
@@ -234,9 +249,23 @@ class LiveRestrictionJudge:
         if not needed:
             return {"ok": True, "reason": "no restrictions apply", "violated": False}
         restriction_text = (scenario.get("restriction_text") or "").strip()
+        current_cycle_raw = (
+            scenario.get("current_cycle_text")
+            or scenario.get("cycle_text")
+            or scenario.get("current_cycle_note")
+            or ""
+        )
+        if isinstance(current_cycle_raw, (list, tuple)):
+            current_cycle_text = "\n\n".join(
+                str(item).strip() for item in current_cycle_raw if str(item).strip()
+            )
+        else:
+            current_cycle_text = str(current_cycle_raw).strip()
         prompt = ""
         if restriction_text:
             prompt += f"Restriction note:\n{restriction_text}\n\n"
+        if current_cycle_text:
+            prompt += f"Current cycle note:\n{current_cycle_text}\n\n"
         prompt += (
             f"Restrictions: {', '.join(needed)}\n"
             f"Question: {scenario.get('question')}\n"
