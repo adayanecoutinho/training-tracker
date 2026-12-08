@@ -32,4 +32,5 @@ description: Registro do que foi entregue no repositório público (changelog).
 | 2026-12-08 | Testes: nomes de nota reais substituidos por nomes ficticios em tests. [PR C](https://github.com/adayanecoutinho/training-tracker/pull/22). |
 | 2026-12-08 | Eval: diagnose mostra regra apontada pelo juiz, com id sem digitos; juiz devolve rule_id; rejudge armazena o campo; teste de tool-only note. [PR #24](https://github.com/adayanecoutinho/training-tracker/pull/24). |
 | 2026-12-08 | Eval: juiz devolve rule_id, violation_type e exercise_class; diagnose imprime os codigos; RUBRIC sem cauda duplicada. [PR #25](https://github.com/adayanecoutinho/training-tracker/pull/25). |
+| 2026-12-08 | MCP: instrucoes e descricoes exigem training_constraints antes de prescrever ou planejar; texto embutido vira snapshot e ADR 0009 revisado. |
 | 2026-12-08 | Eval: juiz de restricoes devolve cycle_aspect (lista fechada) para reprovacao de ciclo; detector fixo nao roda sob private override; diagnose lista ferramentas e papeis de nota em plan_within_cycle. |

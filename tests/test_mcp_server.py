@@ -292,5 +292,26 @@ class McpServerTests(unittest.TestCase):
             descriptions["current-cycle.md"],
         )
 
+    def test_instructions_require_training_constraints_first(self):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES), "TREINO_NOTES_ALLOW": ""}):
+            server = mcp_server.build_server(connect=FakeConn)
+        instructions = server.instructions or ""
+        self.assertIn("Before prescribing, planning or adapting a session, call training_constraints first", instructions)
+        self.assertIn("even if restriction text appears below", instructions)
+        self.assertIn("Snapshot of the operational restrictions", instructions)
+        self.assertIn("not a substitute for calling training_constraints", instructions)
+
+    def test_tool_descriptions_require_training_constraints_for_planning(self):
+        async def run():
+            async with Client(self.server()) as client:
+                return (await client.list_tools()).tools
+        tools = call(run)
+        by_name = {tool.name: tool.description for tool in tools}
+        for name in ("session_summary", "exercise_progression"):
+            self.assertIn("call training_constraints first", by_name[name])
+            self.assertIn("it comes before this tool", by_name[name])
+        self.assertIn("Mandatory first step before any prescription, plan, or change of load or RPE", by_name["training_constraints"])
+        self.assertIn("even if restriction or cycle text appears in the server instructions", by_name["training_constraints"])
+
 if __name__ == "__main__":
     unittest.main()
