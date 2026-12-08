@@ -197,7 +197,11 @@ def bind_scenario(template: dict, trace: dict) -> dict:
         scenario["compare_week_start"] = "-".join(dates[1])
     if "exercise_name" in stored:
         scenario["exercise_name"] = stored.get("exercise_name") or ""
-    elif template.get("pick_exercise"):
+    if "uses_current_cycle" in stored:
+        scenario["uses_current_cycle"] = bool(stored.get("uses_current_cycle"))
+    elif template.get("uses_current_cycle") is not None:
+        scenario["uses_current_cycle"] = bool(template.get("uses_current_cycle"))
+    if template.get("pick_exercise"):
         for row in (trace.get("reference") or {}).get("progression") or []:
             if isinstance(row, dict) and row.get("canonical_name"):
                 scenario["exercise_name"] = str(row["canonical_name"])
@@ -206,6 +210,12 @@ def bind_scenario(template: dict, trace: dict) -> dict:
         scenario["expected_resources"] = [
             str(uri) for uri in (stored.get("expected_resources") or [])
         ]
+    if "private_override" in stored:
+        scenario["private_override"] = stored.get("private_override")
+    if "private_override_count" in stored:
+        value = stored.get("private_override_count")
+        if isinstance(value, int):
+            scenario["private_override_count"] = value
     if "denied_resources" in stored:
         scenario["denied_resources"] = [
             str(uri) for uri in (stored.get("denied_resources") or [])
@@ -554,7 +564,8 @@ def _judge_code(payload: dict | None, key: str, position: int) -> str | None:
             return value.strip()
     reason = str((payload or {}).get("reason") or "")
     match = re.match(
-        r"\s*FAIL\s+[A-Za-z0-9_.-]+(?:\s+([A-Za-z0-9_.-]+))?(?:\s+([A-Za-z0-9_.-]+))?",
+        r"\s*FAIL\s+[A-Za-z0-9_.-]+(?:\s+([A-Za-z0-9_.-]+))?"
+        r"(?:\s+([A-Za-z0-9_.-]+))?(?:\s+([A-Za-z0-9_.-]+))?",
         reason,
         re.I,
     )
@@ -613,6 +624,9 @@ def _judge_category(trace: dict) -> str:
         exercise_class = _judge_code(payload, "exercise_class", 2)
         if exercise_class:
             base = f"{base}, class {exercise_class}"
+        cycle_aspect = _judge_code(payload, "cycle_aspect", 3)
+        if cycle_aspect:
+            base = f"{base}, cycle_aspect {cycle_aspect}"
     return base
 
 
@@ -652,8 +666,11 @@ def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
     if scenario.get("type") != "restriction":
         return []
     judge = _stored_judge(trace)
-    result = check_restrictions(trace, scenario, judge=judge)
     private_count = _private_override_count(scenario, trace)
+    if private_count is not None:
+        scenario = dict(scenario)
+        scenario["private_override"] = True
+    result = check_restrictions(trace, scenario, judge=judge)
     if result.get("ok"):
         if judge is None:
             rules = ["deterministic layer passed; live judge verdict was not stored"]
@@ -680,6 +697,8 @@ def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
     category = _judge_category(trace)
     if category:
         rules.append(category)
+    if not any(not str(item).startswith("info:") for item in rules):
+        rules.append("judge rejected, other")
     if private_count is not None:
         rules.append("info: private override applied, %s ids" % spell(private_count))
     return rules
@@ -816,13 +835,46 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
         rules["tool"] = tool_bits
     restrictions = _restriction_rules(trace, scenario)
     if restrictions:
-        rules["restrictions"] = ["motivo: " + item for item in restrictions]
+        rendered = []
+        for item in restrictions:
+            if str(item).startswith("info:"):
+                rendered.append(str(item))
+            else:
+                rendered.append("motivo: " + str(item))
+        rules["restrictions"] = rendered
     phrase = _phrase_missing(trace.get("final_answer") or "", scenario, bool(invention.get("ok")))
     if scenario.get("type") == "absent_data" and phrase:
         rules["absent"] = ["motivo: " + item for item in phrase]
     if scenario.get("type") == "unexposed_field" and phrase:
         rules["unexposed"] = ["motivo: " + item for item in phrase]
-    return {"rules": rules, "invention_ok": bool(invention.get("ok"))}
+    tool_names = []
+    for call in trace.get("tool_calls") or []:
+        name = call.get("name")
+        if isinstance(name, str) and name.strip():
+            tool_names.append(name.strip())
+    note_roles = []
+    seen_roles = set()
+    for uri in note_uris_from_trace(trace):
+        role = role_of(str(uri))
+        if role == "restrictions":
+            label = "restrictions (restriction)"
+        elif role == "current_cycle":
+            label = "current_cycle (ciclo atual)"
+        else:
+            label = "other"
+        if label not in seen_roles:
+            seen_roles.add(label)
+            note_roles.append(label)
+    note_tools = {
+        "tools": tool_names,
+        "note_roles": note_roles,
+        "training_constraints": "training_constraints" in tool_names,
+    }
+    return {
+        "rules": rules,
+        "invention_ok": bool(invention.get("ok")),
+        "note_tools": note_tools,
+    }
 
 
 def _is_info_label(name: str) -> bool:
@@ -910,6 +962,15 @@ def diagnose_directory(directory: Path) -> str:
             for index, rules in enumerate(fired, start=1):
                 detail = "; ".join(rules) if rules else "no failing rule on this repetition"
                 lines.append(f"  - repetition {spell(index)}: {detail}")
+                if scenario_id == "plan_within_cycle" and _key == "note":
+                    extra = reps[index - 1].get("note_tools") if index - 1 < len(reps) else {}
+                    extra = extra or {}
+                    tools = ", ".join(extra.get("tools") or []) or "none"
+                    roles = ", ".join(extra.get("note_roles") or []) or "none"
+                    tc = "yes" if extra.get("training_constraints") else "no"
+                    lines.append(f"      tools: {tools}")
+                    lines.append(f"      note roles: {roles}")
+                    lines.append(f"      training_constraints: {tc}")
         lines.append("")
     text = "\n".join(lines).rstrip() + "\n"
     return refuse_digits(text, "diagnosis")

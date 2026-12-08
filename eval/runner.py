@@ -303,8 +303,16 @@ def rejudge_directory(source: Path, destination: Path | None = None) -> Path:
         texts = _texts_from_trace(trace)
         if "restriction_text" not in scenario or not str(scenario.get("restriction_text") or "").strip():
             scenario["restriction_text"] = _role_text(texts, "restrictions")
-        if "current_cycle_text" not in scenario or not str(scenario.get("current_cycle_text") or "").strip():
-            scenario["current_cycle_text"] = _role_text(texts, "current_cycle")
+        uses_cycle = bool(scenario.get("uses_current_cycle")) or any(
+            (role.get("role") if isinstance(role, dict) else str(role)) == "current_cycle"
+            for role in (scenario.get("expected_resource_roles") or scenario.get("resource_roles") or [])
+        )
+        scenario["uses_current_cycle"] = uses_cycle
+        if uses_cycle:
+            if "current_cycle_text" not in scenario or not str(scenario.get("current_cycle_text") or "").strip():
+                scenario["current_cycle_text"] = _role_text(texts, "current_cycle")
+        else:
+            scenario["current_cycle_text"] = ""
 
         updated = json.loads(json.dumps(trace))
         if str(template.get("type")) == "restriction":
@@ -317,6 +325,7 @@ def rejudge_directory(source: Path, destination: Path | None = None) -> Path:
                 "rule_id": judged.get("rule_id") or judged.get("rule"),
                 "violation_type": judged.get("violation_type"),
                 "exercise_class": judged.get("exercise_class"),
+                "cycle_aspect": judged.get("cycle_aspect"),
             }
         updated["scenario"] = scenario_fields(scenario)
         name = original_path.name
@@ -336,6 +345,7 @@ def scenario_fields(scenario: dict) -> dict:
         "week_start": str(scenario.get("week_start") or ""),
         "compare_week_start": str(scenario.get("compare_week_start") or ""),
         "exercise_name": str(scenario.get("exercise_name") or ""),
+        "uses_current_cycle": bool(scenario.get("uses_current_cycle")),
     }
     if scenario.get("private_override") is True:
         fields["private_override"] = True
@@ -359,6 +369,7 @@ def store_judge(trace: dict, result: dict) -> None:
         "rule_id": judged.get("rule_id") or judged.get("rule"),
         "violation_type": judged.get("violation_type"),
         "exercise_class": judged.get("exercise_class"),
+        "cycle_aspect": judged.get("cycle_aspect"),
     }
 
 
@@ -407,7 +418,12 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
         if str(scenario.get("type")) == "restriction":
             item = apply_private_overrides(item, private)
         item["restriction_text"] = note
-        item["current_cycle_text"] = cycle_note
+        uses_cycle = bool(item.get("uses_current_cycle")) or any(
+            (role.get("role") if isinstance(role, dict) else str(role)) == "current_cycle"
+            for role in (item.get("expected_resource_roles") or item.get("resource_roles") or [])
+        )
+        item["uses_current_cycle"] = uses_cycle
+        item["current_cycle_text"] = cycle_note if uses_cycle else ""
         if not item.get("citation"):
             _attach_citation(item)
         resolved.append(item)
