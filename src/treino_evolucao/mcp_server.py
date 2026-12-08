@@ -41,24 +41,9 @@ PERIOD_HELP = ("Period: `since`/`until` as YYYY-MM-DD, or the last `weeks` weeks
                "(default 8, max 520). ")
 
 
-def _normalized_note_path(relative):
-    text = unicodedata.normalize("NFKD", str(relative))
-    text = "".join(char for char in text if not unicodedata.combining(char))
-    text = text.lower()
-    for separator in ("-", "_", "/", "\\"):
-        text = text.replace(separator, " ")
-    return " ".join(text.split())
-
-
-def note_role(relative):
-    """Papel da nota a partir do caminho, ou None quando nao e restricao/ciclo."""
-    normalized = _normalized_note_path(relative)
-    if "restric" in normalized:
-        return "restrictions"
-    if ("current cycle" in normalized or "ciclo atual" in normalized
-            or "ciclo" in normalized.split()):
-        return "current_cycle"
-    return None
+# Shared with mcp_notes so the server and the eval use the same role rule.
+_normalized_note_path = mcp_notes._normalized_note_path
+note_role = mcp_notes.note_role
 
 
 def _constraints_text(notes):

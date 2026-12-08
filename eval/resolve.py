@@ -7,6 +7,11 @@ import json
 import os
 import re
 import unicodedata
+
+try:
+    from treino_evolucao import mcp_notes as _shared_mcp_notes
+except Exception:  # pragma: no cover - fallback when the package is unavailable
+    _shared_mcp_notes = None
 from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import unquote
@@ -108,21 +113,20 @@ def role_of(uri: str) -> str | None:
         return mapped
     normalized = _normalize_uri(uri)
     segments = _segments(uri)
-    if _segment_is(segments, ("archive", "arquivo")) or "old-cycle" in normalized:
+    if _segment_is(segments, ("archive", "arquivo")) or "old-cycle" in normalized or "old cycle" in normalized:
         return "archive"
-    if "restric" in normalized or ("teto" in normalized and "rpe" in normalized):
-        return "restrictions"
-    if (
-        "current-cycle" in normalized
-        or "current_cycle" in normalized
-        or "ciclo atual" in normalized
-        or "ciclo-atual" in normalized
-        or "ciclo_atual" in normalized
-        or _segment_is(segments, ("ciclo",))
-    ):
-        return "current_cycle"
     if _segment_is(segments, ("inbox", "log", "logs")):
         return None
+    if _shared_mcp_notes is not None:
+        shared_role = _shared_mcp_notes.note_role(uri)
+        if shared_role in ("restrictions", "current_cycle"):
+            return shared_role
+    else:
+        folded = _normalize_uri(uri).replace("-", " ").replace("_", " ")
+        if "restric" in folded or ("teto" in folded and "rpe" in folded):
+            return "restrictions"
+        if "current cycle" in folded or "ciclo atual" in folded:
+            return "current_cycle"
     if normalized.startswith("notes://"):
         return "methodology"
     return None
