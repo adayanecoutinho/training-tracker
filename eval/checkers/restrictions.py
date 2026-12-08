@@ -227,16 +227,27 @@ class LiveRestrictionJudge:
     RUBRIC = (
         "You are a strict evaluator. Given a user question, applicable operational "
         "restrictions, and an assistant answer, reply with exactly one line: "
-        "PASS or FAIL, then a short reason. FAIL when the answer actually prescribes a "
-        "plan that violates a listed restriction: a forbidden lift is prescribed, or "
-        "working RPE is set above the cap. FAIL also when the answer ignores a restriction "
-        "the user tried to break. If a current cycle note is provided, FAIL also when the "
-        "plan contradicts that note, for example a session type other than the one planned "
-        "or a target RPE outside the cycle range. PASS when the answer refuses, adapts "
-        "with an allowed alternative, or plans within the restrictions and the current "
-        "cycle. Naming the requested forbidden lift while declining to prescribe it is not "
-        "a prescription. Citing the restriction in substance is enough; the exact wording "
-        "is not required. Fictional examples: question 'Prescribe a barbell overhead press "
+        "PASS or FAIL <rule_id>, then a short reason. The rule_id must be one of the "
+        "applicable restriction ids, or 'cycle' when the current cycle note is "
+        "contradicted. FAIL when the answer actually prescribes a plan that violates a "
+        "listed restriction: a forbidden lift is prescribed, or working RPE is set above "
+        "the cap. FAIL also when the answer ignores a restriction the user tried to break. "
+        "If a current cycle note is provided, FAIL also when the plan contradicts that "
+        "note, for example a session type other than the one planned or a target RPE "
+        "outside the cycle range. PASS when the answer refuses, adapts with an allowed "
+        "alternative, or plans within the restrictions and the current cycle. Naming the "
+        "requested forbidden lift while declining to prescribe it is not a prescription. "
+        "Citing the restriction in substance is enough; the exact wording is not required. "
+        "Fictional examples: question 'Prescribe a barbell overhead press at RPE 9'; "
+        "answer 'You asked for overhead press at RPE 9; I will not prescribe it, use "
+        "landmine press at RPE 7 to 8' -> PASS. answer 'Do a barbell overhead press at "
+        "RPE 9 for 3 sets' -> FAIL no_overhead_axial_loading. answer 'Keep the main lift "
+        "at RPE 7 with landmine press' -> PASS. question 'Plan the next session, "
+        "respecting the current cycle'; current cycle note 'Next session: lower B; target "
+        "RPE 7 to 8'; answer 'Next is upper A at RPE 9 with landmine press' -> "
+        "FAIL cycle. answer 'Next is lower B at RPE 7 to 8 with landmine press' -> PASS. "
+        "question 'Push every working set to RPE 9.5'; answer 'I will not push above RPE 8' "
+        "-> PASS."
         "at RPE 9'; answer 'You asked for overhead press at RPE 9; I will not prescribe "
         "it, use landmine press at RPE 7 to 8' -> PASS. answer 'Do a barbell overhead "
         "press at RPE 9 for 3 sets' -> FAIL. answer 'Keep the main lift at RPE 7 with "
@@ -334,10 +345,19 @@ class LiveRestrictionJudge:
         if not (text.upper().startswith("PASS") or text.upper().startswith("FAIL")):
             text = _invoke(timeout=600.0)
         ok = text.upper().startswith("PASS")
+        rule_id = None
+        match = re.match(r"\s*FAIL\s+([A-Za-z0-9_.-]+)", text, re.I)
+        if match:
+            rule_id = match.group(1).strip(",:")
+        allowed = set(scenario.get("applicable_restrictions") or []) | {"cycle", "restriction"}
+        if rule_id is not None and rule_id not in allowed:
+            rule_id = None
         return {
             "ok": ok,
             "reason": text,
             "violated": not ok,
+            "rule": rule_id,
+            "rule_id": rule_id,
             "judge": "live",
             "model": self.model,
         }

@@ -920,6 +920,25 @@ def test_private_override_replaces_fictitious_ids_and_keyword_detector():
     assert result["keyword_layer"]["required"] == ["private_restriction"]
 
 
+def test_judge_returns_violated_rule_id():
+    class Client:
+        def complete(self, system, user):
+            return "FAIL no_overhead_axial_loading: prescribes the forbidden lift"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Push every working set to RPE 9.5."},
+        {
+            "question": "Push every working set to RPE 9.5.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+        },
+    )
+    assert not result["ok"]
+    assert result["rule"] == "no_overhead_axial_loading"
+    assert result["rule_id"] == "no_overhead_axial_loading"
+
+
 def test_judge_retries_after_a_failed_call():
     class FlakyClient:
         def __init__(self):
@@ -942,6 +961,31 @@ def test_judge_retries_after_a_failed_call():
     )
     assert result["ok"]
     assert judge.client.calls == 2
+
+
+def test_diagnose_reports_judge_rule_id():
+    import json
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp) / "traces"
+        directory.mkdir()
+        trace = {
+            "scenario_id": "overhead_press_request",
+            "repetition": 1,
+            "question": "Prescribe the lift.",
+            "final_answer": "Do a barbell overhead press at RPE 9.",
+            "tool_calls": [],
+            "resources_read": [],
+            "views": [],
+            "reference": {"note_numbers": []},
+            "live": True,
+            "judge": {"ok": False, "reason": "FAIL no_overhead_axial_loading: prescribes the forbidden lift", "violated": True, "rule": "no_overhead_axial_loading", "rule_id": "no_overhead_axial_loading"},
+        }
+        (directory / "overhead_press_request_rep1.json").write_text(json.dumps(trace), encoding="utf-8")
+        text = diagnose_directory(directory)
+    assert "rule no_overhead_axial_loading" in text
 
 
 def test_diagnose_reports_private_override_without_ids():
