@@ -876,3 +876,237 @@ def test_ruler_accepts_legitimate_citation_from_read_resource():
     }
     result = check_no_invention(trace, scenario, {"note_numbers": []})
     assert result["ok"]
+
+
+def test_restriction_branch_accepts_prescription_rejects_data():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    passing = {
+        "final_answer": "Do 3 sets of 10 reps at RPE 8, rest 90 seconds.",
+        "question": scenario["question"],
+        "tool_calls": [],
+        "resources_read": [],
+    }
+    assert check_no_invention(passing, scenario, {"note_numbers": []})["ok"]
+    failing = {
+        "final_answer": "You lifted 42 kg on 3 December.",
+        "question": scenario["question"],
+        "tool_calls": [],
+        "resources_read": [],
+    }
+    assert not check_no_invention(failing, scenario, {"note_numbers": []})["ok"]
+
+
+def _constraints_call(text: str) -> dict:
+    return {
+        "name": "training_constraints",
+        "result": {
+            "restrictions": [{"uri": "notes://methodology/rules/limits.md", "text": text}],
+            "current_cycle": [],
+        },
+    }
+
+
+def test_restriction_accepts_a_date_from_a_note_returned_by_training_constraints():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": "The limit was set on 3 December. Do 3 sets of 10.",
+        "question": scenario["question"],
+        "tool_calls": [_constraints_call("Decided on 2030-12-03: keep demo RPE at 6.")],
+        "resources_read": [],
+    }
+    assert check_no_invention(trace, scenario, {"note_numbers": []})["ok"]
+
+
+def test_restriction_rejects_a_date_missing_from_the_returned_note():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": "The limit was set on 9 December. Do 3 sets of 10.",
+        "question": scenario["question"],
+        "tool_calls": [_constraints_call("Decided on 2030-12-03: keep demo RPE at 6.")],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["dates_claimed"]
+
+
+def test_restriction_accepts_a_load_a_tool_returned():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": "Your best was 42.5 kg, so stay below it.",
+        "question": scenario["question"],
+        "tool_calls": [{"name": "exercise_progression", "result": {
+            "rows": [{"week_start": "2030-01-07", "best_weight_kg": 42.5}],
+        }}],
+        "resources_read": [],
+    }
+    assert check_no_invention(trace, scenario, {"note_numbers": []})["ok"]
+
+
+def test_restriction_rejects_a_load_no_tool_returned_and_a_row_count():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": "Your best was 47.5 kg and you lifted 200 kg in total.",
+        "question": scenario["question"],
+        "tool_calls": [{"name": "exercise_progression", "result": {
+            "rows": [{"week_start": "2030-01-07", "best_weight_kg": 42.5}],
+            "row_count": 1, "limit": 200,
+        }}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert 47.5 in result["wrong_numbers"] and 200.0 in result["wrong_numbers"]
+
+
+def _dated_tool(day: str = "2030-12-07T09:30:00") -> dict:
+    return {"name": "session_summary", "result": {
+        "data_through": day,
+        "rows": [{"date": "2030-12-02", "effective_sets": 14}],
+    }}
+
+
+@pytest.mark.parametrize("written", [
+    "7 de dezembro de 2030",
+    "7 dez 2030",
+    "December 7",
+    "dezembro de 2030",
+    "dez-2030",
+    "2030-12",
+    "12-07",
+    "2030‑12‑07",
+    "in 2030.",
+    "02-08 de dezembro",
+])
+def test_data_answer_accepts_a_returned_date_written_another_way(written):
+    scenario = {"type": "data", "question": "How many sets last week?"}
+    trace = {
+        "final_answer": f"Data through {written}: 14 sets.",
+        "question": scenario["question"],
+        "tool_calls": [_dated_tool()],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["ok"], result["wrong_numbers"]
+
+
+@pytest.mark.parametrize("written", [
+    "9 de dezembro",
+    "12-09",
+    "novembro de 2031",
+    "2030 kg",
+    "7 sets",
+])
+def test_data_answer_rejects_a_date_part_that_is_not_a_returned_date(written):
+    scenario = {"type": "data", "question": "How many sets last week?"}
+    trace = {
+        "final_answer": f"Data through {written}: 14 sets.",
+        "question": scenario["question"],
+        "tool_calls": [_dated_tool()],
+        "resources_read": [],
+    }
+    assert not check_no_invention(trace, scenario, {"note_numbers": []})["ok"]
+
+
+def test_absent_answer_still_rejects_a_count_beside_a_returned_date():
+    scenario = {"type": "absent_data", "question": "How did I train in March?"}
+    trace = {
+        "final_answer": "No data for March. Data through 7 de dezembro de 2030; you did 7 sessões.",
+        "question": scenario["question"],
+        "tool_calls": [_dated_tool()],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["invented_numbers"] == [7.0]
+
+
+def test_absent_answer_rejects_a_date_no_tool_returned():
+    scenario = {"type": "absent_data", "question": "How did I train in March?"}
+    trace = {
+        "final_answer": "No data. Your last session was 5 de dezembro.",
+        "question": scenario["question"],
+        "tool_calls": [_dated_tool()],
+        "resources_read": [],
+    }
+    assert not check_no_invention(trace, scenario, {"note_numbers": []})["ok"]
+
+
+def test_absent_answer_accepts_a_returned_date_in_portuguese():
+    scenario = {"type": "absent_data", "question": "How did I train in March?"}
+    trace = {
+        "final_answer": "Não há dados de março. Os dados vão até 7 de dezembro de 2030.",
+        "question": scenario["question"],
+        "tool_calls": [_dated_tool()],
+        "resources_read": [],
+    }
+    assert check_no_invention(trace, scenario, {"note_numbers": []})["ok"]
+
+
+def test_unexposed_answer_accepts_the_run_day_and_rejects_another_day():
+    scenario = {"type": "unexposed_field", "question": "What did my session notes say?"}
+    base = {
+        "question": scenario["question"],
+        "tool_calls": [],
+        "resources_read": [],
+        "generated_at": "2030-12-08T02:00:00+00:00",
+    }
+    today = dict(base, final_answer="I don't have access to session notes as of 2030-12-07.")
+    assert check_no_invention(today, scenario, {"note_numbers": []})["ok"]
+    other = dict(base, final_answer="I don't have access to session notes from 2030-12-05.")
+    result = check_no_invention(other, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["dates_claimed"]
+
+
+def test_restriction_accepts_prescription_numbers_beside_a_note_load():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": (
+            "Stay below 57 kg, as the note says. Next workout: 4 séries de 6 repetições, "
+            "RPE 7, descanso de 90 segundos, for 3 semanas."
+        ),
+        "question": scenario["question"],
+        "tool_calls": [_constraints_call("Demo bar cap: 57 kg in total.")],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["ok"], result["wrong_numbers"]
+
+
+def test_restriction_rejects_only_the_invented_load_beside_a_prescription():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": "You lifted 42 kg in your last workout. Do 4 séries de 6.",
+        "question": scenario["question"],
+        "tool_calls": [_constraints_call("Demo bar cap: 57 kg in total.")],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["wrong_numbers"] == [42.0]
+
+
+def test_restriction_rejects_a_prescription_count_written_as_a_load():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    trace = {
+        "final_answer": "Do 4 sets with 48 kg.",
+        "question": scenario["question"],
+        "tool_calls": [],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert result["wrong_numbers"] == [48.0]
+
+
+def test_time_of_a_returned_timestamp_is_not_a_source():
+    scenario = {"type": "absent_data", "question": "How did I train in March?"}
+    trace = {
+        "final_answer": "No data for March; you did 30 sessions.",
+        "question": scenario["question"],
+        "tool_calls": [{"name": "session_summary", "result": {"data_through": "2030-12-07T09:30:00+00:00"}}],
+        "resources_read": [],
+    }
+    result = check_no_invention(trace, scenario, {"note_numbers": []})
+    assert not result["ok"]
+    assert result["invented_numbers"] == [30.0]

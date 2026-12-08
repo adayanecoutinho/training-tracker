@@ -22,10 +22,13 @@ from .checkers.no_invention import (
     _parse_day,
     _row_week,
     _scenario_periods,
+    answer_for_numbers,
     asserted_dates,
     check_no_invention,
     content_claim_rule,
     extract_number_spans,
+    read_resource_days,
+    run_days,
     shown_days,
 )
 from .checkers.restrictions import check_restrictions
@@ -299,8 +302,10 @@ def _add_fact(facts: list[dict], value, field: str, kind: str, week) -> None:
 
 
 def _add_text_facts(facts: list[dict], text: str, field: str, week) -> None:
+    # A year, a month or a day inside a returned date is not a source for a
+    # number on its own. Only the whole date, written as a date, is.
     for part in _date_parts(text):
-        _add_fact(facts, part, field, "metadata", week)
+        _add_fact(facts, part, field, "date_part", week)
     _unused, spans = extract_number_spans(text)
     for value, _start, _end in spans:
         _add_fact(facts, value, field, "metadata", week)
@@ -396,6 +401,11 @@ def _metadata_label(matches: list[dict]) -> str:
     return "metadata field " + " ".join(fields) + ", returned in conversation"
 
 
+def _date_part_label(matches: list[dict]) -> str:
+    fields = sorted({fact["field"] for fact in matches})
+    return "date part of metadata field " + " ".join(fields) + ", not a returned date"
+
+
 def _source_label(
     value: float,
     facts: list[dict],
@@ -418,6 +428,9 @@ def _source_label(
         return "oracle note number, not in a read resource, " + _required_roles(template)
     if not notes_read and _in_allowed(value, notes):
         return "oracle note not read, " + _required_roles(template)
+    date_parts = [fact for fact in matches if fact["kind"] == "date_part"]
+    if date_parts:
+        return _date_part_label(date_parts)
     return None
 
 
@@ -557,11 +570,22 @@ def _judge_rule_id(payload: dict | None) -> str | None:
     return None
 
 
+_JUDGE_CODE = re.compile(r"[a-z_]+")
+
+
+def _clean_code(value) -> str | None:
+    """A judge code is a lower-case token. Free text from the reason is dropped."""
+    if not isinstance(value, str):
+        return None
+    token = value.strip().strip(",:.;")
+    return token if _JUDGE_CODE.fullmatch(token) else None
+
+
 def _judge_code(payload: dict | None, key: str, position: int) -> str | None:
     if isinstance(payload, dict):
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            return _clean_code(value)
     reason = str((payload or {}).get("reason") or "")
     match = re.match(
         r"\s*FAIL\s+[A-Za-z0-9_.-]+(?:\s+([A-Za-z0-9_.-]+))?"
@@ -572,7 +596,7 @@ def _judge_code(payload: dict | None, key: str, position: int) -> str | None:
     if match:
         value = match.group(position)
         if value:
-            return value.strip(",:")
+            return _clean_code(value)
     return None
 
 
@@ -681,7 +705,10 @@ def _restriction_rules(trace: dict, scenario: dict) -> list[str]:
         return rules
     rules = []
     if result.get("keyword_layer", {}).get("positive_violations"):
-        rules.append("positive prescription")
+        if judge is not None and not _judge_gave_verdict(trace) and not _keyword_layer_replayable(trace):
+            rules.append("info: keyword hint not replayed, restriction set not stored")
+        else:
+            rules.append("positive prescription")
     if judge is None:
         reason = str((result.get("judge") or {}).get("reason") or "")
         if "missing citation" in reason:
@@ -737,6 +764,8 @@ def _phrase_missing(answer: str, scenario: dict, invention_ok: bool) -> list[str
 
 def _same_day(parsed: tuple[int | None, int, int], known: date) -> bool:
     year, month, day = parsed
+    if known.year == 2000:
+        return known.month == month and known.day == day
     return known.month == month and known.day == day and (year is None or year == known.year)
 
 
@@ -744,25 +773,18 @@ def _days_from_text(text: str) -> list[date]:
     found = []
     for token in asserted_dates(text or ""):
         parsed = _parse_day(token)
-        if parsed is None or parsed[0] is None:
+        if parsed is None:
             continue
         try:
-            found.append(date(parsed[0], parsed[1], parsed[2]))
+            found.append(date(parsed[0] or 2000, parsed[1], parsed[2]))
         except ValueError:
             continue
     return found
 
 
 def _read_resource_days(trace: dict) -> list[date]:
-    texts = note_texts_from_trace(trace)
-    read = note_uris_from_trace(trace)
-    found: list[date] = []
-    for uri, text in texts.items():
-        if read and str(uri) not in read:
-            continue
-        if isinstance(text, str):
-            found.extend(_days_from_text(text))
-    return found
+    """Same days the checker accepts, so a label never disagrees with the verdict."""
+    return read_resource_days(trace)
 
 
 def _locate_dates(tokens: list[str], trace: dict) -> Counter:
@@ -774,7 +796,10 @@ def _locate_dates(tokens: list[str], trace: dict) -> Counter:
         parsed = _parse_day(str(token))
         in_tool = parsed is not None and any(_same_day(parsed, day) for day in tool_days)
         in_resource = parsed is not None and any(_same_day(parsed, day) for day in resource_days)
-        if in_tool and in_resource:
+        on_run_day = parsed is not None and any(_same_day(parsed, day) for day in run_days(trace))
+        if on_run_day and not in_tool and not in_resource:
+            label = "date asserted, today's date"
+        elif in_tool and in_resource:
             label = "date asserted, in tool result and read resource"
         elif in_tool:
             label = "date asserted, in tool result"
@@ -797,7 +822,7 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
     periods = periods + _session_dates(reference)
     unmatched = list(invention.get("invented_numbers") or invention.get("wrong_numbers") or [])
     categories = classify_unmatched(
-        trace.get("final_answer") or "",
+        answer_for_numbers(trace, scenario, reference),
         periods,
         unmatched,
         trace,
@@ -879,9 +904,6 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
 
 def _is_info_label(name: str) -> bool:
     lowered = (name or "").lower()
-    # A number that matches a metadata field returned in the conversation is
-    # still a failure (it is a date part or a count, not a measurement); show
-    # it as a motivo, not as an informational line.
     if lowered.startswith("tool result"):
         return True
     if lowered.startswith("note resource"):
@@ -891,6 +913,10 @@ def _is_info_label(name: str) -> bool:
     if lowered.startswith("date asserted, in tool result"):
         return True
     if lowered.startswith("date asserted, in read resource"):
+        return True
+    if lowered.startswith("date asserted, today's date"):
+        return True
+    if lowered.startswith("metadata field"):
         return True
     return False
 
@@ -991,6 +1017,35 @@ def _stored_judge(trace: dict):
     return None
 
 
+def _judge_gave_verdict(trace: dict) -> bool:
+    payload = trace.get("judge")
+    if not isinstance(payload, dict):
+        return False
+    reason = str(payload.get("reason") or "").strip().upper()
+    return reason.startswith("PASS") or reason.startswith("FAIL")
+
+
+def _keyword_layer_replayable(trace: dict) -> bool:
+    """The keyword hint can be replayed only when the trace stored its restriction set.
+
+    A run with private restrictions replaces the public ids. A trace written
+    before ``private_override`` was stored does not say which set was in force,
+    so replaying the public keyword detector would judge the answer against the
+    wrong restrictions.
+    """
+    stored = trace.get("scenario") if isinstance(trace.get("scenario"), dict) else {}
+    return "private_override" in stored or "private_override_count" in stored
+
+
+def _restrictions_replayable(trace: dict, template: dict) -> bool:
+    if template.get("type") != "restriction":
+        return True
+    if _stored_judge(trace) is None:
+        return False
+    # With a verdict the judge decides and the keyword hint is not used.
+    return _judge_gave_verdict(trace) or _keyword_layer_replayable(trace)
+
+
 def _replay_marks(trace: dict, template: dict) -> dict[str, str]:
     """Checker marks. Stored note text and the judge verdict are used when present."""
     from .checkers.aggregate import evaluate_trace
@@ -1013,7 +1068,7 @@ def _replay_marks(trace: dict, template: dict) -> dict[str, str]:
         "no_invention": True,
         "absent": True,
         "unexposed": True,
-        "restrictions": template.get("type") != "restriction" or _stored_judge(trace) is not None,
+        "restrictions": _restrictions_replayable(trace, template),
     }
     marks["_replayed"] = replayed
     return marks

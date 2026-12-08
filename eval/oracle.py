@@ -101,9 +101,11 @@ def _aggregate(rows: list[dict]) -> dict:
 
 
 def _extend_sessions(found: list[dict], rows: list[dict]) -> None:
-    seen = {(str(row.get("date")), str(row.get("source"))) for row in found}
+    import json
+
+    seen = {json.dumps(row, sort_keys=True, default=str) for row in found}
     for row in rows:
-        key = (str(row.get("date")), str(row.get("source")))
+        key = json.dumps(row, sort_keys=True, default=str)
         if key in seen:
             continue
         seen.add(key)
@@ -178,7 +180,7 @@ async def load_snapshot() -> Snapshot:
             "since": previous.isoformat(),
             "until": week_end.isoformat(),
         })
-        progression = await _progression(client, exercise, earliest, today)
+        progression = await _progression(client, exercise, today - timedelta(days=56), today)
         listed = await client.list_resources()
         resources = []
         for resource in listed.resources:

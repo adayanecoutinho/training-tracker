@@ -405,7 +405,7 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
     snapshot = asyncio.run(load_snapshot())
     tokens = tokens_from(snapshot)
     note = restriction_text(snapshot)
-    private = load_private_scenarios()
+    private = load_private_scenarios(required=True)
     cycle_notes = [
         item for item in snapshot.resources
         if role_of(str(item.get("uri") or "")) == "current_cycle" and (item.get("text") or "").strip()
