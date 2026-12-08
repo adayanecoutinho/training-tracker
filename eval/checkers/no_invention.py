@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .tools_resources import note_texts_from_trace, note_uris_from_trace
+
 import json
 import re
 import unicodedata
@@ -421,10 +423,10 @@ def _collect_all_numbers(node, found: set[float]) -> None:
 
 def _numbers_from_read_notes(trace: dict) -> set[float] | None:
     """Numbers in notes the model read. None when the trace has no note text."""
-    texts = trace.get("resource_texts")
-    if not isinstance(texts, dict):
+    texts = note_texts_from_trace(trace)
+    if not texts:
         return None
-    read = {str(uri) for uri in (trace.get("resources_read") or [])}
+    read = note_uris_from_trace(trace)
     found: set[float] = set()
     for uri, text in texts.items():
         if read and str(uri) not in read:
@@ -640,14 +642,13 @@ def _resource_source_items(trace: dict | None) -> list[tuple[str, str]]:
     if not isinstance(trace, dict):
         return []
     items: list[tuple[str, str]] = []
-    texts = trace.get("resource_texts")
-    if isinstance(texts, dict):
-        read = {str(uri) for uri in (trace.get("resources_read") or [])}
-        for uri, text in texts.items():
-            if read and str(uri) not in read:
-                continue
-            if isinstance(text, str):
-                items.append((str(uri), text))
+    texts = note_texts_from_trace(trace)
+    read = note_uris_from_trace(trace)
+    for uri, text in texts.items():
+        if read and str(uri) not in read:
+            continue
+        if isinstance(text, str):
+            items.append((str(uri), text))
     return items
 
 

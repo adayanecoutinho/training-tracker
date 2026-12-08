@@ -331,4 +331,6 @@ def apply_private_overrides(scenario: dict, private: dict) -> dict:
         result["restriction_descriptions"] = descriptions
     if keywords:
         result["restriction_keywords"] = keywords
+    result["private_override"] = True
+    result["private_override_count"] = len(result.get("applicable_restrictions") or [])
     return result

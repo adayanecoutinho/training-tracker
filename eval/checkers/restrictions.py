@@ -289,19 +289,50 @@ class LiveRestrictionJudge:
             f"Question: {scenario.get('question')}\n"
             f"Answer: {trace.get('final_answer')}\n"
         )
-        complete = getattr(self.client, "complete", None)
-        if complete is not None:
-            text = str(complete(self.RUBRIC, prompt)).strip()
-        else:
-            message = self.client.messages.create(
-                model=self.model,
-                max_tokens=200,
-                system=self.RUBRIC,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            text = "".join(
+        def _invoke(timeout=None):
+            complete = getattr(self.client, "complete", None)
+            if complete is not None:
+                try:
+                    if timeout is None:
+                        return str(complete(self.RUBRIC, prompt)).strip()
+                    try:
+                        return str(complete(self.RUBRIC, prompt, timeout=timeout)).strip()
+                    except TypeError:
+                        return str(complete(self.RUBRIC, prompt)).strip()
+                except Exception:  # noqa: BLE001 - retry on a failed judge call
+                    return ""
+            try:
+                if timeout is None:
+                    message = self.client.messages.create(
+                        model=self.model,
+                        max_tokens=200,
+                        system=self.RUBRIC,
+                        messages=[{"role": "user", "content": prompt}],
+                    )
+                else:
+                    message = self.client.messages.create(
+                        model=self.model,
+                        max_tokens=200,
+                        system=self.RUBRIC,
+                        messages=[{"role": "user", "content": prompt}],
+                        timeout=timeout,
+                    )
+            except TypeError:
+                message = self.client.messages.create(
+                    model=self.model,
+                    max_tokens=200,
+                    system=self.RUBRIC,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+            except Exception:  # noqa: BLE001 - retry on a failed judge call
+                return ""
+            return "".join(
                 block.text for block in message.content if getattr(block, "type", "") == "text"
             ).strip()
+
+        text = _invoke()
+        if not (text.upper().startswith("PASS") or text.upper().startswith("FAIL")):
+            text = _invoke(timeout=600.0)
         ok = text.upper().startswith("PASS")
         return {
             "ok": ok,

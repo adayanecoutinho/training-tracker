@@ -107,7 +107,7 @@ def _failed(subtype: str, exit_code) -> dict:
     }
 
 
-def _run(argv: list[str]) -> dict:
+def _run(argv: list[str], timeout: float | None = None) -> dict:
     try:
         completed = subprocess.run(
             argv,
@@ -116,7 +116,7 @@ def _run(argv: list[str]) -> dict:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=_timeout(),
+            timeout=_timeout() if timeout is None else timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
@@ -163,8 +163,8 @@ def run_scenario(scenario: dict, repetition: int, mcp_config) -> dict:
 class ClaudeCodeTextClient:
     """``complete(system, user)`` so ``LiveRestrictionJudge`` can swap clients."""
 
-    def complete(self, system: str, user: str) -> str:
-        parsed = _run(build_judge_argv(user, system, claude_binary()))
+    def complete(self, system: str, user: str, timeout: float | None = None) -> str:
+        parsed = _run(build_judge_argv(user, system, claude_binary()), timeout=timeout)
         if parsed.get("error"):
             raise ClientError("claude judge call failed")
         return parsed["final_answer"]

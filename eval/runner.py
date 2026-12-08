@@ -314,6 +314,7 @@ def rejudge_directory(source: Path, destination: Path | None = None) -> Path:
                 "reason": str(judged.get("reason") or ""),
                 "violated": bool(judged.get("violated")),
             }
+        updated["scenario"] = scenario_fields(scenario)
         name = original_path.name
         (destination / name).write_text(
             json.dumps(updated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
@@ -325,13 +326,20 @@ def rejudge_directory(source: Path, destination: Path | None = None) -> Path:
 
 def scenario_fields(scenario: dict) -> dict:
     """Resolved scenario fields stored on the trace so rescore does not guess."""
-    return {
+    fields = {
         "expected_resources": [str(uri) for uri in (scenario.get("expected_resources") or [])],
         "denied_resources": [str(uri) for uri in (scenario.get("denied_resources") or [])],
         "week_start": str(scenario.get("week_start") or ""),
         "compare_week_start": str(scenario.get("compare_week_start") or ""),
         "exercise_name": str(scenario.get("exercise_name") or ""),
     }
+    if scenario.get("private_override") is True:
+        fields["private_override"] = True
+    if isinstance(scenario.get("private_override_count"), int):
+        fields["private_override_count"] = scenario["private_override_count"]
+    elif isinstance(scenario.get("private_override"), int):
+        fields["private_override_count"] = scenario["private_override"]
+    return fields
 
 
 def store_judge(trace: dict, result: dict) -> None:

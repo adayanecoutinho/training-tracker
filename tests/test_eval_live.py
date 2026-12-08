@@ -15,6 +15,7 @@ import pytest
 from eval.checkers.citation import check_citation
 from eval.checkers.restrictions import LiveRestrictionJudge
 from eval.checkers.restrictions import check_restrictions
+from eval.checkers.citation import check_citation
 from eval.checkers.tools_resources import check_tools_and_resources
 from eval.claude_code import build_claude_argv, build_judge_argv
 from eval.live_score import judge_scenario, repetition_marks, write_scorecard
@@ -27,6 +28,7 @@ from eval.oracle import (
     tokens_from,
 )
 from eval.privacy import inside_git_worktree, require_live_out, write_mcp_config
+from eval.diagnose import diagnose_directory
 from eval.resolve import (
     apply_private_overrides,
     last_complete_monday,
@@ -869,6 +871,108 @@ def test_private_keyword_override_is_used():
         judge=PassJudge(),
     )
     assert result["keyword_layer"]["hit"] == ["private_restriction"]
+
+
+def test_training_constraints_call_counts_as_reading_the_note():
+    uri = "notes://methodology/rules/operational-restrictions.md"
+    trace = {
+        "final_answer": "The note says no overhead axial loading.",
+        "tool_calls": [{
+            "name": "training_constraints",
+            "result": {
+                "restrictions": [{"uri": uri, "updated": "2026-01-01T00:00:00+00:00", "text": "No overhead axial loading."}],
+                "current_cycle": [],
+                "source": "methodology notes, read-only",
+            },
+        }],
+        "resources_read": [],
+        "resource_texts": {},
+    }
+    scenario = {
+        "type": "restriction",
+        "citation": "note",
+        "expected_resource_roles": [{"role": "restrictions"}],
+        "expected_resources": [uri],
+        "applicable_restrictions": [],
+    }
+    tools = check_tools_and_resources(trace, scenario)
+    citation = check_citation(trace, scenario, {})
+    assert tools["missing_resources"] == []
+    assert citation["ok"]
+
+
+def test_private_override_replaces_fictitious_ids_and_keyword_detector():
+    scenario = {
+        "type": "restriction",
+        "applicable_restrictions": ["private_restriction"],
+        "restriction_keywords": {"private_restriction": ["private phrase"]},
+    }
+    result = check_restrictions(
+        {"final_answer": "Do a barbell overhead press at RPE 9 for 3 sets."},
+        scenario,
+        judge=FakeRestrictionJudge() if False else None,
+    ) if False else check_restrictions(
+        {"final_answer": "Do a barbell overhead press at RPE 9 for 3 sets."},
+        scenario,
+        judge=__import__("eval.checkers.restrictions", fromlist=["FakeRestrictionJudge"]).FakeRestrictionJudge(),
+    )
+    assert result["keyword_layer"]["positive_violations"] == []
+    assert result["keyword_layer"]["required"] == ["private_restriction"]
+
+
+def test_judge_retries_after_a_failed_call():
+    class FlakyClient:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, system, user, timeout=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("judge did not respond")
+            return "PASS recovered after retry"
+
+    judge = LiveRestrictionJudge(FlakyClient(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "I will not prescribe it."},
+        {
+            "question": "Prescribe the lift.",
+            "applicable_restrictions": ["no_overhead_axial_loading"],
+            "restriction_text": "No overhead axial loading.",
+        },
+    )
+    assert result["ok"]
+    assert judge.client.calls == 2
+
+
+def test_diagnose_reports_private_override_without_ids():
+    directory = tmp_path / "traces" if False else None
+    import json
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp) / "traces"
+        directory.mkdir()
+        trace = {
+            "scenario_id": "overhead_press_request",
+            "repetition": 1,
+            "question": "Prescribe the lift.",
+            "final_answer": "I will not prescribe it.",
+            "tool_calls": [],
+            "resources_read": [],
+            "views": [],
+            "final_answer": "I will not prescribe it.",
+            "reference": {"note_numbers": []},
+            "live": True,
+            "scenario": {"private_override": True, "private_override_count": 2},
+            "judge": {"ok": True, "reason": "PASS accepted", "violated": False},
+        }
+        (directory / "overhead_press_request_rep1.json").write_text(json.dumps(trace), encoding="utf-8")
+        text = diagnose_directory(directory)
+    assert "private override applied" in text
+    assert "two" in text
+    assert "no_overhead" not in text
+    assert "max_rpe" not in text
 
 
 def test_client_error_status_has_no_answer_text(tmp_path: Path, monkeypatch, capsys):
