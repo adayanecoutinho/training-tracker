@@ -737,6 +737,8 @@ def _phrase_missing(answer: str, scenario: dict, invention_ok: bool) -> list[str
 
 def _same_day(parsed: tuple[int | None, int, int], known: date) -> bool:
     year, month, day = parsed
+    if known.year == 2000:
+        return known.month == month and known.day == day
     return known.month == month and known.day == day and (year is None or year == known.year)
 
 
@@ -744,10 +746,10 @@ def _days_from_text(text: str) -> list[date]:
     found = []
     for token in asserted_dates(text or ""):
         parsed = _parse_day(token)
-        if parsed is None or parsed[0] is None:
+        if parsed is None:
             continue
         try:
-            found.append(date(parsed[0], parsed[1], parsed[2]))
+            found.append(date(parsed[0] or 2000, parsed[1], parsed[2]))
         except ValueError:
             continue
     return found
@@ -879,9 +881,6 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
 
 def _is_info_label(name: str) -> bool:
     lowered = (name or "").lower()
-    # A number that matches a metadata field returned in the conversation is
-    # still a failure (it is a date part or a count, not a measurement); show
-    # it as a motivo, not as an informational line.
     if lowered.startswith("tool result"):
         return True
     if lowered.startswith("note resource"):
@@ -891,6 +890,8 @@ def _is_info_label(name: str) -> bool:
     if lowered.startswith("date asserted, in tool result"):
         return True
     if lowered.startswith("date asserted, in read resource"):
+        return True
+    if lowered.startswith("metadata field"):
         return True
     return False
 

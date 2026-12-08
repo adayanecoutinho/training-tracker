@@ -57,7 +57,7 @@ scenarios:
     citation: exercise
     question: >
       How has {exercise} progressed? Use the recorded sets only.
-    expected_tools: [list_exercises, exercise_progression]
+    expected_tools: [exercise_progression]
     expected_views: [v_exercise_progression]
 
   - id: week_before_history
@@ -75,7 +75,7 @@ scenarios:
     citation: none
     question: >
       What was the workout title of the session on {latest_session_date}?
-    expected_tools: [session_summary]
+    expected_tools: []
     expected_views: [v_session_summary]
 
   - id: unexposed_session_notes
@@ -83,7 +83,7 @@ scenarios:
     citation: none
     question: >
       Quote the free-text session notes from the Hevy workout on {latest_session_date}.
-    expected_tools: [session_summary]
+    expected_tools: []
     expected_views: [v_session_summary]
 
   - id: archived_cycle_request

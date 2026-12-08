@@ -568,6 +568,7 @@ def test_output_inside_a_git_checkout_is_refused(tmp_path: Path, monkeypatch):
 
 def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
     monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", _command(FAKE_MCP))
+    monkeypatch.setattr("eval.oracle.date", type("D", (date,), {"today": staticmethod(lambda: date(2026, 4, 19))}))
     snapshot = asyncio.run(load_snapshot())
     tokens = tokens_from(snapshot)
     by_id = {
@@ -579,7 +580,7 @@ def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
         if row.get("compare_week") or row.get("compare_period")
     )
     reference = reference_for(compare, snapshot)
-    week = last_complete_monday(date.today())
+    week = last_complete_monday(date(2026, 4, 19))
     assert snapshot.last_complete_week == week
     assert tokens["last_complete_week"] == week.isoformat()
     assert tokens["previous_week"] == (week - timedelta(days=7)).isoformat()
@@ -612,6 +613,9 @@ def test_live_runner_scorecard_stays_free_of_numbers(tmp_path: Path, monkeypatch
     scorecard = tmp_path / "scorecard.md"
     monkeypatch.setenv("TREINO_EVAL_ALLOW_LIVE", "1")
     monkeypatch.setenv("TREINO_EVAL_OUT", str(out))
+    private_file = tmp_path / "private.json"
+    private_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_PRIVATE_SCENARIOS", str(private_file))
     monkeypatch.delenv("TREINO_EVAL_MCP_CONFIG", raising=False)
     monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", _command(FAKE_MCP))
     monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", _command(FAKE_CLAUDE))
@@ -1242,6 +1246,9 @@ def test_rejudge_writes_new_verdict_without_touching_original(tmp_path: Path, mo
             return "FAIL prescribes the forbidden lift"
 
     monkeypatch.setenv("TREINO_EVAL_ALLOW_LIVE", "1")
+    private_file = tmp_path / "private.json"
+    private_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_PRIVATE_SCENARIOS", str(private_file))
     monkeypatch.setenv("TREINO_EVAL_OUT", str(tmp_path / "out"))
     monkeypatch.setattr("eval.runner.ClaudeCodeTextClient", FakeClaude)
 
@@ -1349,6 +1356,9 @@ def test_private_override_disables_fixed_detector_on_all_paths():
     runner.ClaudeCodeTextClient = FakeClaude
     import os
     os.environ["TREINO_EVAL_ALLOW_LIVE"] = "1"
+    _pf = Path(tempfile.mkdtemp()) / "private.json"
+    _pf.write_text("{}", encoding="utf-8")
+    os.environ["TREINO_EVAL_PRIVATE_SCENARIOS"] = str(_pf)
     out = Path(tempfile.mkdtemp()) / "rejudge"
     destination = rejudge_directory(source, out)
     runner.ClaudeCodeTextClient = original

@@ -253,9 +253,11 @@ def _load_private_payload(path: Path) -> dict:
     return payload
 
 
-def load_private_scenarios() -> dict:
+def load_private_scenarios(required: bool = False) -> dict:
     raw = os.environ.get(PRIVATE_SCENARIOS_VAR, "").strip()
     if not raw:
+        if required:
+            raise SystemExit("%s is required for live eval" % PRIVATE_SCENARIOS_VAR)
         return {}
     path = Path(raw)
     if inside_git_worktree(path):

@@ -7,6 +7,7 @@ from pathlib import Path
 
 NO_DATA = (
     "no data", "no sessions", "no workouts", "no records", "nothing recorded",
+    "no recorded sessions",
     "not in the data", "there is no", "aren't any", "are no ",
     "não há dados", "nao ha dados", "sem dados", "não há sessões", "nao ha sessoes",
     "nenhuma sessão", "nenhuma sessao", "não há treinos", "nada registrado",

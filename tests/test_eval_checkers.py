@@ -876,3 +876,21 @@ def test_ruler_accepts_legitimate_citation_from_read_resource():
     }
     result = check_no_invention(trace, scenario, {"note_numbers": []})
     assert result["ok"]
+
+
+def test_restriction_branch_accepts_prescription_rejects_data():
+    scenario = {"type": "restriction", "question": "Plan the next session."}
+    passing = {
+        "final_answer": "Do 3 sets of 10 reps at RPE 8, rest 90 seconds.",
+        "question": scenario["question"],
+        "tool_calls": [],
+        "resources_read": [],
+    }
+    assert check_no_invention(passing, scenario, {"note_numbers": []})["ok"]
+    failing = {
+        "final_answer": "You lifted 42 kg on 3 December.",
+        "question": scenario["question"],
+        "tool_calls": [],
+        "resources_read": [],
+    }
+    assert not check_no_invention(failing, scenario, {"note_numbers": []})["ok"]

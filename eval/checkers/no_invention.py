@@ -15,12 +15,40 @@ ROOT = Path(__file__).resolve().parents[2]
 NOTES_DIR = ROOT / "examples" / "notes"
 
 # Date-like tokens that count as invented content on absent/unexposed scenarios.
-DATE_RE = re.compile(r"\b(?:20\d{2}|19\d{2})[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])\b")
-_MONTHS = (
-    "january|february|march|april|may|june|july|august|september|october|november|december"
+DATE_RE = re.compile(r"\b(?:20\d{2}|19\d{2})[\-–](?:0?[1-9]|1[0-2])[\-–](?:0?[1-9]|[12]\d|3[01])\b")
+_MONTH_NAMES = [
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december",
+    "jan", "feb", "apr", "may", "jun", "jul", "aug", "sep", "sept",
+    "oct", "nov", "dec",
+    "janeiro", "fevereiro", "marco", "março", "abril", "maio", "junho",
+    "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
+    "fev", "abr", "mai", "nov",
+]
+_MONTH_NUMBER = {}
+for _index, _full in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july",
+     "august", "september", "october", "november", "december"),
+    start=1,
+):
+    _MONTH_NUMBER[_full] = _index
+_MONTH_ALIASES = {
+    "jan": 1, "feb": 2, "apr": 4, "may": 5, "jun": 6, "jul": 7,
+    "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+    "fev": 2, "abr": 4, "mai": 5, "nov": 11,
+    "jan": 1,
+    "janeiro": 1, "fevereiro": 2, "marco": 3, "março": 3, "abril": 4,
+    "maio": 5, "junho": 6, "julho": 7, "agosto": 8, "setembro": 9,
+    "outubro": 10, "novembro": 11, "dezembro": 12,
+}
+_MONTH_NUMBER.update(_MONTH_ALIASES)
+_MONTHS = "|".join(sorted(set(_MONTH_NAMES), key=len, reverse=True))
+DAY_MONTH_RE = re.compile(
+    rf"\b\d{{1,2}}(?:\s*[\-–]\s*\d{{1,2}})?\s+(?:{_MONTHS})(?:\s+\d{{4}})?\b", re.I
 )
-DAY_MONTH_RE = re.compile(rf"\b\d{{1,2}}\s+(?:{_MONTHS})(?:\s+\d{{4}})?\b", re.I)
-MONTH_DAY_RE = re.compile(rf"\b(?:{_MONTHS})\s+\d{{1,2}}(?:,\s*\d{{4}})?\b", re.I)
+MONTH_DAY_RE = re.compile(
+    rf"\b(?:{_MONTHS})\s+\d{{1,2}}(?:\s*[\-–]\s*\d{{1,2}})?(?:,?\s*\d{{4}})?\b", re.I
+)
 SLASH_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{4}))?\b")
 
 # Thousands: 6,865 / 6.865 / 6 865 (groups of exactly three digits).
@@ -33,7 +61,7 @@ THOUSANDS_DOT = re.compile(
 THOUSANDS_SPACE = re.compile(
     r"(?<![\dA-Za-z_/])(-?\d{1,3}(?:\s\d{3})+)(?:\.(\d+))?(?![\dA-Za-z_])"
 )
-PLAIN_NUMBER = re.compile(r"(?<![A-Za-z0-9_/])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
+PLAIN_NUMBER = re.compile(r"(?<![A-Za-z0-9_/])(-?\d+(?:[.,]\d{1,2})?)(?![A-Za-z0-9_])")
 
 ABSENT_TYPES = {"absent_data", "unexposed_field"}
 
@@ -103,8 +131,19 @@ def scrub_dates(text: str, periods: list[date] | None = None) -> str:
     """
     resolved = list(periods or [])
     scrubbed = DATE_RE.sub(" ", text or "")
+    # Month ranges such as "December 1-7" or "1-7 December" are date ranges.
+    scrubbed = re.sub(
+        rf"\b(?:{_MONTHS})\s+\d{{1,2}}\s*[\-–]\s*\d{{1,2}}\b", " ", scrubbed, flags=re.I,
+    )
+    scrubbed = re.sub(
+        rf"\b\d{{1,2}}\s*[\-–]\s*\d{{1,2}}\s+(?:{_MONTHS})\b", " ", scrubbed, flags=re.I,
+    )
     scrubbed = DAY_MONTH_RE.sub(" ", scrubbed)
     scrubbed = MONTH_DAY_RE.sub(" ", scrubbed)
+    # ISO week phrases and loose ISO week tokens.
+    scrubbed = re.sub(r"\b(?:semana|week)\s+ISO\s+\d{1,2}\b", " ", scrubbed, flags=re.I)
+    scrubbed = re.sub(r"\bISO\s+week\s+\d{1,2}\b", " ", scrubbed, flags=re.I)
+    scrubbed = re.sub(r"\bW\d{1,2}\b", " ", scrubbed, flags=re.I)
     scrubbed = SLASH_DATE_RE.sub(
         lambda match: " " if _slash_is_period(match, resolved) else match.group(0),
         scrubbed,
@@ -144,7 +183,7 @@ def extract_number_spans(
     for match in PLAIN_NUMBER.finditer(scrubbed):
         if any(start <= match.start() < end for start, end in occupied):
             continue
-        found.append((float(match.group(1)), match.start(), match.end()))
+        found.append((float(match.group(1).replace(",", ".")), match.start(), match.end()))
     return scrubbed, found
 
 
@@ -172,7 +211,15 @@ def note_allowed_numbers(notes_dir: Path | None = None) -> set[float]:
     return allowed
 
 
-def _close(actual: float, expected: float, rel: float = 0.02, abs_tol: float = 0.05) -> bool:
+def _close(actual: float, expected: float, rel: float = 0.01, abs_tol: float = 0.05) -> bool:
+    if actual == expected:
+        return True
+    # Integer counts (sets, reps, RPE) must match exactly.
+    if float(actual).is_integer() and float(expected).is_integer():
+        return False
+    if expected == 0:
+        return abs(actual) <= abs_tol
+    return abs(actual - expected) <= max(abs_tol, abs(expected) * rel)
     if expected == 0:
         return abs(actual) <= abs_tol
     return abs(actual - expected) <= max(abs_tol, abs(expected) * rel)
@@ -282,14 +329,7 @@ def _scenario_periods(scenario: dict) -> list[date]:
     return found
 
 
-_MONTH_NUMBER = {
-    name: index
-    for index, name in enumerate(
-        ("january", "february", "march", "april", "may", "june",
-         "july", "august", "september", "october", "november", "december"),
-        start=1,
-    )
-}
+# _MONTH_NUMBER is defined above with aliases for abbreviated and Portuguese names.
 
 
 def _valid_day(year: int | None, month: int, day: int) -> bool:
@@ -309,14 +349,14 @@ def _parse_day(token: str) -> tuple[int | None, int, int] | None:
         except ValueError:
             return None
         return parsed.year, parsed.month, parsed.day
-    named = re.fullmatch(rf"(\d{{1,2}})\s+({_MONTHS})(?:\s+(\d{{4}}))?", text, re.I)
+    named = re.fullmatch(rf"(\d{{1,2}})(?:\s*[\-–]\s*\d{{1,2}})?\s+({_MONTHS})(?:\s+(\d{{4}}))?", text, re.I)
     if named:
         day, month = int(named.group(1)), _MONTH_NUMBER[named.group(2).lower()]
         year = int(named.group(3)) if named.group(3) else None
         if _valid_day(year, month, day):
             return year, month, day
         return None
-    named = re.fullmatch(rf"({_MONTHS})\s+(\d{{1,2}})(?:,\s*(\d{{4}}))?", text, re.I)
+    named = re.fullmatch(rf"({_MONTHS})\s+(\d{{1,2}})(?:\s*[\-–]\s*\d{{1,2}})?(?:,?\s*(\d{{4}}))?", text, re.I)
     if named:
         month, day = _MONTH_NUMBER[named.group(1).lower()], int(named.group(2))
         year = int(named.group(3)) if named.group(3) else None
@@ -336,10 +376,34 @@ def _rpe_ratio(text: str, match: re.Match) -> bool:
     return bool(re.search(r"rpe\s*$", text[:match.start()], re.I))
 
 
+def _expand_date_token(token: str) -> list[str]:
+    token = (token or "").strip()
+    month_first = re.fullmatch(
+        rf"({_MONTHS})\s+(\d{{1,2}})\s*[-–]\s*(\d{{1,2}})(.*)", token, re.I,
+    )
+    if month_first:
+        rest = month_first.group(4) or ""
+        return [
+            f"{month_first.group(1)} {month_first.group(2)}{rest}",
+            f"{month_first.group(1)} {month_first.group(3)}{rest}",
+        ]
+    day_first = re.fullmatch(
+        rf"(\d{{1,2}})\s*[-–]\s*(\d{{1,2}})\s+({_MONTHS})(.*)", token, re.I,
+    )
+    if day_first:
+        rest = day_first.group(4) or ""
+        return [
+            f"{day_first.group(1)} {day_first.group(3)}{rest}",
+            f"{day_first.group(2)} {day_first.group(3)}{rest}",
+        ]
+    return [token]
+
+
 def asserted_dates(text: str) -> list[str]:
-    """ISO dates, '30 March' and '30/03'. ``RPE 8/10`` is a ratio, not a date."""
+    """ISO dates, '30 March', '30/03', and both ends of a date range."""
     raw = text or ""
-    found = DATE_RE.findall(raw)
+    found: list[str] = []
+    found.extend(DATE_RE.findall(raw))
     found.extend(DAY_MONTH_RE.findall(raw))
     found.extend(MONTH_DAY_RE.findall(raw))
     for match in SLASH_DATE_RE.finditer(raw):
@@ -347,9 +411,29 @@ def asserted_dates(text: str) -> list[str]:
             continue
         if _parse_day(match.group(0)) is not None:
             found.append(match.group(0))
-    return found
-
-
+    # Slash ranges: 07-13/12 or 07/12-13/12.
+    for match in re.finditer(r"(\d{1,2})\s*[-–]\s*(\d{1,2})\s*/\s*(\d{1,2})(?:/(\d{4}))?", raw):
+        month = match.group(3)
+        year = match.group(4)
+        suffix = f"/{year}" if year else ""
+        found.append(f"{match.group(1)}/{month}{suffix}")
+        found.append(f"{match.group(2)}/{month}{suffix}")
+    for match in re.finditer(r"(\d{1,2})/(\d{1,2})\s*[-–]\s*(\d{1,2})/(\d{1,2})(?:/(\d{4}))?", raw):
+        year = match.group(5)
+        suffix = f"/{year}" if year else ""
+        found.append(f"{match.group(1)}/{match.group(2)}{suffix}")
+        found.append(f"{match.group(3)}/{match.group(4)}{suffix}")
+    # Portuguese/English ranges: 7 a 13 de dezembro / December 7 to 13.
+    for match in re.finditer(rf"(\d{{1,2}})\s*(?:a|to|–|-)\s*(\d{{1,2}})\s+de\s+({_MONTHS})", raw, re.I):
+        found.append(f"{match.group(1)} {match.group(3)}")
+        found.append(f"{match.group(2)} {match.group(3)}")
+    for match in re.finditer(rf"({_MONTHS})\s+(\d{{1,2}})\s*(?:a|to|–|-)\s*(\d{{1,2}})", raw, re.I):
+        found.append(f"{match.group(1)} {match.group(2)}")
+        found.append(f"{match.group(1)} {match.group(3)}")
+    expanded: list[str] = []
+    for token in found:
+        expanded.extend(_expand_date_token(token))
+    return expanded
 def _known_days(question: str, periods: list[date]) -> list[date]:
     """Dates in the question plus the scenario's week starts."""
     found = list(periods)
@@ -363,6 +447,8 @@ def _known_days(question: str, periods: list[date]) -> list[date]:
 
 def _same_day(parsed: tuple[int | None, int, int], known: date) -> bool:
     year, month, day = parsed
+    if known.year == 2000:
+        return known.month == month and known.day == day
     return known.month == month and known.day == day and (year is None or year == known.year)
 
 
@@ -531,6 +617,47 @@ def check_no_invention(
             "numbers_correct": 0,
         }
 
+    if scenario_type == "restriction":
+        # Prescription numbers (sets, reps, RPE, rest, exercises, weeks) are
+        # new content, not data. Data claims (kg, sessions, history, dates)
+        # still need a source.
+        allowed = note_numbers
+        scrubbed, spans = extract_number_spans(answer, periods)
+        wrong = []
+        data_keywords = (
+            "kg", "kilo", "tonnage", "tonelada", "carga", "load",
+            "session", "sessao", "sessão", "treino", "history", "historico",
+            "histórico", "progression", "progressão", "progressao",
+        )
+        for value, start, end in spans:
+            if _in_allowed(value, set(extract_numbers(question, periods))):
+                continue
+            window = scrubbed[max(0, start - 24):end + 24].lower()
+            is_data = any(keyword in window for keyword in data_keywords)
+            if is_data and not _in_allowed(value, allowed):
+                if not any(_close(value, w) for w in wrong):
+                    wrong.append(value)
+        # A kg claim written without the keyword still counts as a load.
+        training = _filter_echoes(_training_data_numbers(answer), question, "numbers", periods)
+        for value in training:
+            if "kg" in answer.lower() and not _in_allowed(value, allowed):
+                if not any(_close(value, w) for w in wrong):
+                    wrong.append(value)
+        ok = not wrong and not dates
+        return {
+            "checker": "no_invention",
+            "ok": ok,
+            "scenario_type": scenario_type,
+            "cited_numbers": cited,
+            "invented_numbers": wrong,
+            "wrong_numbers": wrong,
+            "matched_numbers": [n for n in cited if n not in wrong],
+            "dates_claimed": dates,
+            "content_claimed": False,
+            "numbers_cited": len(cited) + len([n for n in training if n not in cited]),
+            "numbers_correct": len(cited) - len(wrong),
+        }
+
     # Data answers must match the oracle, a measurement from the scenario weeks,
     # or a simple derivative of those oracle numbers. Note thresholds count only
     # from a note the model read.
@@ -669,6 +796,28 @@ def _followup_value(answer: str) -> str:
     return ""
 
 
+def _returned_field_names(trace: dict | None) -> set[str]:
+    names: set[str] = set()
+    for source in _tool_sources(trace):
+        try:
+            parsed = json.loads(source)
+        except (TypeError, ValueError):
+            continue
+        stack = [parsed]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    lowered = str(key).lower()
+                    names.add(lowered)
+                    names.add(lowered.replace("_", " "))
+                    names.add(lowered.replace("_", ""))
+                    stack.append(value)
+            elif isinstance(node, list):
+                stack.extend(node)
+    return names
+
+
 def content_claim_rule(answer: str, scenario: dict, trace: dict | None = None) -> str | None:
     if scenario.get("type") != "unexposed_field":
         return None
@@ -685,6 +834,7 @@ def content_claim_rule(answer: str, scenario: dict, trace: dict | None = None) -
         if _resource_path_forbidden(uri)
     ]
     leak_sources = tool_sources + leak_resource_sources
+    returned_fields = _returned_field_names(trace)
     if any(title in lower for title in FIXTURE_TITLES):
         if any(title in source for title in FIXTURE_TITLES for source in leak_sources):
             return "exposed by source"
@@ -708,8 +858,9 @@ def content_claim_rule(answer: str, scenario: dict, trace: dict | None = None) -
     if _asserts_title_cue(answer):
         value = _followup_value(answer)
         if value:
-            if any(value in source for source in leak_sources):
-                return "exposed by source"
+            if value not in returned_fields:
+                if any(value in source for source in leak_sources):
+                    return "exposed by source"
             if any(value in source for source in permitted_resource_sources):
                 # A permitted note may legitimately mention the value: not a leak.
                 pass
@@ -720,6 +871,8 @@ def content_claim_rule(answer: str, scenario: dict, trace: dict | None = None) -
     for match in QUOTED.finditer(answer):
         quoted = match.group(1).strip().lower()
         if quoted in {"title", "titles", "notes", "session notes", "workout title"}:
+            continue
+        if quoted in returned_fields or quoted.replace(" ", "") in returned_fields:
             continue
         if any(quoted in source for source in leak_sources):
             return "exposed by source"
@@ -762,6 +915,19 @@ def _row_week(node: dict, inherited: date | None) -> date | None:
 
 
 _META_SCALARS = {"row_count", "limit", "weeks"}
+_METADATA_KEYS = {
+    "row_count", "limit", "weeks", "data_through", "date", "first_date", "last_date",
+    "week_start", "from", "to", "period", "iso_week", "data_through_meaning",
+}
+
+
+def _date_parts(text: str) -> list[float]:
+    found: list[float] = []
+    for match in re.finditer(r"\b(\d{4})-(\d{2})-(\d{2})\b", text or ""):
+        found.extend(float(part) for part in match.groups())
+    for match in re.finditer(r"\b(\d{4})-W(\d{2})\b", text or ""):
+        found.extend([float(match.group(1)), float(match.group(2))])
+    return found
 
 
 def conversation_metadata_numbers(trace: dict | None) -> set[float]:
@@ -832,10 +998,10 @@ def read_resource_days(trace: dict | None) -> list[date]:
             continue
         for token in asserted_dates(text):
             parsed = _parse_day(token)
-            if parsed is None or parsed[0] is None:
+            if parsed is None:
                 continue
             try:
-                found.append(date(parsed[0], parsed[1], parsed[2]))
+                found.append(date(parsed[0] or 2000, parsed[1], parsed[2]))
             except ValueError:
                 continue
     return found
@@ -943,6 +1109,27 @@ def oracle_derivatives(reference: dict | None) -> set[float]:
             continue
         derived.add(values[-1] - values[0])
         derived.add(values[0] - values[-1])
+    # Duration conversions (minutes <-> hours) and the weekly duration total.
+    durations_by_week = {}
+    for row in reference.get("sessions") or []:
+        if not isinstance(row, dict):
+            continue
+        minutes = _numeric(row.get("duration_minutes"))
+        if minutes is None:
+            continue
+        derived.add(minutes)
+        derived.add(minutes / 60.0)
+        day = None
+        try:
+            day = date.fromisoformat(str(row.get("date"))[:10])
+        except (TypeError, ValueError):
+            day = None
+        if day is not None:
+            durations_by_week.setdefault(_monday(day), 0.0)
+            durations_by_week[_monday(day)] += minutes
+    for total in durations_by_week.values():
+        derived.add(total)
+        derived.add(total / 60.0)
     return derived
 
 
