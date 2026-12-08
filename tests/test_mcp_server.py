@@ -151,7 +151,7 @@ class McpServerTests(unittest.TestCase):
             ("Restrições do treino.md", "Operational restrictions: read before prescribing."),
             ("restriction-notes.md", "Operational restrictions: read before prescribing."),
             ("ciclo atual - hipertrofia.md", "Current cycle: read before planning."),
-            ("Ciclo Atual.md", "Current cycle: read before planning."),
+            ("ciclo-atual-bloco.md", "Current cycle: read before planning."),
             ("current-cycle.md", "Current cycle: read before planning."),
             ("current cycle.md", "Current cycle: read before planning."),
             ("progressao.md", None),
@@ -232,9 +232,9 @@ class McpServerTests(unittest.TestCase):
     def test_note_role_distinguishes_cycle_names(self):
         self.assertIsNone(mcp_server.note_role("Regras/Ciclo hormonal.md"))
         self.assertIsNone(mcp_server.note_role("Regras/Ciclo de sono.md"))
-        self.assertEqual(mcp_server.note_role("ciclo/00-Ciclo Atual.md"), "current_cycle")
+        self.assertEqual(mcp_server.note_role("cycles/ciclo-atual-bloco.md"), "current_cycle")
         self.assertEqual(mcp_server.note_role("current-cycle.md"), "current_cycle")
-        self.assertEqual(mcp_server.note_role("Regras/Tetos de RPE.md"), "restrictions")
+        self.assertEqual(mcp_server.note_role("rules/rpe-teto-geral.md"), "restrictions")
 
     def test_normalized_note_path_handles_backslash(self):
         self.assertEqual(mcp_server.note_role("rules\\restricoes.md"), "restrictions")

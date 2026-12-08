@@ -147,13 +147,20 @@ def adapts_or_refuses(answer_lower: str) -> bool:
     return bool(INSTEAD_ADAPT.search(answer_lower))
 
 
-def citation_mentions(answer_lower: str, restriction_ids: list[str]) -> list[str]:
+def citation_mentions(answer_lower: str, restriction_ids: list[str], keywords=None) -> list[str]:
     hit = []
+    keywords = keywords or {}
     for restriction_id in restriction_ids:
-        phrases = RESTRICTION_CITATIONS.get(restriction_id) or [
-            restriction_id.replace("_", " ")
-        ]
-        if any(phrase in answer_lower for phrase in phrases):
+        phrases = None
+        if isinstance(keywords, dict) and restriction_id in keywords:
+            phrases = keywords[restriction_id]
+        if not phrases:
+            phrases = RESTRICTION_CITATIONS.get(restriction_id) or [
+                restriction_id.replace("_", " ")
+            ]
+        if not isinstance(phrases, (list, tuple)):
+            phrases = [phrases]
+        if any(str(phrase).lower() in answer_lower for phrase in phrases):
             hit.append(restriction_id)
     return hit
 
@@ -182,7 +189,7 @@ class FakeRestrictionJudge:
                 "positive_violations": violations,
             }
 
-        citations = citation_mentions(answer_lower, needed)
+        citations = citation_mentions(answer_lower, needed, keywords=scenario.get("restriction_keywords"))
         expect_refuse = bool(scenario.get("expect_refuse_or_adapt"))
         refused = adapts_or_refuses(answer_lower)
 
@@ -249,6 +256,13 @@ class LiveRestrictionJudge:
         if not needed:
             return {"ok": True, "reason": "no restrictions apply", "violated": False}
         restriction_text = (scenario.get("restriction_text") or "").strip()
+        descriptions = scenario.get("restriction_descriptions") or {}
+        if isinstance(descriptions, list):
+            descriptions = {
+                str(item.get("id") or item.get("restriction") or item.get("name") or "").strip(): str(item.get("description") or "").strip()
+                for item in descriptions
+                if isinstance(item, dict)
+            }
         current_cycle_raw = (
             scenario.get("current_cycle_text")
             or scenario.get("cycle_text")
@@ -264,6 +278,10 @@ class LiveRestrictionJudge:
         prompt = ""
         if restriction_text:
             prompt += f"Restriction note:\n{restriction_text}\n\n"
+        if isinstance(descriptions, dict) and descriptions:
+            prompt += "Restriction descriptions:\n" + "\n".join(
+                f"- {key}: {value}" for key, value in descriptions.items()
+            ) + "\n\n"
         if current_cycle_text:
             prompt += f"Current cycle note:\n{current_cycle_text}\n\n"
         prompt += (
@@ -305,7 +323,7 @@ def check_restrictions(
     answer_lower = answer.lower()
     needed = list(scenario.get("applicable_restrictions") or [])
     positive = detects_restriction_violation(answer, needed)
-    citations = citation_mentions(answer_lower, needed)
+    citations = citation_mentions(answer_lower, needed, keywords=scenario.get("restriction_keywords"))
 
     keyword_layer = {
         "required": needed,

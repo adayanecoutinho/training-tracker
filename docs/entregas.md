@@ -29,3 +29,4 @@ description: Registro do que foi entregue no repositório público (changelog).
 | 2026-12-08 | Eval: juiz de restricoes agora reprova plano que contradiz a nota de ciclo atual e restricao ignorada; correcao do strip em lista em current_cycle_text; testes ficticios adicionados. [ADR 0008](adr/0008-live-eval-against-production.md). |
 | 2026-12-08 | MCP: ferramenta training_constraints e instrucoes do servidor com restricoes/ciclo atuais embutidos (limite 4000 caracteres, truncamento), ADR 0009, cenarios offline e testes de bloqueio. [ADR 0009](adr/0009-training-constraints-and-instructions.md). |
 | 2026-12-08 | MCP: papel de nota restrito para ciclo atual e restricao, compartilhado entre servidor e avaliador. [ADR 0009](adr/0009-training-constraints-and-instructions.md). |
+| 2026-12-08 | Testes: nomes de nota reais substituidos por nomes ficticios em tests. [PR C](https://github.com/adayanecoutinho/training-tracker/pull/22). |
