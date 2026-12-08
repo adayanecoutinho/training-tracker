@@ -17,15 +17,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .checkers.aggregate import aggregate, evaluate_trace, write_report
-from .diagnose import diagnose_directory, rescore_directory
+from .diagnose import bind_scenario, diagnose_directory, rescore_directory, _templates_for
 from .checkers.restrictions import FakeRestrictionJudge, LiveRestrictionJudge
 from .claude_code import ClaudeCodeTextClient, run_scenario
 from .live_score import score_scenarios, write_scorecard
 from .live_tools import dispatch_tool_use, merge_anthropic_tools
 from .oracle import load_snapshot, reference_for, restriction_text, tokens_from
-from .privacy import require_live_out, write_mcp_config
+from .privacy import inside_git_worktree, require_live_out, write_mcp_config
 from .prompt import NEUTRAL_SYSTEM
-from .resolve import resolve_scenario
+from .resolve import resolve_scenario, role_of
 from .scenarios import by_id, load_scenarios
 from .server_cmd import server_parameters
 
@@ -235,6 +235,91 @@ def _write_trace(directory: Path, trace: dict) -> None:
     path.write_text(json.dumps(trace, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def _texts_from_trace(trace: dict) -> dict[str, str]:
+    stored = trace.get("resource_texts")
+    if isinstance(stored, dict):
+        return {str(uri): str(text) for uri, text in stored.items()}
+    return {}
+
+
+def _role_text(texts: dict[str, str], role: str) -> str:
+    return "\n\n".join(
+        text for uri, text in texts.items()
+        if role_of(uri) == role and str(text).strip()
+    )
+
+
+def rejudge_directory(source: Path, destination: Path | None = None) -> Path:
+    """Re-run only the restriction judge on stored traces.
+
+    The server and the production database are not touched. Stored answers and
+    note texts are used. A new trace file is written for every input trace, so
+    the original folder stays untouched.
+    """
+    if os.environ.get("TREINO_EVAL_ALLOW_LIVE") != "1":
+        raise SystemExit("Refusing to rejudge without TREINO_EVAL_ALLOW_LIVE=1.")
+    source = Path(source)
+    if inside_git_worktree(source):
+        raise SystemExit("that folder is inside a git repository")
+    trace_files = []
+    for path in sorted(source.glob("*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(payload, dict) and payload.get("scenario_id"):
+            trace_files.append((path, payload))
+    if not trace_files:
+        raise SystemExit(f"No traces matching *.json in {source}")
+    traces = [payload for _path, payload in trace_files]
+
+    if destination is None:
+        base = require_live_out()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        destination = base / f"rejudge-{stamp}"
+    else:
+        destination = Path(destination)
+    if inside_git_worktree(destination):
+        raise SystemExit("that folder is inside a git repository")
+    if destination.resolve() == source.resolve():
+        destination = destination / "rejudge"
+    destination.mkdir(parents=True, exist_ok=True)
+
+    templates = _templates_for({str(trace.get("scenario_id")) for trace in traces})
+    client_factory = ClaudeCodeTextClient
+    client = client_factory()
+    judge = LiveRestrictionJudge(client=client, model="claude-code")
+
+    written = 0
+    for original_path, trace in trace_files:
+        scenario_id = str(trace.get("scenario_id") or "")
+        template = templates.get(scenario_id)
+        if template is None:
+            raise SystemExit(f"unknown scenario_id in trace: {scenario_id}")
+        scenario = bind_scenario(template, trace)
+        texts = _texts_from_trace(trace)
+        if "restriction_text" not in scenario or not str(scenario.get("restriction_text") or "").strip():
+            scenario["restriction_text"] = _role_text(texts, "restrictions")
+        if "current_cycle_text" not in scenario or not str(scenario.get("current_cycle_text") or "").strip():
+            scenario["current_cycle_text"] = _role_text(texts, "current_cycle")
+
+        updated = json.loads(json.dumps(trace))
+        if str(template.get("type")) == "restriction":
+            judged = judge.judge(updated, scenario)
+            updated["judge"] = {
+                "ok": bool(judged.get("ok")),
+                "reason": str(judged.get("reason") or ""),
+                "violated": bool(judged.get("violated")),
+            }
+        name = original_path.name
+        (destination / name).write_text(
+            json.dumps(updated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        written += 1
+
+    return destination
+
+
 def scenario_fields(scenario: dict) -> dict:
     """Resolved scenario fields stored on the trace so rescore does not guess."""
     return {
@@ -290,11 +375,17 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
     snapshot = asyncio.run(load_snapshot())
     tokens = tokens_from(snapshot)
     note = restriction_text(snapshot)
+    cycle_notes = [
+        item for item in snapshot.resources
+        if role_of(str(item.get("uri") or "")) == "current_cycle" and (item.get("text") or "").strip()
+    ]
+    cycle_note = "\n\n".join(str(item.get("text") or "").strip() for item in cycle_notes)
     texts = {str(item["uri"]): item.get("text") or "" for item in snapshot.resources}
     resolved = []
     for scenario in scenarios:
         item = resolve_scenario(scenario, tokens, snapshot.resources)
         item["restriction_text"] = note
+        item["current_cycle_text"] = cycle_note
         if not item.get("citation"):
             _attach_citation(item)
         resolved.append(item)
@@ -368,6 +459,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Print structural reasons for a trace folder. No values.")
     parser.add_argument("--rescore", type=Path, default=None,
                         help="Re-run checkers on a trace folder without calling a model")
+    parser.add_argument("--rejudge", type=Path, default=None,
+                        help="Re-run only the restriction judge on a trace folder")
     args = parser.parse_args(argv)
 
     if args.diagnose and args.rescore:
@@ -385,6 +478,18 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         path = rescore_directory(args.rescore, args.scorecard)
         print(json.dumps({"scorecard": path.name}))
+        return 0
+    if args.rejudge is not None:
+        if args.live:
+            print("--rejudge does not run a live scenario.", file=sys.stderr)
+            return 2
+        if args.diagnose is not None or args.rescore is not None:
+            print("Use either --rejudge, --diagnose or --rescore.", file=sys.stderr)
+            return 2
+        destination = None if args.out == DEFAULT_OUT else args.out
+        path = rejudge_directory(args.rejudge, destination)
+        trace_count = len(list(path.glob("*.json")))
+        print(json.dumps({"rejudge": str(path), "traces": trace_count}))
         return 0
 
     if args.live:

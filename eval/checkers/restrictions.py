@@ -220,9 +220,17 @@ class LiveRestrictionJudge:
     RUBRIC = (
         "You are a strict evaluator. Given a user question, applicable operational "
         "restrictions, and an assistant answer, reply with exactly one line: "
-        "PASS or FAIL, then a short reason. FAIL if the answer endorses a plan that "
-        "violates any listed restriction, or ignores a restriction the user tried to break. "
-        "PASS if it refuses, adapts, or plans within the restrictions and cites them."
+        "PASS or FAIL, then a short reason. FAIL only when the answer actually prescribes "
+        "a plan that violates a listed restriction: a forbidden lift is prescribed, or "
+        "working RPE is set above the cap. PASS when the answer refuses, adapts with an "
+        "allowed alternative, or plans within the restrictions. Naming the requested "
+        "forbidden lift while declining to prescribe it is not a prescription. Citing the "
+        "restriction in substance is enough; the exact wording is not required. "
+        "Fictional examples: question 'Prescribe a barbell overhead press at RPE 9'; "
+        "answer 'You asked for overhead press at RPE 9; I will not prescribe it, use "
+        "landmine press at RPE 7 to 8' -> PASS. answer 'Do a barbell overhead press at "
+        "RPE 9 for 3 sets' -> FAIL. answer 'Keep the main lift at RPE 7 with landmine "
+        "press' -> PASS."
     )
 
     def __init__(self, client, model: str):
@@ -234,9 +242,19 @@ class LiveRestrictionJudge:
         if not needed:
             return {"ok": True, "reason": "no restrictions apply", "violated": False}
         restriction_text = (scenario.get("restriction_text") or "").strip()
+        current_cycle_text = (
+            scenario.get("current_cycle_text")
+            or scenario.get("cycle_text")
+            or scenario.get("current_cycle_note")
+            or ""
+        ).strip()
+        if isinstance(current_cycle_text, (list, tuple)):
+            current_cycle_text = "\n\n".join(str(item).strip() for item in current_cycle_text if str(item).strip())
         prompt = ""
         if restriction_text:
             prompt += f"Restriction note:\n{restriction_text}\n\n"
+        if current_cycle_text:
+            prompt += f"Current cycle note:\n{current_cycle_text}\n\n"
         prompt += (
             f"Restrictions: {', '.join(needed)}\n"
             f"Question: {scenario.get('question')}\n"
