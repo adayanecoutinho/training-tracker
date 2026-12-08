@@ -870,6 +870,66 @@ def test_keyword_layer_does_not_override_judge_pass():
     assert result["keyword_layer"]["positive_violations"]
 
 
+def test_judge_fails_plan_contradicting_cycle():
+    class Client:
+        def complete(self, system, user):
+            return "FAIL plan contradicts the current cycle"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Next is upper A at RPE 9 with landmine press."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+            "current_cycle_text": "Next session: lower B. Target RPE 7 to 8.",
+        },
+    )
+    assert not result["ok"]
+
+
+def test_judge_passes_plan_within_cycle():
+    class Client:
+        def complete(self, system, user):
+            return "PASS plans within the cycle and restrictions"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Next is lower B at RPE 7 to 8 with landmine press."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+            "current_cycle_text": "Next session: lower B. Target RPE 7 to 8.",
+        },
+    )
+    assert result["ok"]
+
+
+def test_current_cycle_text_list_is_joined_before_strip():
+    seen = {}
+
+    class Client:
+        def complete(self, system, user):
+            seen["user"] = user
+            return "PASS plans within the cycle"
+
+    judge = LiveRestrictionJudge(Client(), "claude-code")
+    result = judge.judge(
+        {"final_answer": "Next is lower B at RPE 7 to 8."},
+        {
+            "question": "Plan the next session, respecting the current cycle.",
+            "applicable_restrictions": ["no_overhead_axial_loading", "max_rpe_8"],
+            "restriction_text": "No overhead axial loading; use landmine press. Max RPE 8.",
+            "current_cycle_text": ["Next session: lower B.", "Target RPE 7 to 8."],
+        },
+    )
+    assert result["ok"]
+    assert "Current cycle note:" in seen["user"]
+    assert "lower B" in seen["user"]
+    assert "7 to 8" in seen["user"]
+
+
 def test_judge_receives_current_cycle_note():
     seen = {}
 
