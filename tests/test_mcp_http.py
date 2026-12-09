@@ -34,6 +34,16 @@ VECTOR_HEADER = (
     "IjoiZXhhbXBsZS1qdGktMSIsIm1ldGhvZCI6InRvb2xzL2xpc3QifQ."
     "1YjTd0AF3zyWehFI2dcxdNXW41XfWIgkSkWEv6HRcH0"
 )
+# Os mesmos campos como o gateway os serializa (chaves ordenadas): segundo vetor do ADR 0012.
+SORTED_VECTOR_PAYLOAD = (b'{"aud":"training","exp":1800000060,"iat":1800000000,"iss":"mcp-gateway",'
+                         b'"jti":"example-jti-1","method":"tools/list","scopes":["training:read"],'
+                         b'"sub":"example-client","v":1}')
+SORTED_VECTOR_HEADER = (
+    "eyJhdWQiOiJ0cmFpbmluZyIsImV4cCI6MTgwMDAwMDA2MCwiaWF0IjoxODAwMDAwMDAwLCJpc3MiOiJtY3AtZ2F0"
+    "ZXdheSIsImp0aSI6ImV4YW1wbGUtanRpLTEiLCJtZXRob2QiOiJ0b29scy9saXN0Iiwic2NvcGVzIjpbInRyYWlu"
+    "aW5nOnJlYWQiXSwic3ViIjoiZXhhbXBsZS1jbGllbnQiLCJ2IjoxfQ."
+    "JhwrALVdcf5cO3h7kuEolZNiF1_SGKO8rdsTQtpon-k"
+)
 
 
 def assertion(method, name=None, key=KEY, jti="jti-1", **overrides):
@@ -44,7 +54,9 @@ def assertion(method, name=None, key=KEY, jti="jti-1", **overrides):
         payload["name"] = name
     payload.update(overrides)
     payload = {k: v for k, v in payload.items() if v is not None}
-    return mcp_identity.sign(key, json.dumps(payload, separators=(",", ":")).encode())
+    # Mesma serialização do gateway: JSON compacto com chaves ordenadas.
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+    return mcp_identity.sign(key, raw)
 
 
 class FakeConn:
@@ -78,6 +90,20 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(mcp_identity.sign(KEY, VECTOR_PAYLOAD), VECTOR_HEADER)
         payload = self.verifier().verify(VECTOR_HEADER, "tools/list", None)
         self.assertEqual(payload["sub"], "example-client")
+
+    def test_sorted_keys_vector_matches_gateway_serialization(self):
+        fields = json.loads(SORTED_VECTOR_PAYLOAD)
+        self.assertEqual(json.dumps(fields, separators=(",", ":"), sort_keys=True).encode(),
+                         SORTED_VECTOR_PAYLOAD)
+        self.assertEqual(mcp_identity.sign(KEY, SORTED_VECTOR_PAYLOAD), SORTED_VECTOR_HEADER)
+        self.verifier().verify(SORTED_VECTOR_HEADER, "tools/list", None)
+
+    def test_mcp_name_header_decodes_the_sdk_sentinel(self):
+        decode = mcp_identity.decode_header_value
+        self.assertEqual(decode("list_exercises"), "list_exercises")
+        self.assertEqual(decode("=?base64?bm90ZXM6Ly9tZXRob2RvbG9neS9Sw6l2aXPDo28ubWQ=?="),
+                         "notes://methodology/Révisão.md")
+        self.assertIsNone(decode("=?base64?not base64?="))
 
     def test_failures_have_fixed_codes(self):
         self.assertEqual(self.code(None), ("identity.missing", 401))
@@ -172,6 +198,24 @@ class HttpTransportTests(unittest.TestCase):
         uris = [item["uri"] for item in response.json()["result"]["resources"]]
         self.assertTrue(uris)
         self.assertTrue(all(uri.startswith("notes://methodology/") for uri in uris))
+
+    def test_any_method_matching_its_assertion_passes_including_discover(self):
+        # Na partida, o gateway descobre o backend com sub mcp-gateway.
+        header = assertion("server/discover", sub="mcp-gateway")
+        response = self.post(self.rpc("server/discover", {}), header,
+                             extra={"X-Request-Id": "fictional-request-id"})
+        self.assertEqual(response.status_code, 200)
+        header = assertion("server/discover", jti="other", sub="mcp-gateway")
+        response = self.post(self.rpc("tools/list"), header)
+        self.assertEqual(response.json(), {"error": "identity.wrong_call"})
+
+    def test_mcp_name_header_in_sdk_sentinel_form_is_accepted(self):
+        params = {"name": "list_exercises"}
+        encoded = "=?base64?bGlzdF9leGVyY2lzZXM=?="  # "list_exercises"
+        response = self.post(self.rpc("tools/call", params),
+                             assertion("tools/call", "list_exercises"),
+                             extra={"Mcp-Method": "tools/call", "Mcp-Name": encoded})
+        self.assertEqual(response.status_code, 200)
 
     def test_assertion_is_bound_to_the_tool_called(self):
         params = {"name": "session_summary", "arguments": {"weeks": 4}}

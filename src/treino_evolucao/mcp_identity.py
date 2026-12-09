@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 
@@ -190,6 +191,27 @@ def call_target(body):
     return method, name
 
 
+_B64_SENTINEL = re.compile(r"^=\?base64\?(?P<payload>.*)\?=$")
+
+
+def decode_header_value(value):
+    """Valor de `Mcp-Name` como o SDK o codifica: literal, ou `=?base64?...?=` em UTF-8.
+
+    Sentinela malformada vira None, para nunca casar com um nome por acaso.
+    """
+    match = _B64_SENTINEL.fullmatch(value)
+    if match is None:
+        return value
+    payload = match.group("payload")
+    try:
+        decoded = base64.b64decode(payload, validate=True)
+        if base64.b64encode(decoded).decode("ascii") != payload:
+            return None
+        return decoded.decode("utf-8")
+    except (binascii.Error, ValueError):
+        return None
+
+
 async def _send_json(send, status, body):
     data = json.dumps(body).encode("utf-8")
     await send({"type": "http.response.start", "status": status,
@@ -229,7 +251,7 @@ class IdentityMiddleware:
             # Com os cabeçalhos da revisão 2026-07-28, eles também precisam bater.
             if "mcp-method" in headers and headers["mcp-method"] != method:
                 raise IdentityError("identity.wrong_call")
-            if "mcp-name" in headers and headers["mcp-name"] != name:
+            if "mcp-name" in headers and decode_header_value(headers["mcp-name"]) != name:
                 raise IdentityError("identity.wrong_call")
             self.verifier.verify(headers.get(HEADER), method, name)
         except IdentityError as error:
