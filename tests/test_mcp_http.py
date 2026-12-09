@@ -212,16 +212,21 @@ class HttpTransportTests(unittest.TestCase):
         self.assertEqual(response.status_code, 421)
 
     def test_logs_and_errors_never_carry_the_assertion_or_arguments(self):
-        header = assertion("tools/call", "cycle_state")
         secret_argument = "fictional-argument-value"
         params = {"name": "exercise_progression", "arguments": {"exercise": secret_argument}}
+        accepted = assertion("tools/call", "exercise_progression", jti="accepted")
+        refused = assertion("tools/call", "cycle_state", jti="refused")
         with self.assertLogs(level=logging.DEBUG) as logs:
             logging.getLogger("treino-test").debug("start")
-            response = self.post(self.rpc("tools/call", params), header)
-        text = response.text + "\n".join(logs.output)
-        self.assertNotIn(header, text)
-        self.assertNotIn(header.split(".")[0], text)
-        self.assertNotIn(secret_argument, text)
+            ok = self.post(self.rpc("tools/call", params), accepted)
+            wrong = self.post(self.rpc("tools/call", params), refused)
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(wrong.status_code, 401)
+        logged = "\n".join(logs.output)
+        for header in (accepted, refused):
+            self.assertNotIn(header.split(".")[0], logged + wrong.text)
+            self.assertNotIn(header.split(".")[1], logged + ok.text + wrong.text)
+        self.assertNotIn(secret_argument, logged + wrong.text)
 
 
 @unittest.skipIf(TestClient is None, "SDK mcp ou httpx ausente (pip install -e .[mcp,eval])")
