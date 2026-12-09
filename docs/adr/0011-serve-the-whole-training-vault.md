@@ -13,7 +13,7 @@ The owner already plans and adjusts her training in a chat that reads the whole 
 ## Decision
 
 1. **Every `.md` file under `TREINO_NOTES_DIR` is a resource.** Excluded: any path part that starts with a dot (`.obsidian`, `.claude`, `.git`, `.trash`), non-Markdown files, symlinks whose resolved path leaves the root or lands in a hidden folder, and files over 1 MiB. Symlinked folders are not walked. `read_raw` re-checks the resolved path. `TREINO_NOTES_ALLOW` and the deny list are removed; the variable is ignored if set.
-2. **Roles stay narrow.** `note_role` is unchanged, except that notes under an archive, inbox or logs folder never get a role. An old copy of the restrictions or of the current cycle cannot become a rule in force or compete with the current-cycle block.
+2. **Roles stay narrow.** `note_role` is unchanged, except that notes under an archive or inbox folder never get a role, and notes under a logs folder can only be the current cycle (revision below). An old copy of the restrictions or of the current cycle cannot become a rule in force or compete with the current-cycle block.
 3. **The cycle block is stripped from every served note**, not only the current one, so an archived cycle cannot leak routine ids (ADR 0010).
 4. **The cycle note comes from the same root.** It is found by name ("ciclo atual" or "current cycle") anywhere outside archive, inbox and logs. A separate mount at `ciclo/` keeps working, but must be removed once the root is the whole vault, or two current-cycle notes with a block give `invalid_block`.
 5. **Descriptions follow the folder, without a rule tone.** Methodology and routines: what the person follows. Scientific background: for reference. Archive: past cycles and earlier consultations. Logs: records and lessons. Inbox: drafts. Only restrictions and RPE ceilings say "read before prescribing; not negotiable".
@@ -32,3 +32,7 @@ The owner already plans and adjusts her training in a chat that reads the whole 
 - Risk: a note outside the archive whose name contains `restric`, `teto` with `rpe`, or `ciclo atual` gets that role. The startup line prints how many notes have each role, so a surprise is visible.
 - Risk: the VPS copy may keep notes deleted at the origin if the sync does not delete. Those would now be served.
 - ADR 0009's "what never enters" list and ADR 0006's "rules, restrictions and current cycle" scope are replaced by this ADR. The `notes://methodology/` URI prefix is kept so clients and the eval role map do not break.
+
+## Revision 2026-12-09: the current-cycle note in a logs folder
+
+In the vault, the current-cycle note lives in a logs folder. With logs treated like the archive, the server found no current-cycle note and `cycle_state` returned `not_configured`. Notes under a logs folder now keep the current-cycle role and never get the restrictions role. The folder that decides is still the first one that matches, so a copy under an archive folder, even inside a logs subfolder, has no role. Two current-cycle notes with a block outside archive and inbox still return `invalid_block`.

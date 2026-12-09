@@ -326,14 +326,18 @@ def build_server(connect=None, notes=None, today=None):
     return server
 
 
+def startup_line(notes):
+    """Linha de início com só contagens: nada de caminhos, nomes de nota ou URLs."""
+    roles = [note_role(note.relative) for note in notes]
+    return (f"training-tracker MCP {__version__}: stdio, read-only, {len(notes)} notes "
+            f"({roles.count('restrictions')} restrictions, "
+            f"{roles.count('current_cycle')} current cycle)")
+
+
 def main(argv=None):
     notes = mcp_notes.allowed_notes()
     server = build_server(notes=notes)
-    roles = [note_role(note.relative) for note in notes]
-    # Só contagens em stderr: nada de caminhos, nomes de nota ou URLs.
-    print(f"training-tracker MCP {__version__}: stdio, read-only, {len(notes)} notes "
-          f"({roles.count('restrictions')} restrictions, "
-          f"{roles.count('current_cycle')} current cycle)", file=sys.stderr)
+    print(startup_line(notes), file=sys.stderr)
     server.run("stdio")
     return 0
 

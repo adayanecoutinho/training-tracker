@@ -22,7 +22,9 @@ DEFAULT_DIR = ROOT / "examples" / "notes"
 MAX_BYTES = 1024 * 1024
 URI_PREFIX = "notes://methodology/"
 # Pastas de histórico e rascunho: servidas, mas nunca dão papel de restrição ou ciclo.
-NO_ROLE_AREAS = ("archive", "inbox", "logs")
+NO_ROLE_AREAS = ("archive", "inbox")
+# Em logs, só o papel de ciclo atual: a nota vigente do ciclo pode morar numa pasta de logs.
+CYCLE_ONLY_AREAS = ("logs",)
 
 
 @dataclass(frozen=True)
@@ -128,13 +130,17 @@ def _normalized_note_path(relative):
 def note_role(relative):
     """Papel da nota (restrictions/current_cycle) a partir do caminho, ou None.
 
-    Notas em arquivo, inbox e logs nunca têm papel: uma cópia antiga das restrições
-    ou do ciclo não vira regra vigente.
+    Notas em arquivo e inbox nunca têm papel: uma cópia antiga das restrições ou do
+    ciclo não vira regra vigente. Em logs, só a nota do ciclo atual tem papel; um log
+    com "restric" no nome não vira restrição. A área vem da primeira pasta que casa,
+    então "98-Arquivo/Logs/..." é arquivo.
     """
-    if note_area(relative) in NO_ROLE_AREAS:
+    area = note_area(relative)
+    if area in NO_ROLE_AREAS:
         return None
     normalized = _normalized_note_path(relative)
-    if "restric" in normalized or ("teto" in normalized and "rpe" in normalized):
+    if area not in CYCLE_ONLY_AREAS and (
+            "restric" in normalized or ("teto" in normalized and "rpe" in normalized)):
         return "restrictions"
     if "current cycle" in normalized or "ciclo atual" in normalized:
         return "current_cycle"

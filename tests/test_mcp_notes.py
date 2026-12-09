@@ -119,10 +119,17 @@ class VaultNotesTests(unittest.TestCase):
         for relative, expected in cases.items():
             self.assertEqual(mcp_notes.note_area(relative), expected, relative)
 
-    def test_archive_inbox_and_logs_never_take_a_role(self):
+    def test_archive_and_inbox_never_take_a_role(self):
         for relative in ("98-Arquivo/restricoes antigas.md", "archive/ciclo atual.md",
-                         "_inbox/teto de rpe.md", "Logs/current-cycle.md"):
+                         "_inbox/teto de rpe.md", "98-Arquivo/Logs/ciclo atual.md"):
             self.assertIsNone(mcp_notes.note_role(relative), relative)
+
+    def test_logs_keep_only_the_current_cycle_role(self):
+        self.assertEqual(mcp_notes.note_role("Logs/current-cycle.md"), "current_cycle")
+        self.assertEqual(mcp_notes.note_role("04-Logs e Aprendizados/00-Ciclo Atual.md"),
+                         "current_cycle")
+        self.assertIsNone(mcp_notes.note_role("Logs/restricoes revisadas.md"))
+        self.assertIsNone(mcp_notes.note_role("Logs/teto de rpe.md"))
         self.assertEqual(mcp_notes.note_role("normas/restricoes ficticias.md"), "restrictions")
         self.assertEqual(mcp_notes.note_role("ciclo/ciclo atual ficticio.md"), "current_cycle")
         self.assertEqual(mcp_notes.note_role("pasta/ciclo-atual.md"), "current_cycle")
