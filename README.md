@@ -76,7 +76,7 @@ The code lives in the `src/treino_evolucao/` package. During the transition the 
 
 ## Read-only MCP server
 
-`treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. It speaks stdio only: it opens no port, and a client reaches it by running it over SSH. There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
+`treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. By default it speaks stdio: it opens no port, and a client reaches it by running it over SSH. `treino mcp --http` adds an internal HTTP transport for the gateway only (below). There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
 
 - **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises` (with `limit`, like the other tools). Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text. The `treino_mcp` role has column-level `SELECT` on those same columns only.
 - **Cycle state** ([ADR 0010](docs/adr/0010-computed-cycle-state.md)): `cycle_state`, also returned inside `training_constraints`, computes the last and next routine and the mesocycle week from the Hevy `routine_id` of each workout and a flat front matter block in the current-cycle note. It returns routine letters only; the block is removed from the served note.
@@ -110,6 +110,20 @@ On the host that runs the database, keep `TREINO_MCP_DATABASE_URL` and `TREINO_N
 ```
 
 `training-host` and `/opt/training-tracker` are placeholders. To limit the key to this one command, prefix it in the host's `authorized_keys` with `command="/opt/training-tracker/.venv/bin/treino mcp",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.
+
+### Behind the gateway (internal HTTP)
+
+`treino mcp --http` serves the same tools and notes over stateless Streamable HTTP at `/mcp`, for the MCP gateway on an internal network only ([ADR 0012](docs/adr/0012-internal-http-with-gateway-assertion.md)). Every request needs the gateway's signed `X-Gateway-Assertion` header; without the key the server does not start. Never publish this port to the internet.
+
+```bash
+export TREINO_GATEWAY_HMAC_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"  # same value in the gateway
+export TREINO_MCP_HTTP_HOST=0.0.0.0                 # inside a container; default 127.0.0.1
+export TREINO_MCP_HTTP_PORT=8000                    # default 8000
+export TREINO_MCP_ALLOWED_HOSTS=treino-mcp:8000     # Host values the gateway sends
+treino mcp --http
+```
+
+`TREINO_GATEWAY_HMAC_KEY_PREVIOUS` accepts the old key during a rotation. A POST to `/mcp` without the header answers 401, which is enough for a healthcheck.
 
 ## Eval: any chat with the MCP
 
