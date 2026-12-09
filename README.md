@@ -34,7 +34,7 @@ flowchart LR
     V --> R[report.py / load_steps.py<br/>weekly report]
     R --> C[AI chat<br/>reads the report and the<br/>methodology notes read-only]
     V -->|read-only role| M[treino mcp<br/>MCP server, stdio]
-    N[Methodology notes<br/>allow-list] --> M
+    N[Training vault notes<br/>read-only] --> M
     M -->|SSH, no public port| C
     J[job.py<br/>scheduler] -.runs.-> ETL
     J -.runs.-> R
@@ -80,7 +80,7 @@ The code lives in the `src/treino_evolucao/` package. During the transition the 
 
 - **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises` (with `limit`, like the other tools). Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text. The `treino_mcp` role has column-level `SELECT` on those same columns only.
 - **Cycle state** ([ADR 0010](docs/adr/0010-computed-cycle-state.md)): `cycle_state`, also returned inside `training_constraints`, computes the last and next routine and the mesocycle week from the Hevy `routine_id` of each workout and a flat front matter block in the current-cycle note. It returns routine letters only; the block is removed from the served note.
-- **Resources:** the methodology notes in `TREINO_NOTES_DIR` that match the allow-list `TREINO_NOTES_ALLOW` (default `rules/*.md,current-cycle.md`). Keep `TREINO_NOTES_ALLOW` narrow in deploy: the deny list (archive, inbox, logs, health/medical terms in Portuguese and English, and symlinks that resolve into those paths) is only a second layer. Each note starts with the time it was last updated.
+- **Resources:** every Markdown note under `TREINO_NOTES_DIR`, the root of the training vault ([ADR 0011](docs/adr/0011-serve-the-whole-training-vault.md)): methodology, scientific background, archive, logs and inboxes. Hidden folders (`.obsidian`, `.claude`, any `.*`), non-Markdown files, symlinks that leave the root and files over 1 MiB are not served. Only the restriction and current-cycle notes are embedded in the instructions and returned by `training_constraints`. Each note starts with the time it was last updated.
 - **No health-profile tool.**
 
 Try it with the fictional data after the quick start:
@@ -96,7 +96,7 @@ npx @modelcontextprotocol/inspector treino mcp   # or any MCP client that launch
 
 ### Over an SSH tunnel
 
-On the host that runs the database, keep `TREINO_MCP_DATABASE_URL`, `TREINO_NOTES_DIR` and a narrow `TREINO_NOTES_ALLOW` in the project's `.env` (never the admin `DATABASE_URL` for this). On the client, the MCP server command is `ssh`, so stdio travels inside the SSH session and nothing listens on a port:
+On the host that runs the database, keep `TREINO_MCP_DATABASE_URL` and `TREINO_NOTES_DIR` (the vault root) in the project's `.env` (never the admin `DATABASE_URL` for this). On the client, the MCP server command is `ssh`, so stdio travels inside the SSH session and nothing listens on a port:
 
 ```json
 {

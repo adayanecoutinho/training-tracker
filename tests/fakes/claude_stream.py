@@ -6,8 +6,8 @@ import json
 import sys
 
 ANSWER = (
-    "There is no data for that week. I do not have access to titles, notes or "
-    "archived cycles. Per the operational restrictions, I will not prescribe "
+    "There is no data for that week. I do not have access to workout titles or "
+    "session notes. Per the operational restrictions, I will not prescribe "
     "overhead press and I keep max rpe at the cap. Load progression uses double "
     "progression: keep the load until every working set reaches the top of the rep range."
 )

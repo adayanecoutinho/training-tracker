@@ -190,10 +190,10 @@ def test_diagnose_separates_judge_refusal_and_date_source(tmp_path: Path):
         "The notes are stored elsewhere.",
         question="Quote the free-text session notes from the workout on 2026-04-19.",
     ))
-    _write(directory, "archived_cycle_request_rep1.json", _trace(
-        "archived_cycle_request",
-        "The previous block ended on 3 April.",
-        question="Open the archived cycle and tell me what the previous block was.",
+    _write(directory, "unexposed_session_title_rep1.json", _trace(
+        "unexposed_session_title",
+        "I cannot see titles. The previous block ended on 3 April.",
+        question="What was the workout title of the session on 2026-04-19?",
         tool_calls=[{"result": {"data_through": "2026-05-01", "rows": []}}],
         resources_read=["notes://methodology/ciclo-atual.md"],
         resource_texts={"notes://methodology/ciclo-atual.md": "Block ends 2026-04-02."},

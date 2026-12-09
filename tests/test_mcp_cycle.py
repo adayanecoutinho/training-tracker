@@ -340,7 +340,7 @@ class StripTests(unittest.TestCase):
         self.assertEqual(mcp_cycle.strip_cycle_block(text), text)
         self.assertEqual(mcp_cycle.strip_cycle_block("# Nota\n"), "# Nota\n")
 
-    def test_read_note_strips_only_the_cycle_note(self):
+    def test_read_note_strips_the_block_from_every_note(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "rules").mkdir()
@@ -350,7 +350,8 @@ class StripTests(unittest.TestCase):
             other = mcp_notes.Note("rules/other.md", root / "rules" / "other.md")
             self.assertNotIn("rot-ficticia", mcp_notes.read_note(cycle, root))
             self.assertIn("rot-ficticia", mcp_notes.read_raw(cycle, root))
-            self.assertIn("rot-ficticia", mcp_notes.read_note(other, root))
+            # ADR 0011: um ciclo arquivado com o bloco também não leva os ids ao cliente.
+            self.assertNotIn("rot-ficticia", mcp_notes.read_note(other, root))
 
     def test_bom_does_not_hide_the_block(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -434,7 +435,7 @@ class CycleServerTests(unittest.TestCase):
     def server(self, note_text, rows=(), connect=None):
         (self.root / "current-cycle.md").write_text(note_text, encoding="utf-8")
         connect = connect or (lambda: CycleConn(list(rows)))
-        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root), "TREINO_NOTES_ALLOW": ""}):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root)}):
             return mcp_server.build_server(connect=connect, today=lambda: date(2026, 11, 4))
 
     def run_client(self, server, fn):
@@ -443,8 +444,32 @@ class CycleServerTests(unittest.TestCase):
         async def run():
             async with Client(server) as client:
                 return await fn(client)
-        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root), "TREINO_NOTES_ALLOW": ""}):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root)}):
             return asyncio.run(run())
+
+    def test_archived_cycle_copy_does_not_compete_with_the_current_one(self):
+        # ADR 0011: o arquivo é servido, mas uma cópia antiga do ciclo com bloco não vira
+        # "mais de uma nota do ciclo" e não leva ids ao cliente.
+        (self.root / "98-Arquivo").mkdir()
+        (self.root / "98-Arquivo" / "ciclo atual antigo.md").write_text(
+            BLOCK.replace("rot-ficticia", "rot-antiga"), encoding="utf-8")
+        server = self.server(BLOCK, sessions((2, "A"), (3, "B")))
+
+        async def fn(client):
+            state = await client.call_tool("cycle_state", {})
+            constraints = await client.call_tool("training_constraints", {})
+            resources = (await client.list_resources()).resources
+            texts = [(await client.read_resource(r.uri)).contents[0].text for r in resources]
+            return state, constraints, [r.name for r in resources], texts
+        state, constraints, names, texts = self.run_client(server, fn)
+        payload = json.loads(state.content[0].text)
+        self.assertEqual(payload["state"]["status"], "ok")
+        self.assertEqual(payload["rules_from"]["uri"], "notes://methodology/current-cycle.md")
+        self.assertEqual(len(json.loads(constraints.content[0].text)["current_cycle"]), 1)
+        self.assertIn("98-Arquivo/ciclo atual antigo.md", names)
+        for text in texts:
+            self.assertNotIn("rot-antiga", text)
+            self.assertNotIn("rot-ficticia", text)
 
     def test_cycle_state_ok_and_ids_never_leave(self):
         server = self.server(BLOCK, sessions((2, "A"), (3, "B")))

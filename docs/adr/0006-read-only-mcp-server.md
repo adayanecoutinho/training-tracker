@@ -37,3 +37,7 @@ Decision 1 now covers a fifth view, `v_session_routine`, with the opaque Hevy
 `routine_id`. It is still not free text. The role reads the id only to compute
 the cycle state, and the tools return the routine letter, never the id
 ([0010](0010-computed-cycle-state.md)).
+
+## Revision 2026-12-09 (ADR 0011)
+
+The mounted folder is now the whole training vault, not only rules, restrictions and the current cycle. Every Markdown note outside hidden folders is a resource ([0011](0011-serve-the-whole-training-vault.md)).

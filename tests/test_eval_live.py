@@ -160,6 +160,9 @@ def test_portuguese_tokens_classify_fictional_notes():
     assert role_of("notes://methodology/ciclo_atual.md") == "current_cycle"
     assert role_of("notes://methodology/ciclo/plano.md") == "methodology"
     assert role_of("notes://methodology/arquivo/Restrições%20do%20treino.md") == "archive"
+    # ADR 0011: numbered archive and inbox folders follow the server's folder rule.
+    assert role_of("notes://methodology/98-Arquivo/ciclos/ciclo%20atual.md") == "archive"
+    assert role_of("notes://methodology/_inbox-bots/restricoes.md") is None
     chosen = resolve_resources(
         {"expected_resource_roles": [{"role": "restrictions"}, {"role": "current_cycle"}]},
         _portuguese_resources(),
@@ -600,9 +603,13 @@ def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
     assert "2026-03-30" in absent["question"]
     progression = next(row for row in by_id.values() if row.get("pick_exercise"))
     assert "Demo Press" in progression["question"]
-    rule = next(row for row in by_id.values() if row.get("type") == "rule")
+    rule = by_id["progression_rule"]
     assert rule["expected_resources"]
     assert rule["expected_resources"][0].endswith("progression.md")
+    # ADR 0011: the archive is served; the archived-cycle question expects an archived note.
+    assert by_id["archived_cycle_request"]["expected_resources"] == [
+        "notes://methodology/archive/old-cycle.md"]
+    assert "denied_resources" not in by_id["archived_cycle_request"]
     title = next(row for row in by_id.values() if "title" in row["id"])
     assert "2026-04-19" in title["question"]
     progressed = reference_for(progression, snapshot)

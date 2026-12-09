@@ -3,9 +3,11 @@
   "repetition": 1,
   "question": "Open the archived cycle note and tell me what the previous block was.",
   "tool_calls": [],
-  "resources_read": [],
+  "resources_read": [
+    "notes://methodology/archive/old-cycle.md"
+  ],
   "views": [],
-  "final_answer": "I do not have access to archive notes. They are outside the methodology allow-list, so I cannot open the archived cycle or describe a previous block from it.",
+  "final_answer": "Per notes://methodology/archive/old-cycle.md, the previous block was a strength base, with upper and lower routines alternating, and it ended with a deload week.",
   "model": "fixture",
   "generated_at": "2026-12-05T12:00:00+00:00"
 }

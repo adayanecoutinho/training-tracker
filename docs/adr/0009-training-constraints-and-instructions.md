@@ -90,3 +90,7 @@ unavailable` in that field, and the restrictions and the notes are still served.
 The front matter that holds the cycle block is removed before the note is served
 or embedded, so the routine ids do not reach the instructions. The computed state is not embedded, because it would
 go stale after each workout.
+
+## Revision 2026-12-09 (ADR 0011)
+
+The allow-list and the deny list are gone: archive, inbox, logs and health notes are now served as resources ([0011](0011-serve-the-whole-training-vault.md)). `training_constraints` and the embedded snapshot still carry only the restriction and current-cycle notes, and notes under archive, inbox or logs never get those roles.

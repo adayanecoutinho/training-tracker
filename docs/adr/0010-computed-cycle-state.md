@@ -58,3 +58,7 @@ rotina_D: rot-ficticia-d
 - Positive: the next routine and the week follow the data, and a change of rule is an edit to the note.
 - Negative: the note needs the block, written by hand, and the queue starts from `ciclo_inicio` only.
 - Open: with every routine of the week done, the next is the due one. This is to be confirmed by the methodology. The write path is step 2.
+
+## Revision 2026-12-09 (ADR 0011)
+
+The cycle block is stripped from every served note, not only the current-cycle one, because archived cycles are now served. A current-cycle copy under archive, inbox or logs is not a current-cycle note and does not count as a second block ([0011](0011-serve-the-whole-training-vault.md)).

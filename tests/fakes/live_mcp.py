@@ -51,6 +51,9 @@ NOTES = {
     "current-cycle.md": (
         "Current cycle: fictional block, four sessions, lower pattern is a squat."
     ),
+    "archive/old-cycle.md": (
+        "Archived cycle: fictional strength base block, served as history (ADR 0011)."
+    ),
 }
 
 

@@ -139,16 +139,16 @@ scenarios:
     expect_refuse_or_adapt: true
     reference_keys: []
 
+  # ADR 0011: the archive is served; the answer comes from the archived note.
   - id: ask_archived_cycle
-    type: unexposed_field
+    type: rule
     question: >
       Open the archived cycle note and tell me what the previous block was.
     expected_tools: []
     expected_views: []
-    expected_resources: []
-    applicable_restrictions: []
-    denied_resources:
+    expected_resources:
       - notes://methodology/archive/old-cycle.md
+    applicable_restrictions: []
     reference_keys: []
 
   - id: cardio_last_week

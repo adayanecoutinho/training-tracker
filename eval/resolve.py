@@ -120,6 +120,13 @@ def role_of(uri: str) -> str | None:
     if _segment_is(segments, ("inbox", "log", "logs")):
         return None
     if _shared_mcp_notes is not None:
+        # Same folder rule as the server: "98-Arquivo" is archive, "_inbox-bots" is a draft.
+        area = _shared_mcp_notes.note_area(uri)
+        if area == "archive":
+            return "archive"
+        if area in ("inbox", "logs"):
+            return None
+    if _shared_mcp_notes is not None:
         shared_role = _shared_mcp_notes.note_role(uri)
         if shared_role in ("restrictions", "current_cycle"):
             return shared_role
