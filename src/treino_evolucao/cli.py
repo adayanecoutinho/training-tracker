@@ -55,7 +55,9 @@ def build_parser():
     setup = sub.add_parser("setup", help="configuração única de uma fonte")
     setup.add_argument("source", choices=sorted(SETUP))
 
-    sub.add_parser("mcp", help="servidor MCP só leitura em stdio (para túnel SSH; sem porta)")
+    mcp = sub.add_parser("mcp", help="servidor MCP só leitura; stdio por padrão (túnel SSH, sem porta)")
+    mcp.add_argument("--http", action="store_true",
+                     help="Streamable HTTP interno, só atrás do gateway, com asserção assinada (ADR 0012)")
 
     from .job import JOBS  # só stdlib; barato de importar
 
@@ -72,6 +74,8 @@ def dispatch(args):
     if args.command == "job":
         return _module("job").run(args.name)
     if args.command == "mcp":
+        if args.http:
+            return _module("mcp_server").main(http=True)
         return _module("mcp_server").main()
     module = _module(args.module)
     if getattr(args, "with_args", False):

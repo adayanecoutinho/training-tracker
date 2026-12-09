@@ -15,3 +15,4 @@ Short records of the decisions behind the current design. Format: Context / Deci
 | [0009](0009-training-constraints-and-instructions.md) | Operational restrictions and the current cycle are served as a read-only tool and embedded in server instructions (accepted) |
 | [0010](0010-computed-cycle-state.md) | The next routine and the mesocycle week are computed from Hevy routine ids and a flat block in the current-cycle note (accepted) |
 | [0011](0011-serve-the-whole-training-vault.md) | The MCP server serves every Markdown note of the training vault; only restrictions and RPE ceilings keep the read-before-prescribing rule (accepted) |
+| [0012](0012-internal-http-with-gateway-assertion.md) | `treino mcp --http` serves stateless Streamable HTTP for the gateway only; every request needs the gateway's signed HMAC assertion (accepted) |

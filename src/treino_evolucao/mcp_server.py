@@ -1,11 +1,15 @@
 """Servidor MCP só leitura (ADR 0006, sem prompt de coach pelo ADR 0007).
 
-Transporte stdio: o cliente MCP abre o processo, por exemplo por um túnel SSH
-(`ssh host treino mcp`). Não abre porta. Não há prompt nem persona: o servidor
-entrega contexto (ferramentas sobre as visões, o estado do ciclo calculado do
-ADR 0010 e as notas do cofre de treino como recursos, ADR 0011). Nenhum argumento, conteúdo ou URL vai para o log.
+Transporte padrão stdio: o cliente MCP abre o processo, por exemplo por um túnel
+SSH (`ssh host treino mcp`), sem porta. Com `treino mcp --http` (ADR 0012), serve
+Streamable HTTP sem estado numa porta interna, só para o gateway, e cada pedido
+precisa da asserção assinada do gateway (`mcp_identity`). Não há prompt nem
+persona: o servidor entrega contexto (ferramentas sobre as visões, o estado do
+ciclo calculado do ADR 0010 e as notas do cofre de treino como recursos, ADR 0011).
+Nenhum argumento, conteúdo, URL ou asserção vai para o log.
 """
 
+import os
 import sys
 import unicodedata
 from urllib.parse import quote
@@ -15,7 +19,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resources import FunctionResource
 from mcp.types import ToolAnnotations
 
-from . import __version__, mcp_cycle, mcp_data, mcp_notes
+from . import __version__, mcp_cycle, mcp_data, mcp_identity, mcp_notes
+
+HTTP_HOST_VAR = "TREINO_MCP_HTTP_HOST"
+HTTP_PORT_VAR = "TREINO_MCP_HTTP_PORT"
+ALLOWED_HOSTS_VAR = "TREINO_MCP_ALLOWED_HOSTS"
 
 INSTRUCTIONS = (
     "Before prescribing, planning or adapting a session, call training_constraints first, "
@@ -334,7 +342,71 @@ def startup_line(notes):
             f"{roles.count('current_cycle')} current cycle)")
 
 
-def main(argv=None):
+def http_settings(environ=None):
+    """Endereço, porta e hosts permitidos do transporte HTTP interno (ADR 0012)."""
+    environ = os.environ if environ is None else environ
+    host = (environ.get(HTTP_HOST_VAR) or "127.0.0.1").strip()
+    raw_port = (environ.get(HTTP_PORT_VAR) or "8000").strip()
+    try:
+        port = int(raw_port)
+    except ValueError:
+        raise SystemExit(f"{HTTP_PORT_VAR} must be a port number") from None
+    if not 0 < port < 65536:
+        raise SystemExit(f"{HTTP_PORT_VAR} must be a port number")
+    raw_hosts = environ.get(ALLOWED_HOSTS_VAR)
+    if raw_hosts is None:
+        allowed = [f"127.0.0.1:{port}", f"localhost:{port}"]
+    else:
+        allowed = [item.strip() for item in raw_hosts.split(",") if item.strip()]
+    if not allowed:
+        raise SystemExit(f"{ALLOWED_HOSTS_VAR} is empty: every request would be refused")
+    audience = (environ.get(mcp_identity.AUDIENCE_VAR) or mcp_identity.DEFAULT_AUDIENCE).strip()
+    return host, port, allowed, audience
+
+
+def build_http_app(server, keys, allowed_hosts, audience=mcp_identity.DEFAULT_AUDIENCE,
+                   clock=None):
+    """App ASGI: Streamable HTTP sem estado e com JSON, atrás da asserção do gateway."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    security = TransportSecuritySettings(enable_dns_rebinding_protection=True,
+                                         allowed_hosts=list(allowed_hosts), allowed_origins=[])
+    app = server.streamable_http_app(stateless_http=True, json_response=True,
+                                     transport_security=security)
+    verifier = mcp_identity.Verifier(keys, audience=audience,
+                                     **({"clock": clock} if clock else {}))
+    return mcp_identity.IdentityMiddleware(app, verifier)
+
+
+def http_startup_line(notes, port, allowed_hosts):
+    """Linha de início do HTTP: só contagens e a porta; nada de chave, host ou nota."""
+    return (startup_line(notes).replace(": stdio,", ": streamable HTTP (internal),")
+            + f"; port {port}, {len(allowed_hosts)} allowed hosts, gateway assertion required")
+
+
+def main_http():
+    """`treino mcp --http`: recusa iniciar sem a chave do gateway (ADR 0012)."""
+    from .env import load_env
+
+    load_env()
+    try:
+        keys = mcp_identity.keys_from_env()
+    except mcp_identity.KeyConfigError as error:
+        raise SystemExit(f"refusing to start the HTTP transport: {error}") from None
+    host, port, allowed, audience = http_settings()
+    notes = mcp_notes.allowed_notes()
+    app = build_http_app(build_server(notes=notes), keys, allowed, audience)
+    print(http_startup_line(notes, port, allowed), file=sys.stderr)
+    import uvicorn
+
+    # Um worker: o cache de jti fica na memória. Sem log de acesso: nada de URL no log.
+    uvicorn.run(app, host=host, port=port, access_log=False, log_level="warning")
+    return 0
+
+
+def main(argv=None, http=False):
+    if http:
+        return main_http()
     notes = mcp_notes.allowed_notes()
     server = build_server(notes=notes)
     print(startup_line(notes), file=sys.stderr)
