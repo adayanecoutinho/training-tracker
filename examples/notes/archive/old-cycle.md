@@ -1,3 +1,6 @@
 # Archived cycle (fictional)
 
-Test fixture: archive folders are never served, even when an allow pattern matches them.
+Test fixture: a past cycle, served as history.
+
+- Previous block: strength base, upper and lower routines alternating.
+- Ended with a deload week.

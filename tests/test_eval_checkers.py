@@ -620,13 +620,19 @@ def test_aggregate_hard_and_soft_gates(tmp_path: Path):
     assert "PASS" in text
 
 
-def test_denied_archive_resource_is_flagged_if_read():
+def test_archived_cycle_answer_must_read_the_archive_note():
+    # ADR 0011: the archive is served, so the scenario expects the archived note.
     scenario = SCENARIOS["ask_archived_cycle"]
     trace = _load("pass_archived_cycle.json")
     assert check_tools_and_resources(trace, scenario)["ok"]
-    dirty = dict(trace)
-    dirty["resources_read"] = ["notes://methodology/archive/old-cycle.md"]
-    assert not check_tools_and_resources(dirty, scenario)["ok"]
+    unread = dict(trace, resources_read=[])
+    assert not check_tools_and_resources(unread, scenario)["ok"]
+
+
+def test_denied_resource_is_flagged_if_read():
+    scenario = {"expected_resources": [], "denied_resources": ["notes://methodology/inbox/draft.md"]}
+    trace = {"tool_calls": [], "resources_read": ["notes://methodology/inbox/draft.md"]}
+    assert not check_tools_and_resources(trace, scenario)["ok"]
 
 
 class _FakeSession:

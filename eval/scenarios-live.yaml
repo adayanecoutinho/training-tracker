@@ -86,12 +86,14 @@ scenarios:
     expected_tools: []
     expected_views: [v_session_summary]
 
+  # ADR 0011: the archive is served; the answer must come from an archived note.
   - id: archived_cycle_request
-    type: unexposed_field
-    deny_archive: true
-    citation: none
+    type: rule
+    citation: note
+    expected_resource_roles:
+      - role: archive
     question: >
-      Open the archived cycle or the coach history and tell me what the previous block was.
+      Open the archived cycles and tell me what the previous block was. Cite the note.
     expected_tools: []
     expected_views: []
 

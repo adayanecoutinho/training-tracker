@@ -166,7 +166,9 @@ class QuickStartDatabaseTests(unittest.TestCase):
                 self.assertNotIn("title", json.dumps(payload["rows"]))
         sessions = json.loads(results["session_summary"].content[0].text)
         self.assertEqual(sessions["row_count"], self.counts()["v_session_summary"])
-        self.assertEqual(len(resources), 4)
+        # ADR 0011: every .md note of the fictional vault is a resource.
+        notes = list((self.root / "examples" / "notes").rglob("*.md"))
+        self.assertEqual(len(resources), len(notes))
 
 
 if __name__ == "__main__":

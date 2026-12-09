@@ -1,11 +1,10 @@
-"""Notas de metodologia servidas como recursos MCP, por lista de permissão.
+"""Notas do cofre de treino servidas como recursos MCP (ADR 0011).
 
-Só entram as notas que casam com um padrão de TREINO_NOTES_ALLOW (padrão:
-as notas de regras e a do ciclo atual). A lista de bloqueio é só uma segunda
-camada: o padrão TREINO_NOTES_ALLOW do deploy deve ser estreito. Mesmo que um
-padrão amplo as inclua, ficam fora: pastas de arquivo, inbox e logs, caminhos
-com termos de saúde (pt/en), arquivos que não sejam .md, links que saiam da
-pasta montada e links cujo caminho resolvido caia numa pasta bloqueada.
+Entra todo arquivo `.md` sob a raiz `TREINO_NOTES_DIR`, inclusive arquivo,
+base científica, logs e inboxes. Ficam fora: pastas e arquivos ocultos (`.obsidian`,
+`.claude`, `.git`, qualquer `.*`), arquivos que não sejam Markdown, links que
+saiam da raiz e arquivos acima de MAX_BYTES. `read_raw` revalida o caminho
+resolvido antes de ler.
 """
 
 import os
@@ -19,15 +18,11 @@ from .env import ROOT, load_env
 from .mcp_cycle import strip_cycle_block
 
 DIR_VAR = "TREINO_NOTES_DIR"
-ALLOW_VAR = "TREINO_NOTES_ALLOW"
 DEFAULT_DIR = ROOT / "examples" / "notes"
-DEFAULT_ALLOW = ("rules/*.md", "current-cycle.md")
-DENIED_PREFIXES = ("arquivo", "archive", "inbox", "log")
-# Termos normalizados (sem acento); a checagem usa _plain no caminho.
-DENIED_ANYWHERE = (
-    "saude", "health", "medical", "exame", "lesao", "injury", "perfil",
-)
-MAX_BYTES = 256 * 1024
+MAX_BYTES = 1024 * 1024
+URI_PREFIX = "notes://methodology/"
+# Pastas de histórico e rascunho: servidas, mas nunca dão papel de restrição ou ciclo.
+NO_ROLE_AREAS = ("archive", "inbox", "logs")
 
 
 @dataclass(frozen=True)
@@ -46,20 +41,14 @@ def _plain(text):
     return text.lower().lstrip("0123456789-_ .")
 
 
-def denied(relative):
-    for part in Path(relative).parts:
-        plain = _plain(part)
-        if plain.startswith(DENIED_PREFIXES) or any(word in plain for word in DENIED_ANYWHERE):
-            return True
-    return False
+def hidden(relative):
+    """True quando alguma parte do caminho começa com ponto (`.obsidian`, `.claude`...)."""
+    return any(part.startswith(".") for part in Path(relative).parts)
 
 
 def settings():
     load_env()
-    root = Path(os.environ.get(DIR_VAR) or DEFAULT_DIR)
-    raw = os.environ.get(ALLOW_VAR, "").strip()
-    patterns = tuple(p.strip() for p in raw.split(",") if p.strip()) if raw else DEFAULT_ALLOW
-    return root, patterns
+    return Path(os.environ.get(DIR_VAR) or DEFAULT_DIR)
 
 
 def _resolved_relative(path, base):
@@ -70,33 +59,60 @@ def _resolved_relative(path, base):
     return resolved.relative_to(base).as_posix()
 
 
-def allowed_notes(root=None, patterns=None):
-    if root is None or patterns is None:
-        default_root, default_patterns = settings()
-        root = default_root if root is None else root
-        patterns = default_patterns if patterns is None else patterns
-    root = Path(root)
+def _servable(path, root, base):
+    """Caminho relativo da nota servível, ou None."""
+    if path.suffix.lower() != ".md" or not path.is_file():
+        return None
+    relative = path.relative_to(root).as_posix()
+    resolved_rel = _resolved_relative(path, base)
+    if resolved_rel is None or hidden(relative) or hidden(resolved_rel):
+        return None
+    if path.stat().st_size > MAX_BYTES:
+        return None
+    return relative
+
+
+def allowed_notes(root=None):
+    """Todas as notas .md da raiz, em ordem, sem pastas ocultas nem links para fora."""
+    root = Path(settings() if root is None else root)
     if not root.is_dir():
         return []
     base = root.resolve()
     found = {}
-    for pattern in patterns:
-        parsed = Path(pattern)
-        # Âncora (/, \, C:\) ou "..": rejeita em todo SO; no Windows "/etc/*"
-        # não é is_absolute() e o glob do 3.12+ levanta NotImplementedError.
-        if parsed.anchor or parsed.is_absolute() or ".." in parsed.parts:
-            continue
-        for path in root.glob(pattern):
-            if not path.is_file() or path.suffix.lower() != ".md":
-                continue
-            relative = path.relative_to(root).as_posix()
-            resolved_rel = _resolved_relative(path, base)
-            if resolved_rel is None:
-                continue
-            if denied(relative) or denied(resolved_rel) or path.stat().st_size > MAX_BYTES:
-                continue
-            found[relative] = Note(relative, path)
+    # followlinks=False: um link de pasta não é percorrido; links de arquivo passam
+    # pela checagem do caminho resolvido.
+    for current, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(name for name in dirs if not name.startswith("."))
+        for name in files:
+            relative = _servable(Path(current) / name, root, base)
+            if relative is not None:
+                found[relative] = Note(relative, Path(current) / name)
     return [found[key] for key in sorted(found)]
+
+
+def _relative_from(value):
+    text = unquote(str(value))
+    if text.startswith(URI_PREFIX):
+        text = text[len(URI_PREFIX):]
+    return text.replace("\\", "/")
+
+
+def note_area(relative):
+    """Área da nota pela primeira pasta que casa: archive, inbox, logs, science, methodology ou None."""
+    for part in _relative_from(relative).split("/")[:-1]:
+        plain = _plain(part)
+        if plain.startswith(("arquivo", "archive")):
+            return "archive"
+        if "inbox" in plain:
+            return "inbox"
+        if plain.startswith("log"):
+            return "logs"
+        if "cienti" in plain or "science" in plain or "evidenc" in plain:
+            return "science"
+        if "metodolog" in plain or "methodolog" in plain or "ficha" in plain \
+                or "regra" in plain or plain == "rules":
+            return "methodology"
+    return None
 
 
 def _normalized_note_path(relative):
@@ -110,7 +126,13 @@ def _normalized_note_path(relative):
 
 
 def note_role(relative):
-    """Papel da nota (restrictions/current_cycle) a partir do caminho, ou None."""
+    """Papel da nota (restrictions/current_cycle) a partir do caminho, ou None.
+
+    Notas em arquivo, inbox e logs nunca têm papel: uma cópia antiga das restrições
+    ou do ciclo não vira regra vigente.
+    """
+    if note_area(relative) in NO_ROLE_AREAS:
+        return None
     normalized = _normalized_note_path(relative)
     if "restric" in normalized or ("teto" in normalized and "rpe" in normalized):
         return "restrictions"
@@ -120,24 +142,26 @@ def note_role(relative):
 
 
 def read_raw(note, root=None):
-    """Texto bruto da nota (com o bloco do ciclo); recusa caminho ou alvo de symlink bloqueados.
+    """Texto bruto da nota (com o bloco do ciclo); recusa caminho oculto ou link para fora.
 
     Só o cálculo do estado do ciclo usa o texto bruto. Nada que vá ao cliente sai daqui.
     """
     if root is None:
-        root, _ = settings()
+        root = settings()
     base = Path(root).resolve()
     resolved_rel = _resolved_relative(note.path, base)
-    if resolved_rel is None or denied(note.relative) or denied(resolved_rel):
+    if resolved_rel is None or hidden(note.relative) or hidden(resolved_rel):
         raise PermissionError("note path is not allowed")
     # utf-8-sig: um BOM antes do `---` esconderia o bloco e os ids sairiam na nota servida.
     return note.path.read_text(encoding="utf-8-sig")
 
 
 def read_note(note, root=None):
-    """Texto servido: cabeçalho de atualização e a nota, sem as chaves do bloco do ciclo (ADR 0010)."""
-    text = read_raw(note, root)
-    if note_role(note.relative) == "current_cycle":
-        text = strip_cycle_block(text)
-    header = f"> Methodology note `{note.relative}`, last updated {note.updated} (file modification time, UTC).\n\n"
+    """Texto servido: cabeçalho de atualização e a nota, sem as chaves do bloco do ciclo (ADR 0010).
+
+    Vale para toda nota, não só a do ciclo atual: um ciclo arquivado com o bloco
+    também não pode levar os ids das rotinas ao cliente.
+    """
+    text = strip_cycle_block(read_raw(note, root))
+    header = f"> Note `{note.relative}`, last updated {note.updated} (file modification time, UTC).\n\n"
     return header + text

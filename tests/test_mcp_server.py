@@ -49,7 +49,7 @@ def call(coro_fn):
 @unittest.skipIf(Client is None, "SDK mcp não instalado (pip install -e .[mcp])")
 class McpServerTests(unittest.TestCase):
     def server(self, connect=FakeConn):
-        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES), "TREINO_NOTES_ALLOW": ""}):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES)}):
             return mcp_server.build_server(connect=connect)
 
     def test_tools_are_read_only_and_describe_their_data(self):
@@ -109,27 +109,33 @@ class McpServerTests(unittest.TestCase):
                 first = await client.read_resource(listed[0].uri)
                 return listed, first.contents[0].text
         listed, text = call(run)
-        expected = [note.relative for note in mcp_notes.allowed_notes(NOTES, mcp_notes.DEFAULT_ALLOW)]
+        expected = [note.relative for note in mcp_notes.allowed_notes(NOTES)]
         self.assertEqual([r.name for r in listed], expected)
+        names = [r.name for r in listed]
+        for folder in ("archive/", "inbox/", "logs/", "health/", "science/", "rules/"):
+            self.assertTrue([name for name in names if name.startswith(folder)], folder)
         for resource in listed:
             self.assertIn("Updated ", resource.description)
-            for folder in ("archive", "inbox", "logs", "health"):
-                self.assertNotIn(folder, str(resource.uri))
         self.assertIn("last updated", text.splitlines()[0])
 
 
     def test_instructions_fix_key_phrases(self):
-        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES), "TREINO_NOTES_ALLOW": ""}):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES)}):
             server = mcp_server.build_server(connect=FakeConn)
         instructions = (server.instructions or "").lower()
         for phrase in (
             "source view and unit exactly",
             "canonical exercise",
-            "read and cite the relevant methodology note",
-            "read the restrictions and current-cycle notes",
-            "workout titles, session notes and archived cycles are unavailable",
+            "cite the note it comes from",
+            "scientific background notes to support a decision",
+            "be flexible with the plan, exercises and volume",
+            "restrictions and rpe ceilings are not negotiable",
+            "the archive of past cycles",
+            "hevy workout titles and session notes are unavailable",
         ):
             self.assertIn(phrase, instructions)
+        for phrase in ("not served", "archived cycles are unavailable", "use only numbers"):
+            self.assertNotIn(phrase, instructions)
 
     def test_tool_descriptions_carry_data_facts(self):
         async def run():
@@ -146,10 +152,10 @@ class McpServerTests(unittest.TestCase):
         from pathlib import Path
 
         cases = [
-            ("restricoes-treino.md", "Operational restrictions: read before prescribing."),
-            ("Restricoes do treino.md", "Operational restrictions: read before prescribing."),
-            ("Restrições do treino.md", "Operational restrictions: read before prescribing."),
-            ("restriction-notes.md", "Operational restrictions: read before prescribing."),
+            ("restricoes-treino.md", "Training restrictions: read before prescribing; not negotiable."),
+            ("Restricoes do treino.md", "Training restrictions: read before prescribing; not negotiable."),
+            ("Restrições do treino.md", "Training restrictions: read before prescribing; not negotiable."),
+            ("restriction-notes.md", "Training restrictions: read before prescribing; not negotiable."),
             ("ciclo atual - hipertrofia.md", "Current cycle: read before planning."),
             ("ciclo-atual-bloco.md", "Current cycle: read before planning."),
             ("current-cycle.md", "Current cycle: read before planning."),
@@ -163,7 +169,7 @@ class McpServerTests(unittest.TestCase):
                 path = root / relative
                 path.write_text("# nota ficticia", encoding="utf-8")
                 notes.append(mcp_notes.Note(relative, path))
-            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root), "TREINO_NOTES_ALLOW": ""}):
+            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root)}):
                 server = mcp_server.build_server(connect=FakeConn, notes=notes)
             async def run():
                 async with Client(server) as client:
@@ -172,9 +178,9 @@ class McpServerTests(unittest.TestCase):
             descriptions = {resource.name: resource.description for resource in resources}
             for relative, expected in cases:
                 description = descriptions[relative]
-                self.assertIn("Archive, inbox, logs and health notes are not served.", description)
+                self.assertNotIn("not served", description)
                 if expected is None:
-                    self.assertNotIn("Operational restrictions: read before prescribing.", description)
+                    self.assertNotIn("Training restrictions: read before prescribing; not negotiable.", description)
                     self.assertNotIn("Current cycle: read before planning.", description)
                 else:
                     self.assertIn(expected, description)
@@ -200,7 +206,7 @@ class McpServerTests(unittest.TestCase):
             self.assertIn("updated", item)
             self.assertIn("text", item)
 
-    def test_training_constraints_does_not_expose_blocked_notes(self):
+    def test_training_constraints_ignores_archived_copies(self):
         import tempfile
         from pathlib import Path
 
@@ -211,7 +217,7 @@ class McpServerTests(unittest.TestCase):
             (root / "rules" / "operational-restrictions.md").write_text("# Operational restrictions (fictional)\n- No overhead axial loading.", encoding="utf-8")
             (root / "current-cycle.md").write_text("# Current cycle (fictional)\n- Block: hypertrophy.", encoding="utf-8")
             (root / "health" / "restricoes.md").write_text("# Secret health restriction", encoding="utf-8")
-            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root), "TREINO_NOTES_ALLOW": "**/*.md"}):
+            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root)}):
                 server = mcp_server.build_server(connect=FakeConn)
                 async def run():
                     async with Client(server) as client:
@@ -219,11 +225,13 @@ class McpServerTests(unittest.TestCase):
                 result = call(run)
         payload = json.loads(result.content[0].text)
         joined = " ".join(item["text"] for item in payload["restrictions"] + payload["current_cycle"])
-        self.assertNotIn("Secret health", joined)
+        for text in ("Old restriction copy", "Old cycle copy", "Draft restriction"):
+            self.assertNotIn(text, joined)
         self.assertIn("No overhead axial loading", joined)
+        self.assertNotIn("Old restriction copy", server.instructions or "")
 
     def test_instructions_contain_fictional_constraints_and_respect_limit(self):
-        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES), "TREINO_NOTES_ALLOW": ""}):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES)}):
             server = mcp_server.build_server(connect=FakeConn)
         instructions = server.instructions or ""
         self.assertIn("No overhead axial loading", instructions)
@@ -256,7 +264,7 @@ class McpServerTests(unittest.TestCase):
                 "# Current cycle (fictional)\n" + ("x" * 5000),
                 encoding="utf-8",
             )
-            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root), "TREINO_NOTES_ALLOW": ""}):
+            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root)}):
                 original_limit = mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT
                 mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT = 500
                 try:
@@ -271,22 +279,30 @@ class McpServerTests(unittest.TestCase):
 
     def test_instructions_remain_valid_without_notes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(Path(tmp) / "missing"), "TREINO_NOTES_ALLOW": ""}):
+            with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(Path(tmp) / "missing")}):
                 server = mcp_server.build_server(connect=FakeConn)
         instructions = server.instructions or ""
         self.assertIn("Nothing here can be written.", instructions)
         self.assertNotIn("...[truncated]", instructions)
 
-    def test_resource_descriptions_highlight_role_and_unserved(self):
+    def test_resource_descriptions_follow_role_and_folder(self):
         async def run():
             async with Client(self.server()) as client:
                 return (await client.list_resources()).resources
         resources = call(run)
         descriptions = {resource.name: resource.description for resource in resources}
         for description in descriptions.values():
-            self.assertIn("Archive, inbox, logs and health notes are not served.", description)
+            self.assertNotIn("not served", description)
+            self.assertNotIn("do not add ranges", description)
+        self.assertIn("Methodology and routines", descriptions["rules/progression.md"])
+        self.assertIn("Scientific background", descriptions["science/rest-intervals.md"])
+        self.assertIn("History: past cycles", descriptions["archive/old-cycle.md"])
+        self.assertIn("Logs and lessons", descriptions["logs/2026-03.md"])
+        self.assertIn("Drafts", descriptions["inbox/draft.md"])
+        for name in ("rules/progression.md", "science/rest-intervals.md", "archive/old-cycle.md"):
+            self.assertNotIn("read before", descriptions[name])
         self.assertIn(
-            "Operational restrictions: read before prescribing.",
+            "Training restrictions: read before prescribing; not negotiable.",
             descriptions["rules/operational-restrictions.md"],
         )
         self.assertIn(
@@ -295,7 +311,7 @@ class McpServerTests(unittest.TestCase):
         )
 
     def test_instructions_require_training_constraints_first(self):
-        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES), "TREINO_NOTES_ALLOW": ""}):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES)}):
             server = mcp_server.build_server(connect=FakeConn)
         instructions = server.instructions or ""
         self.assertIn("Before prescribing, planning or adapting a session, call training_constraints first", instructions)

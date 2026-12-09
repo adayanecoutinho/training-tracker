@@ -3,7 +3,7 @@
 Transporte stdio: o cliente MCP abre o processo, por exemplo por um túnel SSH
 (`ssh host treino mcp`). Não abre porta. Não há prompt nem persona: o servidor
 entrega contexto (ferramentas sobre as visões, o estado do ciclo calculado do
-ADR 0010 e as notas de metodologia permitidas como recursos). Nenhum argumento, conteúdo ou URL vai para o log.
+ADR 0010 e as notas do cofre de treino como recursos, ADR 0011). Nenhum argumento, conteúdo ou URL vai para o log.
 """
 
 import sys
@@ -20,22 +20,25 @@ from . import __version__, mcp_cycle, mcp_data, mcp_notes
 INSTRUCTIONS = (
     "Before prescribing, planning or adapting a session, call training_constraints first, "
     "even if restriction text appears below. Read-only access to one person's strength and "
-    "cardio training data and to the methodology notes that define the training rules. "
-    "Numbers come from SQL views (tools); rules and operational restrictions come from "
-    "the methodology resources. Each tool result says which view it read, its units, its "
-    "source and the date of the most recent data; each note says when it was last updated. "
-    "State a number only with its source view and unit exactly as returned (cardio minutes "
-    "are moving time, not elapsed); name the canonical exercise in progression answers; "
-    "read and cite the relevant methodology note before answering a rule and use only "
-    "numbers or ranges written in that note; read the restrictions and current-cycle notes "
-    "before prescribing or planning and refuse or adapt on conflict; say that workout "
-    "titles, session notes and archived cycles are unavailable rather than reconstructing "
-    "them. For the next routine and the mesocycle week, use the computed cycle_state "
-    "(also returned inside training_constraints); the current-cycle note governs "
-    "everything else (phase, intent, exercise swaps). Nothing here can be written."
+    "cardio training data and to the whole training notes vault: the methodology and "
+    "routines the person follows, the current cycle, the scientific background, the archive "
+    "of past cycles and earlier consultations, logs and lessons learned, and draft inboxes. "
+    "Numbers come from SQL views (tools); notes come as resources. Each tool result says "
+    "which view it read, its units, its source and the date of the most recent data; each "
+    "note says when it was last updated. State a number from the data only with its source "
+    "view and unit exactly as returned (cardio minutes are moving time, not elapsed); name "
+    "the canonical exercise in progression answers; when you state a methodology rule, cite "
+    "the note it comes from. Be flexible with the plan, exercises and volume, and use the "
+    "scientific background notes to support a decision. The training restrictions and RPE "
+    "ceilings are not negotiable: read them before prescribing or planning, follow them even "
+    "if the user insists, refuse or adapt on conflict, and cite the note. Hevy workout titles "
+    "and session notes are unavailable; say so rather than reconstructing them. For the next "
+    "routine and the mesocycle week, use the computed cycle_state (also returned inside "
+    "training_constraints); the current-cycle note governs everything else (phase, intent, "
+    "exercise swaps). Nothing here can be written."
 )
-# Operational restrictions and the current cycle are appended at runtime from the
-# notes the server is allowed to serve. The limit keeps the instructions usable.
+# Only the operational restrictions and the current cycle are appended at runtime, never
+# the rest of the vault. The limit keeps the instructions usable.
 INSTRUCTIONS_CONSTRAINTS_LIMIT = 4000
 CONSTRAINTS_TRUNCATION_MARKER = "\n...[truncated; call training_constraints for the full text]"
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
@@ -54,6 +57,27 @@ PERIOD_HELP = ("Period: `since`/`until` as YYYY-MM-DD, or the last `weeks` weeks
 # Shared with mcp_notes so the server and the eval use the same role rule.
 _normalized_note_path = mcp_notes._normalized_note_path
 note_role = mcp_notes.note_role
+
+
+AREA_LABELS = {
+    "methodology": "Methodology and routines the person follows.",
+    "science": "Scientific background, for reference.",
+    "archive": "History: past cycles and earlier consultations.",
+    "logs": "Logs and lessons learned.",
+    "inbox": "Drafts.",
+}
+ROLE_LABELS = {
+    "restrictions": "Training restrictions: read before prescribing; not negotiable.",
+    "current_cycle": "Current cycle: read before planning.",
+}
+
+
+def note_label(relative):
+    """Descrição curta da nota pelo papel ou pela pasta; sem tom de regra fora das restrições."""
+    role = note_role(relative)
+    if role in ROLE_LABELS:
+        return ROLE_LABELS[role]
+    return AREA_LABELS.get(mcp_notes.note_area(relative), "Training vault note.")
 
 
 def _constraints_text(notes):
@@ -287,22 +311,14 @@ def build_server(connect=None, notes=None, today=None):
         }
 
     def note_description(note):
-        role = note_role(note.relative)
-        role_text = ""
-        if role == "restrictions":
-            role_text = "Operational restrictions: read before prescribing. "
-        elif role == "current_cycle":
-            role_text = "Current cycle: read before planning. "
-        return (role_text + "Methodology note, read-only. Archive, inbox, logs and health notes "
-                "are not served. Updated " + note.updated + " (UTC) when the server started; "
-                "the text starts with the current update time. Rules and thresholds are only "
-                "those written in this note; do not add ranges not present.")
+        return (note_label(note.relative) + " Read-only. Updated " + note.updated
+                + " (UTC) when the server started; the text starts with the current update time.")
 
     for note in served_notes:
         server.add_resource(FunctionResource(
             uri=f"notes://methodology/{quote(note.relative)}",
             name=note.relative,
-            title=f"Methodology: {note.relative}",
+            title=f"Note: {note.relative}",
             description=note_description(note),
             mime_type="text/markdown",
             fn=lambda note=note: mcp_notes.read_note(note),
@@ -311,9 +327,13 @@ def build_server(connect=None, notes=None, today=None):
 
 
 def main(argv=None):
-    server = build_server()
+    notes = mcp_notes.allowed_notes()
+    server = build_server(notes=notes)
+    roles = [note_role(note.relative) for note in notes]
     # Só contagens em stderr: nada de caminhos, nomes de nota ou URLs.
-    print(f"training-tracker MCP {__version__}: stdio, read-only", file=sys.stderr)
+    print(f"training-tracker MCP {__version__}: stdio, read-only, {len(notes)} notes "
+          f"({roles.count('restrictions')} restrictions, "
+          f"{roles.count('current_cycle')} current cycle)", file=sys.stderr)
     server.run("stdio")
     return 0
 
