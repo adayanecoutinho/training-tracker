@@ -455,7 +455,7 @@ class CycleServerTests(unittest.TestCase):
             folder.mkdir(parents=True)
         (logs / "00-Ciclo Atual.md").write_text(BLOCK, encoding="utf-8")
         (logs / "2026-04 registro ficticio.md").write_text("# Registro fictício\n", encoding="utf-8")
-        (archived / "Ciclo Atual (até 2026-11-15).md").write_text(
+        (archived / "Ciclo Atual (até 2026-01-04).md").write_text(
             BLOCK.replace("rot-ficticia", "rot-antiga"), encoding="utf-8")
         (self.root / "Pasta ficticia" / "nota.md").write_text("# Nota fictícia\n", encoding="utf-8")
 
@@ -464,7 +464,7 @@ class CycleServerTests(unittest.TestCase):
         notes = mcp_notes.allowed_notes(self.root)
         roles = {note.relative: mcp_notes.note_role(note.relative) for note in notes}
         self.assertEqual(roles["04-Logs e Aprendizados/00-Ciclo Atual.md"], "current_cycle")
-        self.assertIsNone(roles["98-Arquivo/Logs/Ciclo Atual (até 2026-11-15).md"])
+        self.assertIsNone(roles["98-Arquivo/Logs/Ciclo Atual (até 2026-01-04).md"])
         self.assertIsNone(roles["04-Logs e Aprendizados/2026-04 registro ficticio.md"])
         line = mcp_server.startup_line(notes)
         self.assertIn("(1 restrictions, 1 current cycle)", line)
