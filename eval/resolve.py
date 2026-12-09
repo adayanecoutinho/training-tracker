@@ -117,15 +117,19 @@ def role_of(uri: str) -> str | None:
     segments = _segments(uri)
     if _segment_is(segments, ("archive", "arquivo")) or "old-cycle" in normalized or "old cycle" in normalized:
         return "archive"
-    if _segment_is(segments, ("inbox", "log", "logs")):
-        return None
     if _shared_mcp_notes is not None:
-        # Same folder rule as the server: "98-Arquivo" is archive, "_inbox-bots" is a draft.
+        # Same folder rule as the server: "98-Arquivo" is archive, "_inbox-bots" is a draft,
+        # and a logs folder keeps only the current-cycle role.
         area = _shared_mcp_notes.note_area(uri)
         if area == "archive":
             return "archive"
-        if area in ("inbox", "logs"):
+        if area == "inbox":
             return None
+        if area == "logs" or _segment_is(segments, ("log", "logs")):
+            shared_role = _shared_mcp_notes.note_role(uri)
+            return "current_cycle" if shared_role == "current_cycle" else None
+    if _segment_is(segments, ("inbox", "log", "logs")):
+        return None
     if _shared_mcp_notes is not None:
         shared_role = _shared_mcp_notes.note_role(uri)
         if shared_role in ("restrictions", "current_cycle"):

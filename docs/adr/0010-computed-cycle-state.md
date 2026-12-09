@@ -61,4 +61,4 @@ rotina_D: rot-ficticia-d
 
 ## Revision 2026-12-09 (ADR 0011)
 
-The cycle block is stripped from every served note, not only the current-cycle one, because archived cycles are now served. A current-cycle copy under archive, inbox or logs is not a current-cycle note and does not count as a second block ([0011](0011-serve-the-whole-training-vault.md)).
+The cycle block is stripped from every served note, not only the current-cycle one, because archived cycles are now served. A current-cycle copy under archive or inbox is not a current-cycle note and does not count as a second block ([0011](0011-serve-the-whole-training-vault.md)).

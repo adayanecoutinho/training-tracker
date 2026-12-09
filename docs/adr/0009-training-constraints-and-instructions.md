@@ -93,4 +93,4 @@ go stale after each workout.
 
 ## Revision 2026-12-09 (ADR 0011)
 
-The allow-list and the deny list are gone: archive, inbox, logs and health notes are now served as resources ([0011](0011-serve-the-whole-training-vault.md)). `training_constraints` and the embedded snapshot still carry only the restriction and current-cycle notes, and notes under archive, inbox or logs never get those roles.
+The allow-list and the deny list are gone: archive, inbox, logs and health notes are now served as resources ([0011](0011-serve-the-whole-training-vault.md)). `training_constraints` and the embedded snapshot still carry only the restriction and current-cycle notes, and notes under archive or inbox never get those roles (logs keep only the current-cycle role).

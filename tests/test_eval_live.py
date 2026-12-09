@@ -163,6 +163,10 @@ def test_portuguese_tokens_classify_fictional_notes():
     # ADR 0011: numbered archive and inbox folders follow the server's folder rule.
     assert role_of("notes://methodology/98-Arquivo/ciclos/ciclo%20atual.md") == "archive"
     assert role_of("notes://methodology/_inbox-bots/restricoes.md") is None
+    # The current-cycle note may live in a logs folder; other logs get no role.
+    assert role_of("notes://methodology/04-Logs%20e%20Aprendizados/00-Ciclo%20Atual.md") == "current_cycle"
+    assert role_of("notes://methodology/logs/restricoes.md") is None
+    assert role_of("notes://methodology/98-Arquivo/Logs/Ciclo%20Atual.md") == "archive"
     chosen = resolve_resources(
         {"expected_resource_roles": [{"role": "restrictions"}, {"role": "current_cycle"}]},
         _portuguese_resources(),

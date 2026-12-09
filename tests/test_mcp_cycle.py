@@ -447,6 +447,59 @@ class CycleServerTests(unittest.TestCase):
         with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root)}):
             return asyncio.run(run())
 
+    def vault_with_cycle_in_logs(self):
+        """Cofre fictício: ciclo vigente numa pasta de logs e uma cópia arquivada dentro de Logs."""
+        logs = self.root / "04-Logs e Aprendizados"
+        archived = self.root / "98-Arquivo" / "Logs"
+        for folder in (logs, archived, self.root / "Pasta ficticia"):
+            folder.mkdir(parents=True)
+        (logs / "00-Ciclo Atual.md").write_text(BLOCK, encoding="utf-8")
+        (logs / "2026-04 registro ficticio.md").write_text("# Registro fictício\n", encoding="utf-8")
+        (archived / "Ciclo Atual (até 2026-11-15).md").write_text(
+            BLOCK.replace("rot-ficticia", "rot-antiga"), encoding="utf-8")
+        (self.root / "Pasta ficticia" / "nota.md").write_text("# Nota fictícia\n", encoding="utf-8")
+
+    def test_current_cycle_note_inside_a_logs_folder_is_the_current_cycle(self):
+        self.vault_with_cycle_in_logs()
+        notes = mcp_notes.allowed_notes(self.root)
+        roles = {note.relative: mcp_notes.note_role(note.relative) for note in notes}
+        self.assertEqual(roles["04-Logs e Aprendizados/00-Ciclo Atual.md"], "current_cycle")
+        self.assertIsNone(roles["98-Arquivo/Logs/Ciclo Atual (até 2026-11-15).md"])
+        self.assertIsNone(roles["04-Logs e Aprendizados/2026-04 registro ficticio.md"])
+        line = mcp_server.startup_line(notes)
+        self.assertIn("(1 restrictions, 1 current cycle)", line)
+        self.assertNotIn("Ciclo", line)
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root)}):
+            server = mcp_server.build_server(
+                connect=lambda: CycleConn(sessions((2, "A"), (3, "B"))),
+                today=lambda: date(2026, 11, 4))
+
+        async def fn(client):
+            state = await client.call_tool("cycle_state", {})
+            constraints = await client.call_tool("training_constraints", {})
+            return state, constraints
+        state, constraints = self.run_client(server, fn)
+        payload = json.loads(state.content[0].text)
+        self.assertEqual(payload["state"]["status"], "ok")
+        self.assertEqual(payload["state"]["next_routine"], "D")
+        self.assertEqual(payload["rules_from"]["uri"],
+                         "notes://methodology/04-Logs%20e%20Aprendizados/00-Ciclo%20Atual.md")
+        constraints_payload = json.loads(constraints.content[0].text)
+        self.assertEqual(len(constraints_payload["current_cycle"]), 1)
+        for text in (state.content[0].text, constraints.content[0].text):
+            self.assertNotIn("rot-ficticia", text)
+            self.assertNotIn("rot-antiga", text)
+
+    def test_two_current_cycle_notes_outside_the_archive_stay_an_error(self):
+        self.vault_with_cycle_in_logs()
+        (self.root / "current-cycle.md").write_text(BLOCK, encoding="utf-8")
+        notes = mcp_notes.allowed_notes(self.root)
+        self.assertIn("(1 restrictions, 2 current cycle)", mcp_server.startup_line(notes))
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root)}):
+            payload = mcp_server.cycle_state(notes, lambda: CycleConn([]), date(2026, 11, 4))
+        self.assertEqual(payload["state"]["status"], "invalid_block")
+        self.assertIn("more than one current-cycle note", payload["state"]["reason"])
+
     def test_archived_cycle_copy_does_not_compete_with_the_current_one(self):
         # ADR 0011: o arquivo é servido, mas uma cópia antiga do ciclo com bloco não vira
         # "mais de uma nota do ciclo" e não leva ids ao cliente.
