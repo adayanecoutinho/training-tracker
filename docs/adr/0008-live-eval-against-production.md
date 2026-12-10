@@ -4,7 +4,7 @@ Status: accepted.
 
 ## Context
 
-The offline harness in step 7 of [next-steps](../next-steps.md) re-scores fixture traces and, behind `--live`, calls the Anthropic API against a local `treino mcp`. A run against the production server is different: the client should be Claude Code on the subscription, the server is reached by a configurable command (in production, SSH with ForceCommand), and dates or note names cannot be pinned in the scenario file. Reference numbers must come from the server the model sees, and the traces of that run must not land in a git checkout.
+The offline harness in step 11 of [next-steps](../next-steps.md) re-scores fixture traces and, behind `--live`, calls the Anthropic API against a local `treino mcp`. A run against the production server is different: the client should be Claude Code on the subscription, the server is reached by a configurable command (in production, SSH with ForceCommand), and dates or note names cannot be pinned in the scenario file. Reference numbers must come from the server the model sees, and the traces of that run must not land in a git checkout.
 
 ## Decision
 

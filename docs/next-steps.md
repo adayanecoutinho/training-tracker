@@ -4,13 +4,16 @@ description: Next technical steps for the public repository.
 
 # Next steps
 
-The order after step 3 follows [ADR 0006](adr/0006-read-only-mcp-server.md), without a coach persona ([ADR 0007](adr/0007-no-coach-prompt.md)).
+Steps 4 and 5 followed [ADR 0006](adr/0006-read-only-mcp-server.md), without a coach persona ([ADR 0007](adr/0007-no-coach-prompt.md)).
 
 1. **Done (2026-12-05): one CLI.** `treino <subcommand>`; see [como-funciona](como-funciona.md).
 2. **Done (2026-12-05): code in `src/treino_evolucao/`** with `pyproject.toml` and tests in `tests/`; the root scripts are thin wrappers until the schedules move to `treino job`.
 3. **Done (2026-12-05): database tests in CI.** `tests/test_database.py` runs the fictional quick start against a Postgres service container.
-4. **Done (2026-12-05): read-only MCP server over an SSH tunnel.** `treino mcp`, stdio only; tools over the four views with the `treino_mcp` role, methodology notes as allow-listed resources, no MCP prompt and no persona (ADR 0007). Running it on the server is a later deployment step.
-5. **MCP gateway.** In its own repository; the server checks the signed caller identity and the `training:read` / `training:write` scopes. Phone access starts here. Done on this side (2026-12-09): `treino mcp --http` with the gateway's signed assertion ([ADR 0012](adr/0012-internal-http-with-gateway-assertion.md)); the gateway itself and the deploy are still open.
-6. **Hevy routine writes with confirmation.** Propose, store, approve in the conversation, then send.
-7. **Partial (2026-12-06): evaluate any chat with the MCP.** Offline harness and the live path are in `eval/` ([ADR 0008](adr/0008-live-eval-against-production.md)): Claude Code headless or the Anthropic API, reference numbers from the MCP server, relative dates, traces only outside git, scorecard with pass or fail. Live stays opt-in (`--live` and `TREINO_EVAL_ALLOW_LIVE=1`) and is not run in CI. Still missing: synthetic weeks for stalled progress, missed sessions, RPE above target as data weeks, and conflicting sources, each with an expected review.
+4. **Done (2026-12-05): read-only MCP server over an SSH tunnel.** `treino mcp`, stdio only; tools over the four views with the `treino_mcp` role, methodology notes as allow-listed resources, no MCP prompt and no persona (ADR 0007). It has run in production behind the gateway since 2026-12-09 (step 5).
+5. **Done (2026-12-10): MCP gateway.** The read-only training MCP is in production behind the [mcp-gateway](https://github.com/adayanecoutinho/mcp-gateway) since 2026-12-09, over OAuth, and was validated from the Claude web app and the mobile app on 2026-12-10. This server checks the signed caller identity and the `training:read` / `training:write` scopes ([ADR 0012](adr/0012-internal-http-with-gateway-assertion.md)). The gateway's auth database has a daily backup on the server.
+6. **Write tools for notes.** With a write scope on the client.
+7. **Coach eval (LLM-as-judge).** Still open.
 8. **Evolution dashboard.** First normalize dumbbell loads (total vs. per dumbbell), which today show false drops.
+9. **Personal knowledge base as a second gateway backend.** Still open here. Gateway-side scope lists for a second backend are in [mcp-gateway PR 6](https://github.com/adayanecoutinho/mcp-gateway/pull/6) (merged).
+10. **Hevy routine writes with confirmation.** Propose, store, approve in the conversation, then send.
+11. **Partial (2026-12-06): evaluate any chat with the MCP.** Offline harness and the live path are in `eval/` ([ADR 0008](adr/0008-live-eval-against-production.md)): Claude Code headless or the Anthropic API, reference numbers from the MCP server, relative dates, traces only outside git, scorecard with pass or fail. Live stays opt-in (`--live` and `TREINO_EVAL_ALLOW_LIVE=1`) and is not run in CI. Still missing: synthetic weeks for stalled progress, missed sessions, RPE above target as data weeks, and conflicting sources, each with an expected review.
