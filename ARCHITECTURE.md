@@ -68,7 +68,7 @@ The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off,
 
 ## Guardrails expected of a chat
 
-There is no coach persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)). The guardrails that `agents/coach.md` fixed are now expected of any chat that reads the data, and step 11 of [next-steps](docs/next-steps.md) evaluates them:
+There is no coach persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)). The guardrails that `agents/coach.md` fixed are now expected of any chat that reads the data, and step 7 of [next-steps](docs/next-steps.md) evaluates them:
 
 - **No diagnosis.** It does not give medical or nutritional advice; anything outside training is referred to a professional.
 - **Cites its sources.** Every rule comes from a named methodology note and every number from the report; contradictions between sources are stated, not resolved silently.
