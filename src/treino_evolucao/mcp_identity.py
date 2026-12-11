@@ -226,6 +226,68 @@ async def _send_json(send, status, body):
     await send({"type": "http.response.body", "body": data})
 
 
+# Mensagens de erro JSON-RPC fixas do SDK e do servidor; qualquer outra vira REQUEST_FAILED.
+SAFE_ERROR_MESSAGES = frozenset({
+    "Method not found", "Invalid request parameters", "Invalid params", "Invalid Request",
+    "Invalid request", "Parse error", "Internal error", "Connection closed",
+    "Handler returned an invalid result",
+})
+SAFE_ERROR_PREFIXES = ("resource_not_found:", "resource_unavailable:")
+REQUEST_FAILED = "request_failed"
+
+
+def sanitize_error(error):
+    """Erro JSON-RPC sem `data` e só com mensagem fixa: nada do pedido volta ao cliente."""
+    message = error.get("message")
+    if not isinstance(message, str) or not (message in SAFE_ERROR_MESSAGES
+                                            or message.startswith(SAFE_ERROR_PREFIXES)):
+        message = REQUEST_FAILED
+    code = error.get("code")
+    return {"code": code if isinstance(code, int) and not isinstance(code, bool) else -32603,
+            "message": message}
+
+
+class _ErrorSanitizer:
+    """`send` ASGI que reescreve erros JSON-RPC de respostas JSON (o SDK põe o método em `data`)."""
+
+    def __init__(self, send):
+        self.send = send
+        self.start = None
+        self.chunks = []
+
+    async def __call__(self, message):
+        if message["type"] == "http.response.start":
+            headers = {k.lower(): v for k, v in message.get("headers", [])}
+            if headers.get(b"content-type", b"").startswith(b"application/json"):
+                self.start = message
+                return
+            await self.send(message)
+            return
+        if message["type"] != "http.response.body" or self.start is None:
+            await self.send(message)
+            return
+        self.chunks.append(message.get("body", b""))
+        if message.get("more_body", False):
+            return
+        body = self._clean(b"".join(self.chunks))
+        headers = [(k, v) for k, v in self.start.get("headers", [])
+                   if k.lower() != b"content-length"]
+        headers.append((b"content-length", str(len(body)).encode("ascii")))
+        await self.send({**self.start, "headers": headers})
+        await self.send({"type": "http.response.body", "body": body, "more_body": False})
+
+    @staticmethod
+    def _clean(body):
+        try:
+            message = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            return body
+        if not isinstance(message, dict) or not isinstance(message.get("error"), dict):
+            return body
+        message["error"] = sanitize_error(message["error"])
+        return json.dumps(message, separators=(",", ":")).encode("utf-8")
+
+
 class IdentityMiddleware:
     """ASGI: só POST, corpo limitado, asserção válida e ligada ao pedido; senão 4xx com código fixo."""
 
@@ -279,7 +341,7 @@ class IdentityMiddleware:
             sent = True
             return {"type": "http.request", "body": body, "more_body": False}
 
-        await self.app(scope, replay, send)
+        await self.app(scope, replay, _ErrorSanitizer(send))
 
     async def _read_body(self, receive):
         chunks, size = [], 0

@@ -21,8 +21,9 @@ from mcp.server.mcpserver.exceptions import (ResourceNotFoundError, ToolError,
                                               UnexpectedToolError)
 from mcp.server.mcpserver.resources import FunctionResource
 from mcp.shared.exceptions import MCPError
-from mcp.types import (INTERNAL_ERROR, INVALID_PARAMS, InputRequiredResult, ListToolsResult,
-                       ReadResourceResult, TextResourceContents, ToolAnnotations)
+from mcp.types import (INTERNAL_ERROR, INVALID_PARAMS, CallToolResult, InputRequiredResult,
+                       ListToolsResult, ReadResourceResult, TextContent, TextResourceContents,
+                       ToolAnnotations)
 from pydantic import ValidationError
 
 from . import __version__, mcp_agent_notes, mcp_cycle, mcp_data, mcp_identity, mcp_notes
@@ -117,6 +118,7 @@ def append_description(folder=mcp_agent_notes.DEFAULT_DIR_NAME):
     )
 
 
+UNKNOWN_TOOL = "unknown_tool: no tool with that name; list the tools again"
 INVALID_ARGUMENTS = "invalid_arguments: check the argument names and types in the tool schema"
 TOOL_FAILED = "tool_failed: the tool failed on the server"
 RESOURCE_NOT_FOUND = "resource_not_found: no note with that URI; list the resources again"
@@ -155,6 +157,13 @@ class TrainingServer(MCPServer):
             return result
         tools = [tool for tool in result.tools if tool.name not in mcp_agent_notes.WRITE_TOOLS]
         return ListToolsResult(tools=tools)
+
+    async def _handle_call_tool(self, ctx, params):
+        """Nome desconhecido responde com código fixo, sem ecoar o nome na resposta nem no log."""
+        if self._tool_manager.get_tool(params.name) is None:
+            return CallToolResult(content=[TextContent(type="text", text=UNKNOWN_TOOL)],
+                                  is_error=True)
+        return await super()._handle_call_tool(ctx, params)
 
     async def call_tool(self, name, arguments, context=None):
         """Erro de schema e falha inesperada viram texto fixo, sem valor, caminho nem causa."""
@@ -494,7 +503,6 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
         uri = f"notes://methodology/{quote(note.relative)}"
         if uri in registered:
             return
-        registered.add(uri)
         server.add_resource(FunctionResource(
             uri=uri,
             name=note.relative,
@@ -503,6 +511,8 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
             mime_type="text/markdown",
             fn=lambda note=note: mcp_notes.read_note(note, notes_root),
         ))
+        # Só depois do registro: uma falha transitória (stat) deixa a próxima escrita tentar de novo.
+        registered.add(uri)
 
     for note in served_notes:
         add_note_resource(note)

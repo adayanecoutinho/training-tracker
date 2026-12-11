@@ -47,6 +47,8 @@ SUPPORTED = (
     and {os.open, os.mkdir, os.unlink, os.rename} <= os.supports_dir_fd
 )
 UNSUPPORTED_CODE = "agent_notes_unsupported_platform"
+# Resultado (não erro): a nota foi gravada, mas o fsync da pasta falhou depois do rename.
+NOT_DURABLE = "written_not_durable"
 
 DIR_VAR = "TREINO_AGENT_DIR"
 DEFAULT_DIR_NAME = "Agente"
@@ -227,7 +229,8 @@ class AgentFolder:
                 code = "created"
             if directory is None:
                 directory = box.directory(parts[:-1], create=True)
-            box.atomic_write(directory, parts[-1], data)
+            if not box.atomic_write(directory, parts[-1], data):
+                code = NOT_DURABLE
         return category, code, version_of(data), len(data)
 
     def append(self, path, text):
@@ -245,8 +248,9 @@ class AgentFolder:
             if not data.endswith(b"\n"):
                 data += b"\n"
             check_content(data)
-            box.atomic_write(directory, parts[-1], data)
-        return category, ("appended" if old else "created"), version_of(data), len(data)
+            durable = box.atomic_write(directory, parts[-1], data)
+        code = ("appended" if old else "created") if durable else NOT_DURABLE
+        return category, code, version_of(data), len(data)
 
 
 _DIR_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -362,8 +366,9 @@ class _Contained:
     def atomic_write(self, directory, name, data):
         """Temporário exclusivo e aleatório, fsync, rename e fsync da pasta, tudo pelo descritor.
 
-        Depois do rename a nota está gravada: uma falha no fsync da pasta só vira um
-        evento no log, não um erro para o cliente.
+        Devolve True quando a pasta foi sincronizada. Depois do rename a nota está gravada:
+        uma falha no fsync da pasta devolve False (o chamador responde `written_not_durable`)
+        e vira um evento no log, nunca um erro.
         """
         temporary = f".{secrets.token_hex(8)}.tmp"
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -385,6 +390,8 @@ class _Contained:
             os.fsync(directory)
         except OSError:
             log_event("dir_sync_failed")
+            return False
+        return True
 
     def save_history(self, parts, old):
         """Versão anterior em `.historico/<nota sem .md>/<hora UTC>-<versão>.md`."""
@@ -407,6 +414,8 @@ def _encode(text):
 _FM_KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_ -]*:(?:[ \t]|$)")
 _FM_BAD_START = tuple("{}[]&*!|>%@`?,#")
 _FM_BAD_INNER = re.compile(r"[{}\[\]&*!]")
+# Um item de lista só pode ser escalar: `chave: valor` ou `chave:` dentro dele é mapa.
+_MAPPING_IN_ITEM = re.compile(r":(?:\s|$)")
 
 
 def _plain_scalar(value):
@@ -447,7 +456,8 @@ def check_content(data):
             continue
         if stripped.startswith("- ") or stripped == "-":
             item = stripped[1:].strip()
-            if not list_open or "\t" in line or (item and not _plain_scalar(item)):
+            if not list_open or "\t" in line or (item and not _plain_scalar(item)) \
+                    or (item[:1] not in ("'", '"') and _MAPPING_IN_ITEM.search(item)):
                 raise AgentNoteError("front_matter_refused")
             continue
         if not _FM_KEY.match(line):

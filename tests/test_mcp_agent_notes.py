@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -127,12 +128,15 @@ class ContentTests(unittest.TestCase):
                      "---\n  indentada: x\n---\n", "---\n%YAML 1.2\n---\n",
                      "---\na: 1\n...\n---\n", "---\na: 1\n---\n---\nb: 2\n---\n",
                      "---\n? chave\n: valor\n---\n", "--- \na: 1\n---\n",
-                     "---\na: 1\n# sem fim\n"):
+                     "---\na: 1\n# sem fim\n",
+                     "---\nlista:\n  - meta: {rotina_a: id-ficticio}\n---\n",
+                     "---\nlista:\n  - nome: x\n---\n", "---\nlista:\n  - aninhado:\n---\n"):
             self.assertRefused("front_matter_refused", text)
         for text in ("# Sem front matter\n", "---\ntags: [plano, agente]\n---\n# Plano\n",
                      "---\naliases:\n  - Plano\n- outro\n---\n",
                      "---\ndescription: plano: exercicios e volume\nquoted: '{nao e mapa}'\n---\n",
-                     "---\n# comentario\natualizado: 2026-01-05\n---\nciclo_inicio: no corpo\n"):
+                     "---\n# comentario\natualizado: 2026-01-05\n---\nciclo_inicio: no corpo\n",
+                     "---\naliases:\n  - 'texto: com dois-pontos'\n  - http://exemplo\n---\n"):
             check_content(text.encode("utf-8"))
 
 
@@ -518,6 +522,27 @@ class HttpErrorTests(HttpCase):
             self.assertNotIn(self.tmp.name, text)
             self.assertNotIn("Traceback", text)
 
+    def test_unknown_names_and_bad_envelopes_reflect_nothing(self):
+        unknown = f"tool_{SECRET_NAME}"
+        method = f"method/{SECRET_NAME}"
+        with self.assertLogs(level=logging.DEBUG) as logs:
+            logging.getLogger("treino-test").debug("start")
+            tool = self.post("tools/call", {"name": unknown, "arguments": {}}, unknown, WRITE)
+            missing = self.post(method, {"x": SECRET_TEXT})
+            envelope = self.post("tools/call", {"name": "list_exercises",
+                                                "arguments": SECRET_TEXT}, "list_exercises")
+        self.assertIn("unknown_tool", tool.text)
+        self.assertEqual(missing.json()["error"], {"code": -32601, "message": "Method not found"})
+        self.assertNotIn("data", envelope.json()["error"])
+        for text in (tool.text, missing.text, envelope.text, "\n".join(logs.output)):
+            self.assertNotIn(SECRET_NAME, text)
+            self.assertNotIn(SECRET_TEXT, text)
+
+    def test_error_sanitizer_keeps_only_fixed_messages(self):
+        self.assertEqual(mcp_identity.sanitize_error({"code": -32000, "message": SECRET_TEXT,
+                                                      "data": SECRET_TEXT}),
+                         {"code": -32000, "message": "request_failed"})
+
     def test_resource_errors_carry_no_uri_or_path(self):
         secret_uri = f"notes://methodology/{SECRET_NAME}.md"
         registered = "notes://methodology/rules/restricoes.md"
@@ -613,6 +638,41 @@ class HttpWriteTests(HttpCase):
         self.assertIn(uri, [item["uri"] for item in resources])
         read = self.post("resources/read", {"uri": uri}, uri).json()
         self.assertIn("fictional entry", read["result"]["contents"][0]["text"])
+
+    def test_directory_fsync_failure_is_not_plain_success(self):
+        real_fsync = os.fsync
+
+        def fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(5, "fictional I/O error")
+            return real_fsync(fd)
+
+        (self.root / "Agente" / "Registros").mkdir()
+        (self.root / "Agente" / ".historico").mkdir()
+        with patch.object(mcp_agent_notes.os, "fsync", fsync), \
+                self.assertLogs("treino_evolucao.agent_notes", level=logging.INFO) as logs:
+            response = self.call_tool("append_agent_note", {"path": RECORD, "text": "- entrada"})
+        result = json.loads(response.json()["result"]["content"][0]["text"])
+        self.assertEqual(result["result"], "written_not_durable")
+        self.assertTrue((self.root / RECORD).is_file())
+        logged = "\n".join(logs.output)
+        self.assertIn("code=dir_sync_failed", logged)
+        self.assertIn("result=written_not_durable", logged)
+
+    def test_transient_catalog_failure_is_retried_by_the_next_write(self):
+        uri = "notes://methodology/Agente/Registros/2026-01-05%20sessao%20ficticia.md"
+        failing = patch.object(mcp_notes.Note, "updated",
+                               new_callable=lambda: property(lambda note: (_ for _ in ()).throw(
+                                   OSError("fictional stat failure"))))
+        with failing:
+            first = self.call_tool("append_agent_note", {"path": RECORD, "text": "- um"})
+        self.assertEqual(json.loads(first.json()["result"]["content"][0]["text"])["result"],
+                         "created")
+        listed = [item["uri"] for item in self.post("resources/list").json()["result"]["resources"]]
+        self.assertNotIn(uri, listed)
+        self.call_tool("append_agent_note", {"path": RECORD, "text": "- dois"})
+        listed = [item["uri"] for item in self.post("resources/list").json()["result"]["resources"]]
+        self.assertIn(uri, listed)
 
     def test_catalog_failure_does_not_hide_a_written_note(self):
         with patch.object(mcp_server.mcp_notes, "Note", side_effect=RuntimeError("x")), \
