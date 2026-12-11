@@ -102,15 +102,25 @@ def _relative_from(value):
     return text.replace("\\", "/")
 
 
+def _literal_parts(value):
+    """Partes do caminho literal; só um URI `notes://` é decodificado (o URI codifica o caminho)."""
+    text = str(value)
+    if text.startswith(URI_PREFIX):
+        text = unquote(text[len(URI_PREFIX):])
+    return text.replace("\\", "/").split("/")
+
+
 def note_area(relative):
     """Área da nota pela primeira pasta que casa: agent, archive, inbox, logs, science, methodology ou None.
 
-    A pasta do agente casa só pelo nome exato na raiz (TREINO_AGENT_DIR, padrão `Agente`):
-    um casamento frouxo tiraria o papel de uma nota da dona.
+    A pasta do agente casa só pelo nome exato na raiz (TREINO_AGENT_DIR, padrão `Agente`),
+    comparado com o caminho literal, nunca com um caminho decodificado: um casamento frouxo
+    tiraria o papel de uma nota da dona. A origem física é conferida em `note_role_of`.
     """
-    parts = _relative_from(relative).split("/")
-    if len(parts) > 1 and parts[0] == agent_folder_name():
+    literal = _literal_parts(relative)
+    if len(literal) > 1 and literal[0] == agent_folder_name():
         return "agent"
+    parts = _relative_from(relative).split("/")
     for part in parts[:-1]:
         plain = _plain(part)
         if plain.startswith(("arquivo", "archive")):
@@ -156,6 +166,38 @@ def note_role(relative):
     if "current cycle" in normalized or "ciclo atual" in normalized:
         return "current_cycle"
     return None
+
+
+def in_agent_folder(path, root=None):
+    """True quando o arquivo, depois de resolver links, mora fisicamente na pasta do agente.
+
+    Compara identidade de diretório (dispositivo e inode), não nomes: pega link do lado da
+    dona, grafia com outra capitalização e junção. Sem a pasta do agente, False.
+    """
+    root = Path(settings() if root is None else root)
+    try:
+        agent = os.stat(root / agent_folder_name())
+    except OSError:
+        return False
+    try:
+        resolved = Path(path).resolve()
+    except OSError:
+        return True  # sem resolver, falha fechado: nenhum papel
+    for parent in resolved.parents:
+        try:
+            if os.path.samestat(os.stat(parent), agent):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def note_role_of(note, root=None):
+    """Papel pela origem física: nota cujo arquivo mora na pasta do agente nunca tem papel."""
+    role = note_role(note.relative)
+    if role is None or in_agent_folder(note.path, root):
+        return None
+    return role
 
 
 def read_bytes(note, root=None):

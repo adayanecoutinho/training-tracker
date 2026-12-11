@@ -8,13 +8,25 @@ sem `..` nem parte oculta, no máximo dois níveis abaixo da pasta, 256 KiB, esc
 atômica sob trava. Antes de substituir uma nota, a versão anterior vai para a pasta
 oculta de histórico, que não é servida.
 
+A escrita só existe no Linux, com um processo servidor (SUPPORTED): a raiz do agente
+é aberta uma vez e cada parte do caminho é aberta relativa ao diretório anterior com
+`O_NOFOLLOW | O_DIRECTORY`; temporários nascem com `O_CREAT | O_EXCL | O_NOFOLLOW` e
+nome aleatório; rename, unlink e fsync usam o mesmo descritor de diretório. A trava e o
+histórico passam pela mesma descida contida e precisam ser arquivos regulares. Em
+outra plataforma as ferramentas de escrita não são registradas.
+
 Erros são códigos fixos. O log de cada escrita tem hora UTC, ferramenta,
 categoria, código, tamanho em bytes, `sub` e `jti`; nunca o conteúdo nem o caminho.
 """
 
+import contextlib
+import errno
 import hashlib
 import logging
 import os
+import re
+import secrets
+import stat
 import sys
 import threading
 from datetime import datetime, timezone
@@ -22,10 +34,19 @@ from pathlib import Path, PurePosixPath
 
 from . import mcp_cycle
 
-try:  # Linux no servidor; no Windows fica só a trava do processo.
+try:  # Linux no servidor; sem fcntl a escrita fica desligada.
     import fcntl
 except ImportError:  # pragma: no cover - depende da plataforma
     fcntl = None
+
+# A escrita exige descida por descritores sem seguir links e trava entre processos.
+SUPPORTED = (
+    sys.platform.startswith("linux")
+    and fcntl is not None
+    and all(hasattr(os, flag) for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_CLOEXEC"))
+    and {os.open, os.mkdir, os.unlink, os.rename} <= os.supports_dir_fd
+)
+UNSUPPORTED_CODE = "agent_notes_unsupported_platform"
 
 DIR_VAR = "TREINO_AGENT_DIR"
 DEFAULT_DIR_NAME = "Agente"
@@ -54,6 +75,11 @@ MESSAGES = {
     "too_large": f"too_large: a note may have at most {MAX_BYTES} bytes",
     "cycle_block_refused": ("cycle_block_refused: the cycle block lives only in the owner's "
                             "current-cycle note; remove the cycle keys from the front matter"),
+    "front_matter_refused": ("front_matter_refused: the front matter must be a plain block "
+                             "mapping of `key: value` lines and `- item` lists, closed by `---`"),
+    "unsafe_folder": ("unsafe_folder: the agent folder has a link or special file where a "
+                      "folder or note belongs; ask the server owner to check it"),
+    "unsupported_platform": "unsupported_platform: writing is off on this server",
     "stale_version": ("stale_version: the note changed since that version; read it again, "
                       "show the owner the new text and ask again"),
     "io_error": "io_error: the note could not be written",
@@ -102,8 +128,16 @@ def setup_log():
     log.setLevel(logging.INFO)
 
 
+def log_event(code):
+    """Evento operacional com código fixo, sem caminho nem conteúdo."""
+    log.warning("agent_note_event code=%s", code)
+
+
 def log_write(tool, category, code, size, assertion):
-    """Uma linha por escrita, sem conteúdo nem caminho (ADR 0013 §7)."""
+    """Uma linha por escrita, sem conteúdo nem caminho (ADR 0013 §7).
+
+    `size` é o tamanho em bytes do texto recebido (conteúdo ou trecho acrescentado).
+    """
     assertion = assertion or {}
     stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     sub = str(assertion.get("sub", "-"))[:128]
@@ -120,14 +154,14 @@ class AgentFolder:
         self.notes_root = Path(notes_root)
         self.root = self.notes_root / self.name
 
-    # ---- caminhos -------------------------------------------------------
+    # ---- caminhos (só regras léxicas; o disco é visto pela descida contida) -------
 
-    def target(self, path, append=False):
-        """(categoria, caminho absoluto) de um caminho como servido (`Agente/...`).
+    def parse(self, path, append=False):
+        """(categoria, partes abaixo da pasta) de um caminho como servido (`Agente/...`).
 
-        Levanta AgentNoteError com código fixo. Recusa: absoluto, `\\`, NUL, parte vazia,
-        `.` ou `..`, parte oculta, fora da pasta, mais de dois níveis, não `.md`, alvo
-        fora da lista (plano ou registro), link simbólico e caminho que resolve fora.
+        Recusa: absoluto, `\\`, `:`, NUL, parte vazia, `.` ou `..`, parte oculta ou com
+        espaço na borda, fora da pasta, mais de dois níveis, não `.md` e alvo fora da
+        lista (plano ou registro).
         """
         if not isinstance(path, str) or not path or "\\" in path or "\0" in path \
                 or path.startswith("/") or ":" in path:
@@ -150,35 +184,19 @@ class AgentFolder:
             raise AgentNoteError("invalid_path")
         if append and category != "records":
             raise AgentNoteError("append_not_allowed")
-        if not self.root.is_dir():
-            raise AgentNoteError("not_configured")
-        target = self.root.joinpath(*parts)
-        self._check_inside(target)
-        return category, target
+        return category, parts
 
-    def _check_inside(self, target):
-        # A pasta é montada (bind mount), nunca link: um link não seria servido.
-        if self.root.is_symlink():
-            raise AgentNoteError("not_configured")
-        base = self.root.resolve()
-        current = target
-        # Nenhuma parte existente pode ser link simbólico, e o ancestral existente mais
-        # próximo precisa resolver dentro da pasta do agente.
-        while True:
-            if current.is_symlink():
-                raise AgentNoteError("invalid_path")
-            if current == self.root:
-                break
-            current = current.parent
-        ancestor = target
-        while not ancestor.exists():
-            ancestor = ancestor.parent
-        if not ancestor.resolve().is_relative_to(base):
-            raise AgentNoteError("invalid_path")
-        if target.exists() and not target.is_file():
-            raise AgentNoteError("invalid_path")
+    def category(self, path):
+        """Categoria de um caminho válido, ou None; só para o log."""
+        try:
+            return self.parse(path)[0]
+        except AgentNoteError:
+            return None
 
-    # ---- leitura ---------------------------------------------------------
+    def target(self, path, append=False):
+        """(categoria, caminho absoluto) pela regra léxica; serve para o catálogo de recursos."""
+        category, parts = self.parse(path, append)
+        return category, self.root.joinpath(*parts)
 
     def plan_path(self):
         return self.root / PLAN_NAME
@@ -188,52 +206,193 @@ class AgentFolder:
 
     # ---- escrita ---------------------------------------------------------
 
-    def _locked(self):
-        return _FolderLock(self.root / HISTORY_DIR / LOCK_NAME)
-
     def write(self, path, content, base_version):
         """Cria ou substitui a nota inteira. Devolve (categoria, código, versão, bytes)."""
-        category, target = self.target(path)
+        category, parts = self.parse(path)
         data = _encode(content)
-        _check_content(data)
-        with self._locked():
-            if target.exists():
-                old = target.read_bytes()
+        check_content(data)
+        with _Contained(self) as box:
+            directory = box.directory(parts[:-1], create=False)
+            old = box.read(directory, parts[-1]) if directory is not None else None
+            if old is not None:
                 if not base_version or base_version.strip() != version_of(old):
                     raise AgentNoteError("stale_version")
                 if old == data:
                     return category, "unchanged", version_of(data), len(data)
-                self._save_history(target, old)
+                box.save_history(parts, old)
                 code = "replaced"
             else:
                 if base_version:
                     raise AgentNoteError("stale_version")
                 code = "created"
-            target.parent.mkdir(exist_ok=True)
-            _atomic_write(target, data)
+            if directory is None:
+                directory = box.directory(parts[:-1], create=True)
+            box.atomic_write(directory, parts[-1], data)
         return category, code, version_of(data), len(data)
 
     def append(self, path, text):
-        """Acrescenta ao fim de um registro, ou cria. Devolve (categoria, código, versão, bytes)."""
-        category, target = self.target(path, append=True)
+        """Acrescenta ao fim de um registro, ou cria. Devolve (categoria, código, versão, bytes).
+
+        Sem recibo: repetir um append depois de um erro indeterminado pode duplicar o texto.
+        """
+        category, parts = self.parse(path, append=True)
         addition = _encode(text)
-        with self._locked():
-            old = target.read_bytes() if target.exists() else b""
+        with _Contained(self) as box:
+            directory = box.directory(parts[:-1], create=True)
+            old = box.read(directory, parts[-1]) or b""
             separator = b"" if not old or old.endswith(b"\n") else b"\n"
             data = old + separator + addition
             if not data.endswith(b"\n"):
                 data += b"\n"
-            _check_content(data)
-            target.parent.mkdir(exist_ok=True)
-            _atomic_write(target, data)
+            check_content(data)
+            box.atomic_write(directory, parts[-1], data)
         return category, ("appended" if old else "created"), version_of(data), len(data)
 
-    def _save_history(self, target, old):
-        """Cópia da versão anterior em `.historico/`, com hora UTC e versão no nome."""
-        history = self.root / HISTORY_DIR / self.relative(target).split("/", 1)[1][:-3]
-        history.mkdir(parents=True, exist_ok=True)
+
+_DIR_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+              | getattr(os, "O_CLOEXEC", 0))
+_LINK_ERRORS = (errno.ELOOP, errno.ENOTDIR, errno.EMLINK)
+
+
+class _Contained:
+    """Descida contida na pasta do agente, por descritores, sob trava.
+
+    Abre a raiz das notas, a pasta do agente sem seguir link e a trava em
+    `.historico/.lock`; todos os descritores fecham na saída.
+    """
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.stack = contextlib.ExitStack()
+
+    def __enter__(self):
+        if not SUPPORTED:
+            raise AgentNoteError("unsupported_platform")
+        self.stack.enter_context(_process_lock)
+        try:
+            notes = self._keep(os.open(self.folder.notes_root, os.O_RDONLY | os.O_DIRECTORY
+                                       | os.O_CLOEXEC))
+        except OSError:
+            self.stack.close()
+            raise AgentNoteError("not_configured") from None
+        try:
+            self.root = self._keep(os.open(self.folder.name, _DIR_FLAGS, dir_fd=notes))
+        except OSError:
+            self.stack.close()
+            raise AgentNoteError("not_configured") from None
+        try:
+            self.history = self._open_dir(self.root, HISTORY_DIR, create=True,
+                                          code="unsafe_folder")
+            lock = self._keep(os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
+                                      | os.O_CLOEXEC | os.O_NONBLOCK, 0o600,
+                                      dir_fd=self.history))
+            if not stat.S_ISREG(os.fstat(lock).st_mode):
+                raise AgentNoteError("unsafe_folder")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.stack.callback(fcntl.flock, lock, fcntl.LOCK_UN)
+        except AgentNoteError:
+            self.stack.close()
+            raise
+        except OSError as error:
+            self.stack.close()
+            if error.errno in _LINK_ERRORS:
+                raise AgentNoteError("unsafe_folder") from None
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        self.stack.close()
+        return False
+
+    def _keep(self, fd):
+        self.stack.callback(os.close, fd)
+        return fd
+
+    def _open_dir(self, parent, name, create, code="invalid_path"):
+        """Abre `name` em `parent` sem seguir link; cria se pedido e sincroniza o pai."""
+        if create:
+            try:
+                os.mkdir(name, 0o755, dir_fd=parent)
+                os.fsync(parent)
+            except FileExistsError:
+                pass
+        try:
+            return self._keep(os.open(name, _DIR_FLAGS, dir_fd=parent))
+        except OSError as error:
+            if error.errno in _LINK_ERRORS:
+                raise AgentNoteError(code) from None
+            raise
+
+    def directory(self, parts, create):
+        """Descritor da pasta das partes, ou None se faltar uma pasta e `create` for falso."""
+        current = self.root
+        for part in parts:
+            try:
+                current = self._open_dir(current, part, create)
+            except FileNotFoundError:
+                if create:
+                    raise
+                return None
+        return current
+
+    def read(self, directory, name):
+        """Bytes da nota, None se não existir; recusa link e o que não for arquivo regular."""
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                         dir_fd=directory)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            if error.errno in _LINK_ERRORS:
+                raise AgentNoteError("invalid_path") from None
+            raise
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise AgentNoteError("invalid_path")
+            chunks = []
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    return b"".join(chunks)
+                chunks.append(chunk)
+        finally:
+            os.close(fd)
+
+    def atomic_write(self, directory, name, data):
+        """Temporário exclusivo e aleatório, fsync, rename e fsync da pasta, tudo pelo descritor.
+
+        Depois do rename a nota está gravada: uma falha no fsync da pasta só vira um
+        evento no log, não um erro para o cliente.
+        """
+        temporary = f".{secrets.token_hex(8)}.tmp"
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                     | os.O_CLOEXEC, 0o644, dir_fd=directory)
+        try:
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.rename(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary, dir_fd=directory)
+            raise
+        try:
+            os.fsync(directory)
+        except OSError:
+            log_event("dir_sync_failed")
+
+    def save_history(self, parts, old):
+        """Versão anterior em `.historico/<nota sem .md>/<hora UTC>-<versão>.md`."""
+        current = self.history
+        for part in parts[:-1] + [parts[-1][:-3]]:
+            current = self._open_dir(current, part, create=True, code="unsafe_folder")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        _atomic_write(history / f"{stamp}-{version_of(old)}.md", old)
+        self.atomic_write(current, f"{stamp}-{version_of(old)}.md", old)
 
 
 def _encode(text):
@@ -245,62 +404,58 @@ def _encode(text):
     return data
 
 
-def _check_content(data):
-    """Tamanho final e nenhuma chave do bloco do ciclo no front matter (ADR 0013 §3)."""
+_FM_KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_ -]*:(?:[ \t]|$)")
+_FM_BAD_START = tuple("{}[]&*!|>%@`?,#")
+_FM_BAD_INNER = re.compile(r"[{}\[\]&*!]")
+
+
+def _plain_scalar(value):
+    """Escalar simples (com ou sem aspas) ou lista em fluxo de escalares simples `[a, b]`."""
+    if value.startswith("[") and value.endswith("]"):
+        inner = value[1:-1]
+        return not _FM_BAD_INNER.search(inner)
+    if value[:1] in ("'", '"'):
+        return True
+    return not value.startswith(_FM_BAD_START)
+
+
+def check_content(data):
+    """Tamanho final, chave do bloco do ciclo e forma do front matter (ADR 0013 §3).
+
+    O front matter só pode ser um mapa em bloco que o parser do ciclo entende: linhas
+    `chave: valor` na coluna zero e itens `- valor` logo abaixo de uma chave vazia.
+    Mapa em fluxo, âncora, alias, tag, bloco literal, chave entre aspas, diretiva,
+    segundo documento ou front matter sem fim são recusados.
+    """
     if len(data) > MAX_BYTES:
         raise AgentNoteError("too_large")
-    text = data.decode("utf-8").lstrip("﻿")
-    lines, _ = mcp_cycle._front_matter_lines(text)
-    if lines is None and text.splitlines() and text.splitlines()[0].strip() == "---":
-        lines = text.splitlines()[1:]  # front matter sem fim: falha fechado
-    if lines and any(mcp_cycle._looks_like_cycle_key(line) for line in lines):
+    text = data.decode("utf-8").lstrip("\ufeff")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return
+    end = next((index for index in range(1, len(lines)) if lines[index].strip() == "---"),
+               None)
+    block = lines[1:] if end is None else lines[1:end]
+    if any(mcp_cycle._looks_like_cycle_key(line) for line in block):
         raise AgentNoteError("cycle_block_refused")
-
-
-def _atomic_write(target, data):
-    """Arquivo temporário oculto na mesma pasta, fsync, rename e fsync da pasta."""
-    temporary = target.parent / f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-    try:
-        with open(temporary, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, target)
-    except OSError:
-        temporary.unlink(missing_ok=True)
-        raise
-    if hasattr(os, "O_DIRECTORY"):
-        descriptor = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-
-
-class _FolderLock:
-    """Trava do processo e, no Linux, `flock` num arquivo dentro da pasta oculta."""
-
-    def __init__(self, path):
-        self.path = path
-        self.handle = None
-
-    def __enter__(self):
-        _process_lock.acquire()
-        try:
-            if fcntl is not None:
-                self.path.parent.mkdir(exist_ok=True)
-                self.handle = open(self.path, "a+b")
-                fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX)
-        except BaseException:
-            _process_lock.release()
-            raise
-        return self
-
-    def __exit__(self, *exc):
-        try:
-            if self.handle is not None:
-                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
-                self.handle.close()
-        finally:
-            _process_lock.release()
-        return False
+    if end is None or lines[0] != lines[0].rstrip() or lines[0] != "---":
+        raise AgentNoteError("front_matter_refused")
+    list_open = False
+    for line in block:
+        stripped = line.strip()
+        if not stripped or (stripped.startswith("#") and line[:1] == "#"):
+            continue
+        if stripped.startswith("- ") or stripped == "-":
+            item = stripped[1:].strip()
+            if not list_open or "\t" in line or (item and not _plain_scalar(item)):
+                raise AgentNoteError("front_matter_refused")
+            continue
+        if not _FM_KEY.match(line):
+            raise AgentNoteError("front_matter_refused")
+        value = line.split(":", 1)[1].strip()
+        if value and not _plain_scalar(value):
+            raise AgentNoteError("front_matter_refused")
+        list_open = not value
+    following = next((line.strip() for line in lines[end + 1:] if line.strip()), "")
+    if following in ("---", "..."):
+        raise AgentNoteError("front_matter_refused")

@@ -125,7 +125,7 @@ treino mcp --http
 
 `TREINO_GATEWAY_HMAC_KEY_PREVIOUS` accepts the old key during a rotation. A POST to `/mcp` without the header answers 401, which is enough for a healthcheck.
 
-Only this transport has the two write tools of [ADR 0013](docs/adr/0013-agent-writes-notes-in-its-own-folder.md), `write_agent_note` and `append_agent_note`, and only for an assertion that carries `training:write`. They write the living plan and records in the agent folder, `<vault root>/Agente` (`TREINO_AGENT_DIR` changes the name), which must be a read-write bind mount; the server never creates it. Deploy steps: [docs/deploy-escrita-do-agente.md](docs/deploy-escrita-do-agente.md).
+Only this transport has the two write tools of [ADR 0013](docs/adr/0013-agent-writes-notes-in-its-own-folder.md), `write_agent_note` and `append_agent_note`, only on Linux with one server process, and only for an assertion that carries `training:write`. They write the living plan and records in the agent folder, `<vault root>/Agente` (`TREINO_AGENT_DIR` changes the name), which must be a read-write bind mount; the server never creates it. Deploy steps: [docs/deploy-escrita-do-agente.md](docs/deploy-escrita-do-agente.md).
 
 ## Eval: any chat with the MCP
 

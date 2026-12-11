@@ -10,12 +10,15 @@ Handoff to Infra and to the gateway repository. The code is in this repository; 
 
 ## Server (the container that runs `treino mcp --http`)
 
+0. **Linux, one server process.** Write mode needs `O_NOFOLLOW`, `dir_fd` operations and `flock`, and assumes one server process (one uvicorn worker, as `treino mcp --http` runs). On any other platform the write tools are not registered and the start logs `agent_note_event code=agent_notes_unsupported_platform`. Windows is not supported for writes; it is refused instead of hardened.
+
 1. **Agent folder outside the sync destination.** Create `<agent-dir>` on the host, outside the folder the vault sync writes to, owned by the container user.
 2. **Bind mount, read-write, inside the vault root.** Mount `<agent-dir>` at `<vault-root>/Agente` in the container. It must be a bind mount, not a symlink: the note walk does not follow linked folders, and the write tools refuse a linked agent folder (`not_configured`). If the folder name is not `Agente`, set `TREINO_AGENT_DIR=<name>` (one folder name at the vault root, never starting with a dot).
 3. **Nothing else becomes writable.** The vault mount stays read-only; only the agent folder is read-write.
 4. **The server never creates the folder.** Without the mount, every write answers `not_configured`. The server creates only `Registros/` and the hidden `.historico/` (previous versions and the lock file) inside it.
 5. **Backup.** Add `<agent-dir>` to the server backup, `.historico/` included. The history is not served and exists only there and on the owner's machine.
-6. **Logs.** One line per write on stderr: `agent_note_write time=… tool=… category=plan|records result=… bytes=… sub=… jti=…`. No content and no note path. Keep the container log rotation as it is.
+6. **Logs.** One line per write on stderr: `agent_note_write time=… tool=… category=plan|records result=… bytes=… sub=… jti=…`, plus `agent_note_event code=…` for `catalog_refresh_failed`, `dir_sync_failed` and the unsupported platform. No content and no note path. Keep the container log rotation as it is.
+7. **No append receipt.** A retried `append_agent_note` after an indeterminate error (timeout, dropped connection) may add the text twice; the owner can fix the record by hand.
 
 ## Owner's machine
 

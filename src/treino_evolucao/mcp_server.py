@@ -17,9 +17,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import (ResourceNotFoundError, ToolError,
+                                              UnexpectedToolError)
 from mcp.server.mcpserver.resources import FunctionResource
-from mcp.types import ListToolsResult, ToolAnnotations
+from mcp.shared.exceptions import MCPError
+from mcp.types import (INTERNAL_ERROR, INVALID_PARAMS, InputRequiredResult, ListToolsResult,
+                       ReadResourceResult, TextResourceContents, ToolAnnotations)
+from pydantic import ValidationError
 
 from . import __version__, mcp_agent_notes, mcp_cycle, mcp_data, mcp_identity, mcp_notes
 
@@ -113,6 +117,12 @@ def append_description(folder=mcp_agent_notes.DEFAULT_DIR_NAME):
     )
 
 
+INVALID_ARGUMENTS = "invalid_arguments: check the argument names and types in the tool schema"
+TOOL_FAILED = "tool_failed: the tool failed on the server"
+RESOURCE_NOT_FOUND = "resource_not_found: no note with that URI; list the resources again"
+RESOURCE_UNAVAILABLE = "resource_unavailable: the note could not be read"
+
+
 def request_assertion(request_context):
     """Asserção verificada pelo middleware HTTP para este pedido, ou None (stdio, memória)."""
     request = getattr(request_context, "request", None)
@@ -146,6 +156,39 @@ class TrainingServer(MCPServer):
         tools = [tool for tool in result.tools if tool.name not in mcp_agent_notes.WRITE_TOOLS]
         return ListToolsResult(tools=tools)
 
+    async def call_tool(self, name, arguments, context=None):
+        """Erro de schema e falha inesperada viram texto fixo, sem valor, caminho nem causa."""
+        try:
+            return await super().call_tool(name, arguments, context)
+        except UnexpectedToolError:
+            raise ToolError(TOOL_FAILED) from None
+        except ToolError as error:
+            if isinstance(error.__cause__, ValidationError):
+                raise ToolError(INVALID_ARGUMENTS) from None
+            raise
+
+    async def _handle_read_resource(self, ctx, params):
+        """Leitura de nota com erros fixos: nem o URI nem o caminho vão à resposta ou ao log.
+
+        Substitui o handler do SDK, que registra o URI e o traceback com o caminho físico
+        e devolve o URI no erro. As notas daqui são texto, sem modelo de URI.
+        """
+        try:
+            results = await self.read_resource(params.uri)
+        except ResourceNotFoundError:
+            raise MCPError(code=INVALID_PARAMS, message=RESOURCE_NOT_FOUND) from None
+        except Exception:  # noqa: BLE001 - fronteira do protocolo, sem detalhe
+            raise MCPError(code=INTERNAL_ERROR, message=RESOURCE_UNAVAILABLE) from None
+        if isinstance(results, InputRequiredResult):
+            return results
+        contents = []
+        for item in results:
+            if not isinstance(item.content, str):
+                raise MCPError(code=INTERNAL_ERROR, message=RESOURCE_UNAVAILABLE)
+            contents.append(TextResourceContents(uri=params.uri, text=item.content,
+                                                 mime_type=item.mime_type or "text/plain"))
+        return ReadResourceResult(contents=contents)
+
 
 CYCLE_SOURCE = "Hevy workouts via routine_id; rules from the current-cycle note block"
 CYCLE_UNITS = {
@@ -177,23 +220,25 @@ ROLE_LABELS = {
 }
 
 
-def note_label(relative):
+def note_label(note, root=None):
     """Descrição curta da nota pelo papel ou pela pasta; sem tom de regra fora das restrições."""
-    role = note_role(relative)
+    role = mcp_notes.note_role_of(note, root)
     if role in ROLE_LABELS:
         return ROLE_LABELS[role]
-    return AREA_LABELS.get(mcp_notes.note_area(relative), "Training vault note.")
+    if mcp_notes.in_agent_folder(note.path, root):
+        return AREA_LABELS["agent"]
+    return AREA_LABELS.get(mcp_notes.note_area(note.relative), "Training vault note.")
 
 
 def _constraints_text(notes, root=None):
     """Texto das notas de restricao e ciclo, com limite e marcador de truncamento."""
+    roles = {note.relative: mcp_notes.note_role_of(note, root) for note in notes}
     ordered = sorted(
-        notes,
-        key=lambda note: (0 if note_role(note.relative) == "restrictions" else 1, note.relative),
+        notes, key=lambda note: (0 if roles[note.relative] == "restrictions" else 1, note.relative),
     )
     parts = []
     for note in ordered:
-        role = note_role(note.relative)
+        role = roles[note.relative]
         if role not in ("restrictions", "current_cycle"):
             continue
         try:
@@ -213,7 +258,7 @@ def _cycle_block(served_notes, root=None):
     """(nota, bloco, erro) do bloco do ciclo; nota None quando não há bloco."""
     found = []
     for note in served_notes:
-        if note_role(note.relative) != "current_cycle":
+        if mcp_notes.note_role_of(note, root) != "current_cycle":
             continue
         try:
             raw = mcp_notes.read_raw(note, root)
@@ -400,7 +445,7 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
         restrictions = []
         current_cycle = []
         for note in served_notes:
-            role = note_role(note.relative)
+            role = mcp_notes.note_role_of(note, notes_root)
             if role not in ("restrictions", "current_cycle"):
                 continue
             try:
@@ -439,7 +484,7 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
                  "updated": note.updated, "text": text}]
 
     def note_description(note):
-        return (note_label(note.relative) + " Read-only. Updated " + note.updated
+        return (note_label(note, notes_root) + " Read-only. Updated " + note.updated
                 + " (UTC) when the server started; the text starts with the current update "
                 "time and the version.")
 
@@ -463,19 +508,31 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
         add_note_resource(note)
 
     if writable:
-        _register_write_tools(server, agent, add_note_resource)
+        if mcp_agent_notes.SUPPORTED:
+            _register_write_tools(server, agent, add_note_resource)
+        else:
+            # Só Linux com um processo servidor (descritores sem seguir link e flock).
+            mcp_agent_notes.log_event(mcp_agent_notes.UNSUPPORTED_CODE)
     return server
 
 
-def _write_call(ctx, tool, action):
-    """Escopo, ação e uma linha de log; erros viram ToolError com texto fixo."""
+def _input_size(text):
+    return len(text.encode("utf-8", "replace")) if isinstance(text, str) else 0
+
+
+def _write_call(ctx, tool, agent, path, text, action):
+    """Escopo, ação e uma linha de log; erros viram ToolError com texto fixo.
+
+    O log leva a categoria (se o caminho for válido) e o tamanho do texto recebido,
+    também nas recusas.
+    """
     assertion = context_assertion(ctx)
-    category, size, code = None, 0, "io_error"
+    category, size, code = agent.category(path), _input_size(text), "io_error"
     try:
         if not can_write(assertion):
             raise mcp_agent_notes.AgentNoteError("insufficient_scope")
-        category, code, version, size = action()
-        return {"result": code, "version": version, "bytes": size}
+        _, code, version, written = action()
+        return {"result": code, "version": version, "bytes": written}
     except mcp_agent_notes.AgentNoteError as error:
         code = error.code
         raise ToolError(mcp_agent_notes.MESSAGES[error.code]) from None
@@ -490,8 +547,12 @@ def _register_write_tools(server, agent, add_note_resource):
     """As duas ferramentas do ADR 0013, só no HTTP; o escopo é conferido a cada chamada."""
 
     def served(path):
-        _, target = agent.target(path)
-        add_note_resource(mcp_notes.Note(agent.relative(target), target))
+        """Atualiza o catálogo; uma falha aqui não desfaz nem esconde a escrita feita."""
+        try:
+            _, target = agent.target(path)
+            add_note_resource(mcp_notes.Note(agent.relative(target), target))
+        except Exception:  # noqa: BLE001 - a nota já está gravada
+            mcp_agent_notes.log_event("catalog_refresh_failed")
 
     @server.tool(name=mcp_agent_notes.WRITE_TOOL, annotations=WRITE_NOTE,
                  description=write_description(agent.name))
@@ -501,7 +562,7 @@ def _register_write_tools(server, agent, add_note_resource):
             result = agent.write(path, content, base_version)
             served(path)
             return result
-        return _write_call(ctx, mcp_agent_notes.WRITE_TOOL, action)
+        return _write_call(ctx, mcp_agent_notes.WRITE_TOOL, agent, path, content, action)
 
     @server.tool(name=mcp_agent_notes.APPEND_TOOL, annotations=APPEND_NOTE,
                  description=append_description(agent.name))
@@ -510,12 +571,12 @@ def _register_write_tools(server, agent, add_note_resource):
             result = agent.append(path, text)
             served(path)
             return result
-        return _write_call(ctx, mcp_agent_notes.APPEND_TOOL, action)
+        return _write_call(ctx, mcp_agent_notes.APPEND_TOOL, agent, path, text, action)
 
 
 def startup_line(notes):
     """Linha de início com só contagens: nada de caminhos, nomes de nota ou URLs."""
-    roles = [note_role(note.relative) for note in notes]
+    roles = [mcp_notes.note_role_of(note) for note in notes]
     return (f"training-tracker MCP {__version__}: stdio, read-only, {len(notes)} notes "
             f"({roles.count('restrictions')} restrictions, "
             f"{roles.count('current_cycle')} current cycle)")
