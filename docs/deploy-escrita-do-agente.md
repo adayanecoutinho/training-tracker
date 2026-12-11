@@ -37,4 +37,5 @@ The pull job lives on the owner's machine, not in this repository (ADR 0013 deci
 
 - `tools/list` with only `training:read` shows the seven read tools; with both scopes it also shows the two write tools.
 - A write without `training:write` answers 403 `identity.insufficient_scope`.
+- The assertion of a write call carries both `training:read` and `training:write`; with only `training:write` the backend answers 403 to every write.
 - A test write of a fictional record lands in `<agent-dir>/Registros/`, appears on the owner's machine within 15 minutes, and the log line has no content or path.

@@ -371,7 +371,8 @@ class HttpWriteTests(unittest.TestCase):
 
     def test_write_append_and_logs_without_content_or_path(self):
         path = f"Agente/Registros/{SECRET_NAME}.md"
-        with self.assertLogs("treino_evolucao.agent_notes", level=logging.INFO) as logs:
+        with self.assertLogs(level=logging.DEBUG) as everything, \
+                self.assertLogs("treino_evolucao.agent_notes", level=logging.INFO) as logs:
             created = self.call_tool("write_agent_note",
                                      {"path": PLAN, "content": f"# Plano\n{SECRET_TEXT}\n"})
             appended = self.call_tool("append_agent_note", {"path": path, "text": SECRET_TEXT})
@@ -391,6 +392,10 @@ class HttpWriteTests(unittest.TestCase):
         for response in (stale, escape):
             self.assertNotIn(SECRET_TEXT, response.text)
             self.assertNotIn(SECRET_NAME, response.text)
+        # Nenhum log, nem o do SDK para ToolError, leva o conteúdo ou o caminho do chamador.
+        every_line = "\n".join(everything.output)
+        self.assertNotIn(SECRET_TEXT, every_line)
+        self.assertNotIn(SECRET_NAME, every_line)
         lines = logs.output
         self.assertEqual(len(lines), 4)
         self.assertIn("tool=write_agent_note category=plan result=created", lines[0])
