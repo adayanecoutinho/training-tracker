@@ -11,6 +11,7 @@ description: Índice da documentação do projeto e ritual obrigatório para man
 | [backlog/README.md](backlog/README.md) | quiser saber o que falta fazer e em que ordem |
 | [next-steps.md](next-steps.md) | quiser os próximos passos técnicos do repositório público |
 | [entregas.md](entregas.md) | quiser o histórico do que foi entregue |
+| [deploy-escrita-do-agente.md](deploy-escrita-do-agente.md) | for ligar a escrita do agente (ADR 0013): montagem, puxada para a máquina da dona e gateway |
 
 Como rodar os comandos: [../README.md](../README.md). Visão de arquitetura: [../ARCHITECTURE.md](../ARCHITECTURE.md). Regras para agentes: [../AGENTS.md](../AGENTS.md).
 

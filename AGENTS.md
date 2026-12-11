@@ -12,7 +12,7 @@ Projeto de acompanhamento de treino de musculação.
 
 ## Regras invioláveis
 
-1. **As notas do Obsidian são somente leitura por padrão.** Agentes só escrevem numa pasta de inbox dedicada. Qualquer outra escrita, movimentação ou exclusão exige autorização explícita na conversa, para aquela alteração, e um backup antes. Relatórios vão para `reports/` dentro do projeto. Não mude o formato de `treinos-*-2026.md`: o código lê esses arquivos.
+1. **As notas do Obsidian são somente leitura por padrão.** Agentes só escrevem numa pasta de inbox dedicada; o agente do chat escreve também na pasta `Agente/` do servidor, só pelas ferramentas do ADR 0013 e com o sim da dona. Qualquer outra escrita, movimentação ou exclusão exige autorização explícita na conversa, para aquela alteração, e um backup antes. Relatórios vão para `reports/` dentro do projeto. Não mude o formato de `treinos-*-2026.md`: o código lê esses arquivos.
 2. Nunca imprimir, logar ou commitar a API key, tokens ou o `.env`. O `.env` e o `data/` ficam fora do git.
 3. Todo import e sync precisa ser **idempotente**: rodar duas vezes não duplica dados (upsert por chave natural).
 4. Python 3.12+. Prefira a stdlib. Dependências permitidas: `psycopg[binary]`; só para o servidor MCP, o SDK oficial `mcp` (extra `[mcp]`). Declare em `pyproject.toml` e em `requirements.txt`.

@@ -192,10 +192,13 @@ class McpServerTests(unittest.TestCase):
         result = call(run)
         self.assertFalse(result.is_error)
         payload = json.loads(result.content[0].text)
-        self.assertEqual(set(payload), {"restrictions", "current_cycle", "cycle_state", "source"})
+        self.assertEqual(set(payload), {"restrictions", "current_cycle", "living_plan",
+                                        "cycle_state", "precedence", "source"})
+        self.assertEqual(payload["living_plan"], [])
         # A nota fictícia não tem bloco: o estado diz que não está configurado e não abre o banco.
         self.assertEqual(payload["cycle_state"]["state"]["status"], "not_configured")
-        self.assertEqual(payload["source"], "methodology notes, read-only")
+        self.assertEqual(payload["source"],
+                         "methodology notes and the agent folder, read-only here")
         restriction_text = " ".join(item["text"] for item in payload["restrictions"])
         cycle_text = " ".join(item["text"] for item in payload["current_cycle"])
         self.assertIn("No overhead axial loading", restriction_text)

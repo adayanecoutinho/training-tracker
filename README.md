@@ -80,7 +80,7 @@ The code lives in the `src/treino_evolucao/` package. During the transition the 
 
 - **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises` (with `limit`, like the other tools). Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text. The `treino_mcp` role has column-level `SELECT` on those same columns only.
 - **Cycle state** ([ADR 0010](docs/adr/0010-computed-cycle-state.md)): `cycle_state`, also returned inside `training_constraints`, computes the last and next routine and the mesocycle week from the Hevy `routine_id` of each workout and a flat front matter block in the current-cycle note. It returns routine letters only; the block is removed from the served note.
-- **Resources:** every Markdown note under `TREINO_NOTES_DIR`, the root of the training vault ([ADR 0011](docs/adr/0011-serve-the-whole-training-vault.md)): methodology, scientific background, archive, logs and inboxes. Hidden folders (`.obsidian`, `.claude`, any `.*`), non-Markdown files, symlinks that leave the root and files over 1 MiB are not served. Only the restriction and current-cycle notes are embedded in the instructions and returned by `training_constraints`. Each note starts with the time it was last updated.
+- **Resources:** every Markdown note under `TREINO_NOTES_DIR`, the root of the training vault ([ADR 0011](docs/adr/0011-serve-the-whole-training-vault.md)): methodology, scientific background, archive, logs and inboxes. Hidden folders (`.obsidian`, `.claude`, any `.*`), non-Markdown files, symlinks that leave the root and files over 1 MiB are not served. Only the restriction and current-cycle notes are embedded in the instructions and returned by `training_constraints`. Each note starts with the time it was last updated and its short version. `training_constraints` also returns the agent's living plan and the precedence order (ADR 0013).
 - **No health-profile tool.**
 
 Try it with the fictional data after the quick start:
@@ -124,6 +124,8 @@ treino mcp --http
 ```
 
 `TREINO_GATEWAY_HMAC_KEY_PREVIOUS` accepts the old key during a rotation. A POST to `/mcp` without the header answers 401, which is enough for a healthcheck.
+
+Only this transport has the two write tools of [ADR 0013](docs/adr/0013-agent-writes-notes-in-its-own-folder.md), `write_agent_note` and `append_agent_note`, only on Linux with one server process, and only for an assertion that carries `training:write`. They write the living plan and records in the agent folder, `<vault root>/Agente` (`TREINO_AGENT_DIR` changes the name), which must be a read-write bind mount; the server never creates it. Deploy steps: [docs/deploy-escrita-do-agente.md](docs/deploy-escrita-do-agente.md).
 
 ## Eval: any chat with the MCP
 

@@ -6,7 +6,9 @@ cobre os bytes exatos do payload decodificado (nunca o JSON reserializado).
 
 Ordem da verificação: assinatura antes de interpretar o JSON, depois `v` e `iss`,
 `aud`, validade, método e nome contra o pedido, `jti` (replay) e, por último, o
-escopo. Cada falha vira um código fixo; a asserção, o corpo e os argumentos nunca
+escopo de leitura. Uma chamada a uma ferramenta de escrita (ADR 0013) também precisa
+de `training:write`. A asserção verificada fica no escopo ASGI para o servidor
+conferir o escopo de novo e registrar `sub` e `jti`. Cada falha vira um código fixo; a asserção, o corpo e os argumentos nunca
 vão para o log nem para a resposta.
 """
 
@@ -25,6 +27,10 @@ VERSION = 1
 ISSUER = "mcp-gateway"
 DEFAULT_AUDIENCE = "training"
 REQUIRED_SCOPE = "training:read"
+WRITE_SCOPE = "training:write"
+# Mesmos nomes e chave de mcp_agent_notes; repetidos aqui para este módulo seguir só stdlib.
+WRITE_TOOLS = frozenset({"write_agent_note", "append_agent_note"})
+ASSERTION_SCOPE_KEY = "treino.gateway_assertion"
 MAX_LIFETIME = 60  # segundos entre iat e exp
 CLOCK_SKEW = 30  # segundos de tolerância de relógio
 MIN_KEY_BYTES = 32
@@ -220,13 +226,76 @@ async def _send_json(send, status, body):
     await send({"type": "http.response.body", "body": data})
 
 
+# Mensagens de erro JSON-RPC fixas do SDK e do servidor; qualquer outra vira REQUEST_FAILED.
+SAFE_ERROR_MESSAGES = frozenset({
+    "Method not found", "Invalid request parameters", "Invalid params", "Invalid Request",
+    "Invalid request", "Parse error", "Internal error", "Connection closed",
+    "Handler returned an invalid result",
+})
+SAFE_ERROR_PREFIXES = ("resource_not_found:", "resource_unavailable:")
+REQUEST_FAILED = "request_failed"
+
+
+def sanitize_error(error):
+    """Erro JSON-RPC sem `data` e só com mensagem fixa: nada do pedido volta ao cliente."""
+    message = error.get("message")
+    if not isinstance(message, str) or not (message in SAFE_ERROR_MESSAGES
+                                            or message.startswith(SAFE_ERROR_PREFIXES)):
+        message = REQUEST_FAILED
+    code = error.get("code")
+    return {"code": code if isinstance(code, int) and not isinstance(code, bool) else -32603,
+            "message": message}
+
+
+class _ErrorSanitizer:
+    """`send` ASGI que reescreve erros JSON-RPC de respostas JSON (o SDK põe o método em `data`)."""
+
+    def __init__(self, send):
+        self.send = send
+        self.start = None
+        self.chunks = []
+
+    async def __call__(self, message):
+        if message["type"] == "http.response.start":
+            headers = {k.lower(): v for k, v in message.get("headers", [])}
+            if headers.get(b"content-type", b"").startswith(b"application/json"):
+                self.start = message
+                return
+            await self.send(message)
+            return
+        if message["type"] != "http.response.body" or self.start is None:
+            await self.send(message)
+            return
+        self.chunks.append(message.get("body", b""))
+        if message.get("more_body", False):
+            return
+        body = self._clean(b"".join(self.chunks))
+        headers = [(k, v) for k, v in self.start.get("headers", [])
+                   if k.lower() != b"content-length"]
+        headers.append((b"content-length", str(len(body)).encode("ascii")))
+        await self.send({**self.start, "headers": headers})
+        await self.send({"type": "http.response.body", "body": body, "more_body": False})
+
+    @staticmethod
+    def _clean(body):
+        try:
+            message = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            return body
+        if not isinstance(message, dict) or not isinstance(message.get("error"), dict):
+            return body
+        message["error"] = sanitize_error(message["error"])
+        return json.dumps(message, separators=(",", ":")).encode("utf-8")
+
+
 class IdentityMiddleware:
     """ASGI: só POST, corpo limitado, asserção válida e ligada ao pedido; senão 4xx com código fixo."""
 
-    def __init__(self, app, verifier, max_body=MAX_BODY_BYTES):
+    def __init__(self, app, verifier, max_body=MAX_BODY_BYTES, write_tools=WRITE_TOOLS):
         self.app = app
         self.verifier = verifier
         self.max_body = max_body
+        self.write_tools = frozenset(write_tools)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":  # lifespan passa direto
@@ -253,11 +322,16 @@ class IdentityMiddleware:
                 raise IdentityError("identity.wrong_call")
             if "mcp-name" in headers and decode_header_value(headers["mcp-name"]) != name:
                 raise IdentityError("identity.wrong_call")
-            self.verifier.verify(headers.get(HEADER), method, name)
+            payload = self.verifier.verify(headers.get(HEADER), method, name)
+            if method == "tools/call" and name in self.write_tools \
+                    and WRITE_SCOPE not in payload["scopes"]:
+                raise IdentityError("identity.insufficient_scope")
         except IdentityError as error:
             await _send_json(send, error.status, {"error": error.code})
             return
 
+        scope = dict(scope)
+        scope[ASSERTION_SCOPE_KEY] = payload
         sent = False
 
         async def replay():
@@ -267,7 +341,7 @@ class IdentityMiddleware:
             sent = True
             return {"type": "http.request", "body": body, "more_body": False}
 
-        await self.app(scope, replay, send)
+        await self.app(scope, replay, _ErrorSanitizer(send))
 
     async def _read_body(self, receive):
         chunks, size = [], 0
