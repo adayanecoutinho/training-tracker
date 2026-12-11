@@ -506,6 +506,18 @@ class HttpErrorTests(HttpCase):
         self.assertIn("invalid_arguments", response.text)
         self.assertNotIn(SECRET_TEXT, response.text + "\n".join(logs.output))
 
+    def test_unexpected_tool_failure_carries_no_path_or_traceback(self):
+        secret = f"{self.tmp.name}/{SECRET_NAME}"
+        with patch.object(mcp_server.mcp_notes, "read_note", side_effect=RuntimeError(secret)), \
+                self.assertLogs(level=logging.DEBUG) as logs:
+            logging.getLogger("treino-test").debug("start")
+            response = self.call_tool("training_constraints", {}, scopes=("training:read",))
+        self.assertIn("tool_failed", response.text)
+        for text in (response.text, "\n".join(logs.output)):
+            self.assertNotIn(SECRET_NAME, text)
+            self.assertNotIn(self.tmp.name, text)
+            self.assertNotIn("Traceback", text)
+
     def test_resource_errors_carry_no_uri_or_path(self):
         secret_uri = f"notes://methodology/{SECRET_NAME}.md"
         registered = "notes://methodology/rules/restricoes.md"
