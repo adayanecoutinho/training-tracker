@@ -4,7 +4,7 @@
 
 Projeto de acompanhamento de treino de musculação.
 
-- **Hevy** (app de treino) é a fonte primária de registro de musculação. API em https://api.hevyapp.com/docs, header `api-key` lido de `HEVY_API_KEY` no `.env`.
+- **Hevy** (app de treino) é a fonte primária de registro de musculação. API em https://api.hevyapp.com/docs, header `api-key` lido de `HEVY_API_KEY` no `.env`. O agente do chat só escreve no Hevy rotinas, uma por chamada, pelas ferramentas do ADR 0014 e com o sim da dona à prévia inteira; nunca treinos, e nunca apaga.
 - **Strava** é a fonte do cardio.
 - **Banco** Postgres 13+ via `DATABASE_URL` (por padrão, Supabase local em Docker) guarda os dados estruturados para análise.
 - **Logs do Obsidian** (pasta em `OBSIDIAN_LOGS_DIR`, padrão `examples/obsidian` com dados fictícios) guardam logs manuais antigos de treino. As regras de treino moram nas notas de metodologia, fora deste repositório.

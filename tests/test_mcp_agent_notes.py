@@ -295,7 +295,8 @@ class RoleTests(unittest.TestCase):
                 mcp_agent_notes.folder_name()
 
     def test_identity_constants_match(self):
-        self.assertEqual(mcp_identity.WRITE_TOOLS, mcp_agent_notes.WRITE_TOOLS)
+        self.assertEqual({tool for tool, scope in mcp_identity.TOOL_SCOPES.items()
+                          if scope == mcp_identity.WRITE_SCOPE}, mcp_agent_notes.WRITE_TOOLS)
         self.assertEqual(mcp_identity.WRITE_SCOPE, mcp_agent_notes.WRITE_SCOPE)
         self.assertEqual(mcp_identity.ASSERTION_SCOPE_KEY, mcp_agent_notes.ASSERTION_SCOPE_KEY)
 

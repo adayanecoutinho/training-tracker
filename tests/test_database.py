@@ -114,6 +114,7 @@ class QuickStartDatabaseTests(unittest.TestCase):
                                        "best_e1rm", "max_weight_kg", "reps_at_max_weight"),
             "v_weekly_cardio": ("week_start", "sessions", "sessions_20min", "minutes", "km"),
             "v_session_routine": ("date", "seq", "source", "routine_id"),
+            "v_exercise_hevy_template": ("canonical_name", "template_id"),
         }
         with self.psycopg.connect(mcp_url, autocommit=True) as conn:
             for view, columns in allowed.items():
@@ -128,9 +129,15 @@ class QuickStartDatabaseTests(unittest.TestCase):
             from treino_evolucao import mcp_data
             sessions, _through = mcp_data.cycle_sessions(conn, date(2000, 1, 1), date(2100, 1, 1))
             self.assertEqual(len(sessions), self.counts()["v_session_routine"])
+            # Templates do histórico para o Hevy (ADR 0014): só nome canônico e template.
+            templates = mcp_data.exercise_templates(conn)
+            self.assertTrue(templates)
+            self.assertTrue(all(isinstance(name, str) and isinstance(template, str)
+                                for name, template in templates))
             # Só privilégios: desliga o read-only da sessão e exige InsufficientPrivilege.
             conn.execute("SET default_transaction_read_only = off")
             for statement in ("SELECT * FROM workouts LIMIT 1", "SELECT * FROM sync_state",
+                              "SELECT * FROM exercise_hevy_templates LIMIT 1",
                               "INSERT INTO workouts DEFAULT VALUES", "UPDATE workouts SET title = 'x'",
                               "DELETE FROM workouts", "CREATE TABLE x (id int)"):
                 with self.assertRaises(errors.InsufficientPrivilege, msg=statement):

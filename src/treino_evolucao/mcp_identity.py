@@ -6,8 +6,10 @@ cobre os bytes exatos do payload decodificado (nunca o JSON reserializado).
 
 Ordem da verificação: assinatura antes de interpretar o JSON, depois `v` e `iss`,
 `aud`, validade, método e nome contra o pedido, `jti` (replay) e, por último, o
-escopo de leitura. Uma chamada a uma ferramenta de escrita (ADR 0013) também precisa
-de `training:write`. A asserção verificada fica no escopo ASGI para o servidor
+escopo de leitura. Uma chamada a uma ferramenta do mapa TOOL_SCOPES também precisa do
+escopo dela: `training:write` para as notas do agente (ADR 0013), `training:hevy:read`
+para as leituras do Hevy e `training:hevy:write` para o envio de rotina (ADR 0014). A
+asserção verificada fica no escopo ASGI para o servidor
 conferir o escopo de novo e registrar `sub` e `jti`. Cada falha vira um código fixo; a asserção, o corpo e os argumentos nunca
 vão para o log nem para a resposta.
 """
@@ -28,8 +30,19 @@ ISSUER = "mcp-gateway"
 DEFAULT_AUDIENCE = "training"
 REQUIRED_SCOPE = "training:read"
 WRITE_SCOPE = "training:write"
-# Mesmos nomes e chave de mcp_agent_notes; repetidos aqui para este módulo seguir só stdlib.
-WRITE_TOOLS = frozenset({"write_agent_note", "append_agent_note"})
+HEVY_READ_SCOPE = "training:hevy:read"
+HEVY_WRITE_SCOPE = "training:hevy:write"
+# Ferramenta -> escopo exigido além de `training:read`. Mesmos nomes de mcp_agent_notes e
+# mcp_hevy; repetidos aqui para este módulo seguir só stdlib (um teste confere).
+TOOL_SCOPES = {
+    "write_agent_note": WRITE_SCOPE,
+    "append_agent_note": WRITE_SCOPE,
+    "hevy_list_routines": HEVY_READ_SCOPE,
+    "hevy_get_routine": HEVY_READ_SCOPE,
+    "hevy_find_exercise_templates": HEVY_READ_SCOPE,
+    "hevy_preview_routine": HEVY_READ_SCOPE,
+    "hevy_save_routine": HEVY_WRITE_SCOPE,
+}
 ASSERTION_SCOPE_KEY = "treino.gateway_assertion"
 MAX_LIFETIME = 60  # segundos entre iat e exp
 CLOCK_SKEW = 30  # segundos de tolerância de relógio
@@ -291,11 +304,11 @@ class _ErrorSanitizer:
 class IdentityMiddleware:
     """ASGI: só POST, corpo limitado, asserção válida e ligada ao pedido; senão 4xx com código fixo."""
 
-    def __init__(self, app, verifier, max_body=MAX_BODY_BYTES, write_tools=WRITE_TOOLS):
+    def __init__(self, app, verifier, max_body=MAX_BODY_BYTES, tool_scopes=None):
         self.app = app
         self.verifier = verifier
         self.max_body = max_body
-        self.write_tools = frozenset(write_tools)
+        self.tool_scopes = dict(TOOL_SCOPES if tool_scopes is None else tool_scopes)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":  # lifespan passa direto
@@ -323,8 +336,8 @@ class IdentityMiddleware:
             if "mcp-name" in headers and decode_header_value(headers["mcp-name"]) != name:
                 raise IdentityError("identity.wrong_call")
             payload = self.verifier.verify(headers.get(HEADER), method, name)
-            if method == "tools/call" and name in self.write_tools \
-                    and WRITE_SCOPE not in payload["scopes"]:
+            required = self.tool_scopes.get(name) if method == "tools/call" else None
+            if required is not None and required not in payload["scopes"]:
                 raise IdentityError("identity.insufficient_scope")
         except IdentityError as error:
             await _send_json(send, error.status, {"error": error.code})
