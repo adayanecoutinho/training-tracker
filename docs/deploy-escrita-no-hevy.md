@@ -13,8 +13,8 @@ Handoff to Infra and to the gateway repository. The code comes in a later step; 
 `treino mcp --http` runs as a service of the gateway's compose project, on the gateway's internal network and the database network. Today its environment has only `TREINO_MCP_DATABASE_URL` (the read-only `treino_mcp` role).
 
 1. **Credential.** Add `TREINO_HEVY_WRITE_KEY` to the environment of the MCP service only, from the compose project's environment file on the server: outside git, mode 600. Its source of truth is the password manager. Never copy the sync's `HEVY_API_KEY` to this service, and never put either value in a repository, a log or a message.
-2. **Snapshot volume.** Add a named volume for the snapshots, mounted at `<snapshot-dir>` in the container, writable only by the container user, folder mode 700. Add the volume to the server backup.
-3. **Outbound HTTPS.** The service must reach `api.hevyapp.com`. If every network it joins is `internal`, give it a way out without publishing a port.
+2. **Snapshot folder on the host.** Create `<snapshot-host-dir>` on the host, outside the vault and outside the agent notes folder, owned by the container user (uid 10001), mode 700. Bind-mount it read-write at `<snapshot-dir>` in the MCP service: a bind mount, not a named volume, the same pattern as the agent notes folder ([deploy-escrita-do-agente.md](deploy-escrita-do-agente.md)). The server writes only snapshot files inside it, mode 600, and never creates the folder; without the mount, `hevy_save_routine` answers `not_configured`.
+3. **Backup and retention.** Add `<snapshot-host-dir>` to the server backup, next to the agent notes folder. The backup has a size cap, so the tool keeps the last `TREINO_HEVY_SNAPSHOT_KEEP` snapshots per routine (default 10) and deletes the oldest one of that routine when it writes a new one. Set the variable only to change that number. A revert reaches only the snapshots kept.
 4. **Migration.** Apply the migration that grants `treino_mcp` `SELECT` on the template-mapping columns of `exercise_hevy_templates`.
 5. **Order.** Start the MCP service with the credential before the gateway lists the Hevy tools. Then restart the gateway. A gateway that lists a tool its backend does not offer refuses to start.
 6. **No timer.** Writes happen on demand only.
@@ -34,4 +34,5 @@ Handoff to Infra and to the gateway repository. The code comes in a later step; 
 - With `training:read` only, `tools/list` shows no Hevy tool. With `training:hevy:read`, it shows the four read tools, and with `training:hevy:write` also `hevy_save_routine`.
 - A save without `training:hevy:write` answers 403 `identity.insufficient_scope`.
 - The end-to-end test of ADR 0014 decision 9 passes with a fictional routine, and the owner then deletes that routine in the app.
+- After more saves of one routine than `TREINO_HEVY_SNAPSHOT_KEEP`, the folder holds exactly that many snapshots of it.
 - The log line of each save has no title, exercise, load, note, routine id or response body.

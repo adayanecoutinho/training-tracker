@@ -48,7 +48,7 @@ Sending a routine safely takes a known set of steps: build the whole payload fir
    - `verify_mismatch`: the `GET` after the write differs from the payload. The snapshot stays, and the agent tells the owner.
    - `hevy_rejected` (400 or 404), `hevy_auth` (401 or 403), `hevy_unavailable` (5xx), `not_configured`.
 
-6. **Revert.** There is no delete. An update is reverted by `hevy_preview_routine(snapshot_id=…)`, then the owner's yes, then `hevy_save_routine(snapshot_id=…)`: a `PUT` of the earlier routine through the same flow. Snapshots are JSON files in a named volume of the MCP service, mounted at `<snapshot-dir>`, outside the vault, never served, mode 600, and the volume is in the server backup (decision 10, E). A created routine is reverted by the owner, who deletes it by hand in the app. The tool can only move it to the archive folder that she created (decision 10, C).
+6. **Revert.** There is no delete. An update is reverted by `hevy_preview_routine(snapshot_id=…)`, then the owner's yes, then `hevy_save_routine(snapshot_id=…)`: a `PUT` of the earlier routine through the same flow. Snapshots are JSON files, mode 600, in a host folder bind-mounted read-write into the MCP service at `<snapshot-dir>`, like the agent notes folder of 0013: owned by the container user, mode 700, outside the vault, never served, and in the server backup (decision 10, E). The backup has a size cap, so the tool keeps only the last `TREINO_HEVY_SNAPSHOT_KEEP` snapshots per routine (default 10) and deletes the oldest one of that routine when it writes a new one. A revert reaches only those snapshots. A created routine is reverted by the owner, who deletes it by hand in the app. The tool can only move it to the archive folder that she created (decision 10, C).
 
 7. **Credential.** `treino mcp --http` runs as a service of the gateway's compose project, and today it holds only `TREINO_MCP_DATABASE_URL` (read-only role). The sync runs elsewhere, with `HEVY_API_KEY`. The new value goes into the environment of the MCP service only, from the compose project's untracked environment file on the server. Its source of truth is Bitwarden. It never goes into a repository, a log or an answer. A new variable, `TREINO_HEVY_WRITE_KEY`, read only by the Hevy module, works as an off switch independent of the sync's `HEVY_API_KEY`, which is never copied to this service. The module calls only the six `(method, path)` pairs it needs (`GET` routines, `GET` one routine, `GET` routine folders, `GET` exercise templates, `POST` routines, `PUT` one routine) and refuses any other pair in code, so the personal key cannot reach workouts through it (decision 10, B). A missing key never raises `SystemExit` inside a request.
 
@@ -72,7 +72,7 @@ Sending a routine safely takes a known set of steps: build the whole payload fir
     - B. Credential: the personal key now, limited in code to six routes; an OAuth app with `modify-routine` later.
     - C. Folders: updates, and creates only into an agent folder she creates by hand, with an archive folder she also creates.
     - D. A create returns the new routine id, for her to add to the cycle block.
-    - E. The snapshot volume is in the server backup.
+    - E. The snapshot folder is in the server backup.
     - F. Pinned notes stay as they are unless the preview shows a change to them.
     - G. No training rule in code, only structure (`TODO(metodologia)`).
     - H. Titles, ids, loads and notes of Hevy routines reach the chat, only through the Hevy tools.
