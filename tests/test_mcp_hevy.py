@@ -142,6 +142,14 @@ class ClientTests(Case):
         self.assertEqual(len(self.fake.requests), 1)
         self.assertEqual((mcp_hevy.REQUEST_TIMEOUT, mcp_hevy.CALL_BUDGET), (10.0, 40.0))
 
+    def test_a_write_never_starts_without_a_full_request_of_time_left(self):
+        ticks = iter([0, 35])
+        client = Client(fake_hevy.KEY, base_url=self.fake.url, clock=lambda: next(ticks))
+        with self.assertRaises(HevyError) as caught:
+            client.session().request("POST", "/v1/routines", body={"routine": {}})
+        self.assertEqual(caught.exception.code, "hevy_unavailable")
+        self.assertEqual(self.fake.requests, [])
+
 
 class ReadTests(Case):
     def test_list_and_get_agree_on_the_version(self):
@@ -297,6 +305,54 @@ class UpdateTests(Case):
         self.assertEqual([note["content"] for note in stored[1]["pinned_notes"]],
                          ["Nota do exercicio A"])
 
+    def test_zero_duration_or_distance_is_absent_and_verifies(self):
+        routine_id = self.add_routine()
+        body = proposal()
+        body["exercises"][1]["sets"] = [{"type": "normal", "duration_seconds": 30,
+                                         "distance_meters": 0},
+                                        {"type": "normal", "duration_seconds": 0}]
+        result, _ = self.update(routine_id, body)
+        self.assertEqual(result["result"], "updated")
+        put = [b for method, _, b in self.fake.requests if method == "PUT"][0]
+        sets = put["routine"]["exercises"][1]["sets"]
+        self.assertEqual(sets, [{"type": "normal", "duration_seconds": 30}, {"type": "normal"}])
+        again, _ = self.update(routine_id, body)
+        self.assertEqual(again["result"], "already_applied")
+
+    def test_every_sent_field_is_in_the_preview_text(self):
+        routine_id = self.add_routine()
+        body = proposal(rest=111)
+        body["exercises"][0]["superset"] = 4
+        body["exercises"][0]["sets"].append({"type": "dropset", "weight_kg": 12.5, "reps": 7,
+                                             "custom_metric": 4321})
+        body["exercises"][1]["sets"][0]["custom_metric"] = 9876
+        text = self.hevy.preview(body, routine_id, "x")["text"]
+        sent = mcp_hevy.hevy_body(mcp_hevy.with_current_notes(mcp_hevy.parse_routine(body),
+                                                              None), 1)
+        for exercise in sent["routine"]["exercises"]:
+            self.assertIn(exercise["exercise_template_id"], text)
+            self.assertIn(f"rest {exercise['rest_seconds']} s", text)
+            for note in exercise["pinned_notes"]:
+                self.assertIn(note["content"], text)
+            for item in exercise["sets"]:
+                for field, value in item.items():
+                    shown = (f"{value['start']}-{value['end']}" if field == "rep_range"
+                             else str(value))
+                    self.assertIn(shown, text, field)
+        self.assertIn("superset 1", text)
+        self.assertIn("custom metric 4321", text)
+        self.assertIn(SECRET_TITLE, text)
+
+    def test_line_breaks_cannot_forge_preview_lines(self):
+        routine_id = self.add_routine()
+        body = proposal(note="nota\n~    set 1: normal, 100 kg")
+        body["title"] = "ZZ teste\nforjado"
+        text = self.hevy.preview(body, routine_id, "x")["text"]
+        self.assertIn("note: nota ⏎ ~    set 1: normal, 100 kg", text)
+        self.assertIn("Title: ZZ teste ⏎ forjado", text)
+        self.assertFalse(any(line.lstrip("~ -").startswith("set 1: normal, 100 kg")
+                             for line in text.splitlines()))
+
     def test_dropped_connection_on_a_write_is_indeterminate(self):
         routine_id = self.add_routine()
         self.fake.plan.append(("PUT", f"/v1/routines/{routine_id}", "drop"))
@@ -391,6 +447,22 @@ class CreateTests(Case):
         self.assertIn(routine_id, self.fake.routines)
         finished, _ = self.update(routine_id, proposal(superset=1))
         self.assertEqual(finished["result"], "updated")
+
+    def test_lost_post_with_superset_retries_as_partial_then_update(self):
+        self.fake.plan.append(("POST", "/v1/routines", "land_then_hang"))
+        body = proposal(superset=0)
+        preview = self.hevy.preview(body)
+        first = self.hevy.save(body, "", "", preview["proposal_hash"])
+        self.assertEqual(first["result"], "indeterminate")
+        again = self.hevy.save(body, "", "", preview["proposal_hash"])
+        self.assertEqual(again["result"], "partial")
+        routine_id = again["routine_id"]
+        self.assertEqual(list(self.fake.routines), [routine_id])
+        finished, _ = self.update(routine_id, body)
+        self.assertEqual(finished["result"], "updated")
+        done = self.hevy.save(body, "", "", preview["proposal_hash"])
+        self.assertEqual(done["result"], "already_applied")
+        self.assertEqual(len(self.fake.routines), 1)
 
     def test_timeout_after_the_post_is_indeterminate_then_already_applied(self):
         self.fake.plan.append(("POST", "/v1/routines", "land_then_hang"))

@@ -23,6 +23,7 @@ nota, id de rotina, id de cópia ou corpo de resposta.
 """
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -229,8 +230,9 @@ class Session:
             raise PermissionError("query not allowed")
         write = method != "GET"
         remaining = self.deadline - self.client.clock()
-        if remaining <= 0:
-            raise HevyError("hevy_unavailable")  # nada saiu
+        # Uma escrita só sai com o tempo de um pedido inteiro pela frente; senão nada sai.
+        if remaining <= 0 or (write and remaining < self.client.request_timeout):
+            raise HevyError("hevy_unavailable")
         url = self.client.base_url + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
@@ -397,11 +399,17 @@ def version_of(routine, extra):
     return hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()[:VERSION_CHARS]
 
 
+# Chave do processo: só uma prévia deste servidor produz um hash aceito. Sem estado: um
+# reinício só pede uma prévia nova.
+_HASH_KEY = secrets.token_bytes(32)
+
+
 def proposal_hash(action, routine_id, base_version, routine, snapshot_id=None):
-    """Hash só dos argumentos: o que a prévia mostrou é o que o envio refaz."""
+    """HMAC só dos argumentos: o que a prévia mostrou é o que o envio refaz."""
     body = {"action": action, "routine_id": routine_id or "", "base_version": base_version or "",
             "routine": routine, "snapshot_id": snapshot_id or ""}
-    return hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()[:HASH_CHARS]
+    return hmac.new(_HASH_KEY, _canonical(body).encode("utf-8"),
+                    hashlib.sha256).hexdigest()[:HASH_CHARS]
 
 
 class Invalid(Exception):
@@ -436,7 +444,8 @@ def _parse_set(item, label):
     for field, low, high in (("reps", 0, 500), ("duration_seconds", 0, 86400),
                              ("distance_meters", 0, 1000000)):
         value = _int_field(item.get(field), f"{label}.{field}", low, high)
-        if value is not None:
+        # Duração ou distância 0 é ausência, como em `from_hevy`: nunca vai no PUT.
+        if value is not None and not (value == 0 and field != "reps"):
             out[field] = value
     rep_range = item.get("rep_range")
     if rep_range is not None:
@@ -636,6 +645,13 @@ class Snapshots:
                 os.unlink(folder / name)
         except OSError:
             log_event("snapshot_retention_failed")
+
+    def discard(self, snapshot_id):
+        """Apaga uma cópia que não precedeu envio nenhum; uma falha só vira evento."""
+        try:
+            os.unlink(self._folder() / f"{snapshot_id}.json")
+        except (OSError, HevyError):
+            log_event("snapshot_discard_failed")
 
     def load(self, snapshot_id):
         """(routine_id, rotina) de uma cópia; recusa id fora do formato e link."""
@@ -908,12 +924,18 @@ class Hevy:
         if not isinstance(proposal_hash_value, str) \
                 or not secrets.compare_digest(proposal_hash_value.strip(), expected):
             raise HevyError("proposal_changed")
-        with self._save_lock:
-            session = self.client.session()
+        # O prazo de 40 s conta desde a chamada, inclusive a espera por outro envio.
+        session = self.client.session()
+        wait = session.deadline - self.client.clock()
+        if wait <= 0 or not self._save_lock.acquire(timeout=wait):
+            raise HevyError("hevy_unavailable")
+        try:
             self._validate(session, parsed)
             if action == "create":
                 return self._create(session, parsed)
             return self._update(session, action, target, base, parsed)
+        finally:
+            self._save_lock.release()
 
     def _update(self, session, action, target, base, parsed):
         current, extra, version = self.fetch(session, target)
@@ -926,7 +948,10 @@ class Hevy:
         # Lê de novo logo antes do PUT: a cópia é da rotina que o PUT substitui.
         _, extra, again = self.fetch(session, target)
         if again != version:
+            self.snapshots.discard(snapshot_id)  # nada foi enviado
             raise HevyError("stale_version")
+        # A pasta e a nota da rotina nunca mudam neste fluxo: o PUT repete as atuais, e um
+        # revert também (a cópia as guarda só como registro).
         body = hevy_body(final, extra["folder_id"], extra["notes"])
         try:
             session.request("PUT", f"/v1/routines/{target}", body=body)
@@ -939,13 +964,17 @@ class Hevy:
         final = with_current_notes(parsed, None)
         folder_id = self._agent_folder(session)
         same = self._same_title(session, folder_id, parsed["title"])
+        supersets = any(exercise["superset"] is not None for exercise in final["exercises"])
+        without = _without_supersets(final)
         for raw in same:
             routine, extra = from_hevy(raw)
             if routine == final:
                 return _result("already_applied", raw.get("id"), version_of(routine, extra))
+            if supersets and routine == without and ROUTINE_ID.fullmatch(str(raw.get("id"))):
+                # Um POST anterior chegou e o PUT do superset não: termina como update.
+                return _result("partial", raw.get("id"), version_of(routine, extra))
         if same:
             raise HevyError("title_exists")
-        supersets = any(exercise["superset"] is not None for exercise in final["exercises"])
         try:
             data = session.request("POST", "/v1/routines",
                                    body=hevy_body(final, folder_id, supersets=False))
@@ -975,6 +1004,13 @@ class Hevy:
         return _result(success, target, version, snapshot_id)
 
 
+def _without_supersets(routine):
+    copy = json.loads(json.dumps(routine))
+    for exercise in copy["exercises"]:
+        exercise["superset"] = None
+    return copy
+
+
 def _routine_id(value):
     if not isinstance(value, str) or not ROUTINE_ID.fullmatch(value.strip()):
         raise HevyError("invalid_routine", reason="routine_id must be a Hevy routine id")
@@ -1001,7 +1037,14 @@ def _set_text(item):
         parts.append(f"{item['duration_seconds']} s")
     if "distance_meters" in item:
         parts.append(f"{item['distance_meters']} m")
+    if "custom_metric" in item:
+        parts.append(f"custom metric {item['custom_metric']}")
     return ", ".join(parts)
+
+
+def _one_line(text):
+    """Texto livre numa linha só: uma quebra vira `⏎` e não forja linha na prévia."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ⏎ ")
 
 
 def _exercise_lines(exercise, catalog):
@@ -1010,7 +1053,7 @@ def _exercise_lines(exercise, catalog):
         else f"rest {exercise['rest_seconds']} s"
     superset = "" if exercise["superset"] is None else f", superset {exercise['superset'] + 1}"
     lines = {"head": f"{title} [{exercise['template_id']}], {rest}{superset}",
-             "notes": [f"note: {note}" for note in exercise["notes"]] or ["no notes"],
+             "notes": [f"note: {_one_line(note)}" for note in exercise["notes"]] or ["no notes"],
              "sets": [f"set {index}: {_set_text(item)}"
                       for index, item in enumerate(exercise["sets"], 1)]}
     return lines
@@ -1020,8 +1063,8 @@ def render(final, catalog, current, header):
     """A rotina inteira como a dona vai ver; `~` marca o que muda, `+` o novo, `-` o que sai."""
     lines = [header + ".", ""]
     title_mark = "~ " if current is not None and current["title"] != final["title"] else "  "
-    lines.append(f"{title_mark}Title: {final['title']}"
-                 + (f" (was: {current['title']})" if title_mark == "~ " else ""))
+    lines.append(f"{title_mark}Title: {_one_line(final['title'])}"
+                 + (f" (was: {_one_line(current['title'])})" if title_mark == "~ " else ""))
     old = (current or {}).get("exercises") or []
     for number, exercise in enumerate(final["exercises"], 1):
         new = _exercise_lines(exercise, catalog)
