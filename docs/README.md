@@ -12,6 +12,8 @@ description: Índice da documentação do projeto e ritual obrigatório para man
 | [next-steps.md](next-steps.md) | quiser os próximos passos técnicos do repositório público |
 | [entregas.md](entregas.md) | quiser o histórico do que foi entregue |
 | [deploy-escrita-do-agente.md](deploy-escrita-do-agente.md) | for ligar a escrita do agente (ADR 0013): montagem, puxada para a máquina da dona e gateway |
+| [hevy-api-rotinas.md](hevy-api-rotinas.md) | precisar dos fatos da API do Hevy para rotinas: sem DELETE, limites, chave e escopos OAuth |
+| [deploy-escrita-no-hevy.md](deploy-escrita-no-hevy.md) | for ligar o envio de rotinas ao Hevy (ADR 0014): credencial, volume de snapshots e gateway |
 
 Como rodar os comandos: [../README.md](../README.md). Visão de arquitetura: [../ARCHITECTURE.md](../ARCHITECTURE.md). Regras para agentes: [../AGENTS.md](../AGENTS.md).
 
