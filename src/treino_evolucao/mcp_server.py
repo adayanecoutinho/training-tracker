@@ -68,7 +68,9 @@ HEVY_UNAVAILABLE = ("Hevy workout titles and session notes are unavailable; say 
                     "reconstructing them.")
 HEVY_OFFERED = (
     "Hevy workout titles and session notes are unavailable; say so rather than reconstructing "
-    "them. Hevy routines are the exception: when the hevy_* tools are offered, they return "
+    "them. Hevy routines are the exception: when hevy_list_routines, hevy_get_routine, "
+    "hevy_find_exercise_templates, hevy_preview_routine and hevy_save_routine are offered, "
+    "they return "
     "routine titles, ids, loads and exercise notes read from Hevy at the call, and only they "
     "do; cycle_state still never returns routine ids."
 )
@@ -627,8 +629,8 @@ ROUTINE_SHAPE = (
     "`routine` is {title, exercises: [{template_id, rest_seconds, superset, notes, sets: "
     "[{type, weight_kg, reps or rep_range {start, end} or duration_seconds}]}]}; `type` is "
     "warmup, normal, failure or dropset; `superset` groups exercises by number. `notes` is "
-    "the list of pinned notes of the exercise: null keeps the current notes of the exercise "
-    "at the same position with the same template, [] removes them. Template ids come from "
+    "the list of pinned notes of the exercise: null keeps the current notes of the same "
+    "template in the routine (matched by occurrence, so a reorder keeps them), [] removes them. Template ids come from "
     "hevy_get_routine or hevy_find_exercise_templates. Only the shape is checked (templates "
     "exist and their type takes the fields, 1 to 20 sets per exercise, numbers in range, "
     "title up to 100 characters, at most 64 KiB), never a training rule. "

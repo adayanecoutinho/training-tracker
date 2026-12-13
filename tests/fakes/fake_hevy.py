@@ -18,7 +18,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-KEY = "fictional-hevy-key-for-tests-only"
+KEY = "fictional-hevy-key-for-tests-only"  # gitleaks:allow (fictional, tests only)
 TEMPLATES = [
     {"id": "AAAA0001", "title": "Exercicio A (Ficticio)", "type": "weight_reps", "is_custom": False},
     {"id": "AAAA0002", "title": "Exercicio B (Ficticio)", "type": "weight_reps", "is_custom": False},

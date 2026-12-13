@@ -265,6 +265,38 @@ class UpdateTests(Case):
         self.assertEqual(again["result"], "already_applied")
         self.assertEqual(len(self.fake.writes()), 1)
 
+    def test_server_error_after_a_write_is_indeterminate(self):
+        routine_id = self.add_routine()
+        self.fake.plan.append(("PUT", f"/v1/routines/{routine_id}", 502))
+        result, _ = self.update(routine_id, proposal())
+        self.assertEqual(result["result"], "indeterminate")
+
+    def test_unchanged_round_trip_of_edge_values_is_already_applied(self):
+        item = routine(note="Nota A")
+        item["notes"] = "Nota ficticia da rotina"
+        item["exercises"][0]["superset_id"] = 5
+        item["exercises"][1]["superset_id"] = 5
+        item["exercises"][0]["sets"].append({"index": 2, "type": "dropset", "weight_kg": 0,
+                                             "reps": 8, "rep_range": {"start": 6, "end": 8}})
+        item["exercises"][1]["sets"][0].update({"duration_seconds": 0, "distance_meters": 0})
+        self.fake.routines[item["id"]] = item
+        got = self.hevy.get_routine(item["id"])
+        result, preview = self.update(item["id"], got["routine"], base=got["version"])
+        self.assertEqual(result["result"], "already_applied")
+        self.assertIn("No change", preview["text"])
+        self.assertEqual(self.fake.writes(), [])
+
+    def test_reorder_keeps_the_notes_of_each_template(self):
+        routine_id = self.add_routine(note="Nota do exercicio A")
+        body = proposal(note=None)
+        body["exercises"].reverse()
+        result, _ = self.update(routine_id, body)
+        self.assertEqual(result["result"], "updated")
+        stored = self.fake.routines[routine_id]["exercises"]
+        self.assertEqual(stored[1]["exercise_template_id"], "AAAA0001")
+        self.assertEqual([note["content"] for note in stored[1]["pinned_notes"]],
+                         ["Nota do exercicio A"])
+
     def test_dropped_connection_on_a_write_is_indeterminate(self):
         routine_id = self.add_routine()
         self.fake.plan.append(("PUT", f"/v1/routines/{routine_id}", "drop"))

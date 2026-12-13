@@ -247,6 +247,9 @@ class Session:
         except urllib.error.HTTPError as error:
             status = error.code
             error.close()
+            if write and status >= 500:
+                # Um 502/504 de um proxy pode vir depois de o Hevy gravar.
+                raise Indeterminate() from None
             raise HevyError(_status_code(status)) from None
         except Exception:  # noqa: BLE001 - tempo esgotado, conexão caída, resposta quebrada
             if write:
@@ -334,7 +337,8 @@ def _set_from_hevy(item):
                             "end": _int_or_none(rep_range.get("end"))}
     for field in ("reps", "duration_seconds", "distance_meters"):
         value = _int_or_none(item.get(field))
-        if value is not None:
+        # Duração ou distância 0 é ausência no Hevy, não um valor a repetir no PUT.
+        if value is not None and not (value == 0 and field != "reps"):
             out[field] = value
     custom = _num(item.get("custom_metric"))
     if custom is not None:
@@ -429,8 +433,8 @@ def _parse_set(item, label):
                     or not 0 <= value <= high:
                 raise Invalid(f"{label}.{field} must be a number from 0 to {high}")
             out[field] = _num(value)
-    for field, low, high in (("reps", 0, 500), ("duration_seconds", 1, 86400),
-                             ("distance_meters", 1, 1000000)):
+    for field, low, high in (("reps", 0, 500), ("duration_seconds", 0, 86400),
+                             ("distance_meters", 0, 1000000)):
         value = _int_field(item.get(field), f"{label}.{field}", low, high)
         if value is not None:
             out[field] = value
@@ -443,8 +447,6 @@ def _parse_set(item, label):
         if start is None or end is None or start > end:
             raise Invalid(f"{label}.rep_range needs start <= end")
         out["rep_range"] = {"start": start, "end": end}
-    if "reps" in out and "rep_range" in out:
-        raise Invalid(f"{label} takes reps or rep_range, not both")
     return out
 
 
@@ -513,14 +515,23 @@ def check_types(routine, catalog):
 
 
 def with_current_notes(routine, current):
-    """Rotina final: notas omitidas vêm do exercício atual na mesma posição e template."""
+    """Rotina final: notas omitidas vêm da k-ésima ocorrência do mesmo template na rotina atual.
+
+    Casar pela ocorrência do template, não pela posição, mantém as notas fixadas da dona
+    quando a proposta só reordena os exercícios (decisão F).
+    """
     final = json.loads(json.dumps(routine))
-    current_exercises = (current or {}).get("exercises") or []
-    for index, exercise in enumerate(final["exercises"]):
+    by_template = {}
+    for exercise in (current or {}).get("exercises") or []:
+        by_template.setdefault(exercise["template_id"], []).append(exercise["notes"])
+    seen = {}
+    for exercise in final["exercises"]:
+        template = exercise["template_id"]
+        occurrence = seen.get(template, 0)
+        seen[template] = occurrence + 1
         if exercise["notes"] is None:
-            same = index < len(current_exercises) \
-                and current_exercises[index]["template_id"] == exercise["template_id"]
-            exercise["notes"] = list(current_exercises[index]["notes"]) if same else []
+            notes = by_template.get(template, [])
+            exercise["notes"] = list(notes[occurrence]) if occurrence < len(notes) else []
     return final
 
 
@@ -878,6 +889,8 @@ class Hevy:
                 kept = final["exercises"][number - 1]["notes"]
                 if exercise["notes"] is None and kept:
                     warnings.append(f"exercise {number}: notes kept from the current routine")
+                elif exercise["notes"] is None and not kept:
+                    warnings.append(f"exercise {number}: no current notes to keep")
             header = ("Revert to snapshot taken before an earlier change" if action == "revert"
                       else "Update the existing routine")
         text = render(final, catalog, current, header)
