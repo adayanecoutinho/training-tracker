@@ -204,3 +204,21 @@ def _as_date(value):
     if isinstance(value, date):
         return value
     return date.fromisoformat(str(value)[:10])
+
+
+TEMPLATE_VIEW = "v_exercise_hevy_template"
+MAX_TEMPLATES = 5000
+
+
+def exercise_templates(conn, limit=MAX_TEMPLATES):
+    """(nome canônico, template do Hevy) já usados no histórico (ADR 0014, decisão I).
+
+    Só para `hevy_find_exercise_templates`, que só existe no transporte HTTP com a chave
+    do Hevy. A visão tem só essas duas colunas (migration 20261213120000).
+    """
+    rows = conn.execute(
+        f"SELECT canonical_name, template_id FROM {TEMPLATE_VIEW} "
+        "ORDER BY canonical_name, template_id LIMIT %s",
+        [max(1, min(int(limit), MAX_TEMPLATES))],
+    ).fetchall()
+    return [(name, template) for name, template in rows]

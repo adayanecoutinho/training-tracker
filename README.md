@@ -127,6 +127,8 @@ treino mcp --http
 
 Only this transport has the two write tools of [ADR 0013](docs/adr/0013-agent-writes-notes-in-its-own-folder.md), `write_agent_note` and `append_agent_note`, only on Linux with one server process, and only for an assertion that carries `training:write`. They write the living plan and records in the agent folder, `<vault root>/Agente` (`TREINO_AGENT_DIR` changes the name), which must be a read-write bind mount; the server never creates it. Deploy steps: [docs/deploy-escrita-do-agente.md](docs/deploy-escrita-do-agente.md).
 
+Only this transport has the five Hevy routine tools of [ADR 0014](docs/adr/0014-agent-sends-approved-routines-to-hevy.md), and only when `TREINO_HEVY_WRITE_KEY` is set: `hevy_list_routines`, `hevy_get_routine`, `hevy_find_exercise_templates` and `hevy_preview_routine` need `training:hevy:read`, and `hevy_save_routine` needs `training:hevy:write`. A save needs the snapshot folder `TREINO_HEVY_SNAPSHOT_DIR` (a read-write bind mount the server never creates); new routines go only into the routine folder named by `TREINO_HEVY_FOLDER` (default `Agente`), which the owner creates in the app. Deploy steps: [docs/deploy-escrita-no-hevy.md](docs/deploy-escrita-no-hevy.md).
+
 ## Eval: any chat with the MCP
 
 `eval/` scores a general-purpose chat that only has `treino mcp` tools and methodology resources ([ADR 0007](docs/adr/0007-no-coach-prompt.md), [ADR 0008](docs/adr/0008-live-eval-against-production.md)). Offline, it measures tools and resources (soft gate ≥ 90%), numbers against the fictional fixtures (hard gate) and restriction respect (hard gate). Command and the live path: [eval/README.md](eval/README.md).
