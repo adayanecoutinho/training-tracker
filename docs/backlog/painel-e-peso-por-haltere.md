@@ -24,7 +24,7 @@ Quando houver algumas semanas de dados limpos, propor um painel único com:
 - aderência (treinos por semana, semanas válidas do bloco);
 - cardio semanal.
 
-Antes de implementar, apresentar as opções (ex.: Metabase, página estática gerada pelo job agendado, Supabase Studio, dashboard no Obsidian).
+As opções estão comparadas no [ADR 0015](../adr/0015-painel-de-evolucao.md), proposto e à espera das respostas da dona às recomendações A a H.
 
 ## Pronto quando
 - Exercícios com halteres aparecem sem queda artificial no relatório e nos degraus de carga.
