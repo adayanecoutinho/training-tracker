@@ -390,5 +390,58 @@ class CanonicalEquipmentTests(unittest.TestCase):
                                  ("Halter D", "dumbbell"), ("Log E", None)})
 
 
+@unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
+class SupabaseRolesTests(unittest.TestCase):
+    """Papéis do Supabase: nada pela API de dados e TEMP só para quem já tinha."""
+
+    API_ROLES = ("anon", "authenticated", "service_role")
+    OTHER_ROLE = "treino_test_outro_servico"
+
+    def test_api_roles_lose_every_view_and_other_roles_keep_temp(self):
+        import psycopg
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+        dbname = f"treino_test_{uuid.uuid4().hex[:12]}"
+        with psycopg.connect(SERVER_URL, autocommit=True) as conn:
+            conn.execute(f'CREATE DATABASE "{dbname}"')
+            # Papéis de cluster, como no Supabase (anon etc.) e um serviço qualquer.
+            for role in (*self.API_ROLES, self.OTHER_ROLE):
+                if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+                    conn.execute(f'CREATE ROLE "{role}" NOLOGIN')
+        try:
+            params = conninfo_to_dict(SERVER_URL)
+            params["dbname"] = dbname
+            with psycopg.connect(make_conninfo(**params), autocommit=True) as conn:
+                # Os default privileges que o Supabase põe no schema public.
+                conn.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES "
+                             "TO anon, authenticated, service_role")
+                for path in sorted((ROOT / "supabase" / "migrations").glob("*.sql")):
+                    conn.execute(path.read_text(encoding="utf-8"), prepare=False)
+                conn.execute("CREATE VIEW public.v_depois AS SELECT 1 AS x")
+                exposed = conn.execute(
+                    "SELECT c.relname, r.rolname FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "CROSS JOIN pg_roles r WHERE n.nspname = 'public' AND c.relkind IN ('r', 'v') "
+                    "AND r.rolname = ANY(%s) AND (has_table_privilege(r.oid, c.oid, 'SELECT') "
+                    "OR has_table_privilege(r.oid, c.oid, 'INSERT'))",
+                    (list(self.API_ROLES),)).fetchall()
+                temp = dict(conn.execute(
+                    "SELECT rolname, has_database_privilege(oid, current_database(), 'TEMPORARY') "
+                    "FROM pg_roles WHERE rolname = ANY(%s)",
+                    (["treino_mcp", "treino_painel", self.OTHER_ROLE, *self.API_ROLES],)).fetchall())
+                # Rollback documentado: volta TEMPORARY a PUBLIC.
+                conn.execute(f'GRANT TEMPORARY ON DATABASE "{dbname}" TO PUBLIC')
+                rolled_back = conn.execute(
+                    "SELECT has_database_privilege('treino_mcp', current_database(), 'TEMPORARY')"
+                ).fetchone()[0]
+        finally:
+            with psycopg.connect(SERVER_URL, autocommit=True) as conn:
+                conn.execute(f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)')
+        self.assertEqual(exposed, [])
+        self.assertEqual(temp, {"treino_mcp": False, "treino_painel": False, self.OTHER_ROLE: True,
+                                "anon": True, "authenticated": True, "service_role": True})
+        self.assertTrue(rolled_back)
+
+
 if __name__ == "__main__":
     unittest.main()

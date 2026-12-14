@@ -115,6 +115,9 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM treino_painel;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM treino_painel;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM treino_painel;
+-- Como o TEMP, o Postgres dá EXECUTE a PUBLIC em toda função nova. Nenhuma
+-- migration cria função em public hoje; uma que criar precisa revogar o EXECUTE
+-- de PUBLIC nela para manter a promessa "sem EXECUTE" da decisão 6.
 
 DO $$
 BEGIN
