@@ -19,6 +19,7 @@ except ImportError:  # pacote instalado sem o extra [mcp]
 
 NOTES = Path(__file__).resolve().parents[1] / "examples" / "notes"
 TOOLS = {"session_summary", "weekly_volume_by_muscle", "exercise_progression", "weekly_cardio",
+         "period_totals",
          "list_exercises", "training_constraints", "cycle_state"}
 
 
@@ -95,7 +96,9 @@ class McpServerTests(unittest.TestCase):
         async def run():
             async with Client(self.server(connect=broken)) as client:
                 return [await client.call_tool("weekly_cardio", {"weeks": 4}),
-                        await client.call_tool("weekly_cardio", {"since": "termo-secreto"})]
+                        await client.call_tool("weekly_cardio", {"since": "termo-secreto"}),
+                        await client.call_tool("period_totals", {"weeks": 4}),
+                        await client.call_tool("period_totals", {"since": "termo-secreto"})]
         for result in call(run):
             self.assertTrue(result.is_error)
             text = result.content[0].text
