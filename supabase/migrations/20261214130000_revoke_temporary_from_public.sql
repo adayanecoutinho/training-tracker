@@ -1,14 +1,30 @@
--- ADR 0015, decisão 6: os papéis só leitura não criam tabela temporária. O
--- Postgres dá TEMPORARY a PUBLIC em todo banco novo, então o REVOKE por papel
--- das migrations 20261205090000 (treino_mcp) e 20261214120000 (treino_painel)
--- não bastava. Vale para o banco inteiro: nenhum papel sem superusuário fica
--- com TEMP por PUBLIC. O dono do banco e os superusuários continuam podendo;
--- o papel que aplica a migration (o mesmo DATABASE_URL de administração que
--- roda o sync e o migrate_to_supabase.py, que usa tabela temporária) recebe
--- TEMPORARY explicitamente, para não depender de ser dono ou superusuário.
+-- ADR 0015, decisão 6: treino_mcp e treino_painel não criam tabela temporária.
+-- O Postgres dá TEMPORARY a PUBLIC em todo banco, então o REVOKE por papel das
+-- migrations 20261205090000 e 20261214120000 não bastava. Para tirar o TEMP só
+-- desses dois sem mudar mais nada, a migration guarda todo papel não
+-- superusuário que tem TEMP agora (por PUBLIC ou direto; os papéis de serviço
+-- do Supabase inclusive), tira TEMPORARY de PUBLIC e devolve o privilégio a
+-- cada um deles, menos aos dois papéis só leitura. Papéis criados depois não
+-- ganham TEMP por PUBLIC. Só migrate_to_supabase.py usa tabela temporária, e
+-- ele roda com o papel de administração, que está na lista.
+-- Rollback: GRANT TEMPORARY ON DATABASE <banco> TO PUBLIC;
 DO $$
+DECLARE
+    db text := current_database();
+    keep text[];
+    role_name text;
 BEGIN
-    EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
-    EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO %I', current_database(), current_user);
+    SELECT coalesce(array_agg(rolname ORDER BY rolname), '{}') INTO keep
+    FROM pg_roles
+    WHERE NOT rolsuper
+      AND rolname NOT LIKE 'pg\_%'
+      AND rolname NOT IN ('treino_mcp', 'treino_painel')
+      AND has_database_privilege(oid, db, 'TEMPORARY');
+
+    EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', db);
+    EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM treino_mcp, treino_painel', db);
+    FOREACH role_name IN ARRAY keep LOOP
+        EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO %I', db, role_name);
+    END LOOP;
 END
 $$;
