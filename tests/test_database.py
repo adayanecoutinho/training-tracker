@@ -139,7 +139,8 @@ class QuickStartDatabaseTests(unittest.TestCase):
             conn.execute("SET default_transaction_read_only = off")
             for statement in ("SELECT * FROM workouts LIMIT 1", "SELECT * FROM sync_state",
                               "SELECT * FROM cardio_sessions LIMIT 1",
-                              "INSERT INTO workouts DEFAULT VALUES", "CREATE TABLE x (id int)"):
+                              "INSERT INTO workouts DEFAULT VALUES", "CREATE TABLE x (id int)",
+                              "CREATE TEMP TABLE x (id int)"):
                 with self.assertRaises(errors.InsufficientPrivilege, msg=statement):
                     conn.execute(statement)
 
@@ -195,7 +196,8 @@ class QuickStartDatabaseTests(unittest.TestCase):
             for statement in ("SELECT * FROM workouts LIMIT 1", "SELECT * FROM sync_state",
                               "SELECT * FROM exercise_hevy_templates LIMIT 1",
                               "INSERT INTO workouts DEFAULT VALUES", "UPDATE workouts SET title = 'x'",
-                              "DELETE FROM workouts", "CREATE TABLE x (id int)"):
+                              "DELETE FROM workouts", "CREATE TABLE x (id int)",
+                              "CREATE TEMP TABLE x (id int)"):
                 with self.assertRaises(errors.InsufficientPrivilege, msg=statement):
                     conn.execute(statement)
 
