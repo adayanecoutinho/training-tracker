@@ -24,7 +24,7 @@ Quando houver algumas semanas de dados limpos, propor um painel único com:
 - aderência (treinos por semana, semanas válidas do bloco);
 - cardio semanal.
 
-As opções estão comparadas no [ADR 0015](../adr/0015-painel-de-evolucao.md), proposto e à espera das respostas da dona às recomendações A a H.
+Decidido no [ADR 0015](../adr/0015-painel-de-evolucao.md), aceito em 2026-12-14. A tela de progressão sai só com exercícios de máquina e barra; os de halteres voltam depois da normalização acima.
 
 ## Pronto quando
 - Exercícios com halteres aparecem sem queda artificial no relatório e nos degraus de carga.
