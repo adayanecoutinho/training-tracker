@@ -650,11 +650,12 @@ def _hevy_action(routine_id, snapshot_id):
     return "update" if routine_id else "create"
 
 
-def _hevy_call(ctx, tool, fn, action=None):
+def _hevy_call(ctx, tool, fn, action=None, routine_id=None, proposal_hash=None):
     """Escopo, chamada e log de uma ferramenta do Hevy; erros viram ToolError com texto fixo.
 
-    O envio registra uma linha por chamada; as leituras, só as falhas. Nada de título,
-    exercício, carga, nota, id de rotina, id de cópia ou corpo de resposta.
+    O envio registra uma linha por chamada, com o id da rotina (o do resultado, senão o do
+    argumento) e o `proposal_hash`; as leituras, só as falhas. Nada de título, exercício,
+    carga, nota, id de cópia ou corpo de resposta.
     """
     assertion = context_assertion(ctx)
     code = "ok"
@@ -665,6 +666,8 @@ def _hevy_call(ctx, tool, fn, action=None):
         result = fn()
         if isinstance(result, dict) and isinstance(result.get("result"), str):
             code = result["result"]
+            if isinstance(result.get("routine_id"), str):
+                routine_id = result["routine_id"]
         return result
     except mcp_hevy.HevyError as error:
         code = error.code
@@ -674,7 +677,8 @@ def _hevy_call(ctx, tool, fn, action=None):
         raise ToolError(mcp_hevy.MESSAGES["io_error"]) from None
     finally:
         if tool == mcp_hevy.SAVE_TOOL:
-            mcp_hevy.log_call("hevy_write", tool, code, assertion, action)
+            mcp_hevy.log_call("hevy_write", tool, code, assertion, action, routine_id,
+                              proposal_hash)
         elif code != "ok":
             mcp_hevy.log_call("hevy_read", tool, code, assertion)
 
@@ -743,7 +747,8 @@ def _register_hevy_tools(server, hevy):
                           snapshot_id: str = "", ctx: Context = None) -> dict:
         return _hevy_call(ctx, mcp_hevy.SAVE_TOOL, lambda: hevy.save(
             routine, routine_id, base_version, proposal_hash, snapshot_id),
-            action=_hevy_action(routine_id, snapshot_id))
+            action=_hevy_action(routine_id, snapshot_id), routine_id=routine_id,
+            proposal_hash=proposal_hash)
 
 
 def hevy_history(connect=None):

@@ -6,6 +6,7 @@ matter, papéis e erros normalizados rodam em toda plataforma.
 """
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -687,3 +688,29 @@ class HttpWriteTests(HttpCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(Client is None, "needs the [mcp] extra")
+class LogLineTests(unittest.TestCase):
+    def test_one_line_per_write_even_with_a_root_handler(self):
+        logger, root = mcp_agent_notes.log, logging.getLogger()
+        saved = (list(logger.handlers), logger.propagate, logger.level, list(root.handlers),
+                 root.level)
+        buffer = io.StringIO()
+        try:
+            logger.handlers, logger.propagate, root.handlers = [], True, []
+            with patch("sys.stderr", buffer):
+                MCPServer("teste")  # basicConfig: handler no root, como na partida HTTP
+                mcp_agent_notes.setup_log()
+                mcp_agent_notes.log_write("write_agent_note", "plan", "created", 4,
+                                          {"sub": "example-client", "jti": "jti-1"})
+                mcp_agent_notes.log_event("dir_sync_failed")
+        finally:
+            logger.handlers, logger.propagate = saved[0], saved[1]
+            logger.setLevel(saved[2])
+            root.handlers = saved[3]
+            root.setLevel(saved[4])
+        lines = buffer.getvalue().splitlines()
+        self.assertEqual(len([line for line in lines if "agent_note_write" in line]), 1)
+        self.assertEqual(len([line for line in lines if "agent_note_event" in line]), 1)
+        self.assertEqual(len(lines), 2)
