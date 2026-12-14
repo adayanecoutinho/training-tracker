@@ -136,12 +136,50 @@ class QuickStartDatabaseTests(unittest.TestCase):
             for statement in denied:
                 with self.assertRaises(errors.InsufficientPrivilege, msg=statement):
                     conn.execute(statement)
+            # As consultas reais da página rodam com o papel (colunas de WHERE e ORDER BY inclusive).
+            from datetime import datetime, timezone
+
+            from treino_evolucao import painel
+            last_day = painel._max_date(conn, "v_daily_exercise_volume")
+            data = painel.collect(conn, last_day, datetime.now(timezone.utc))
+            self.assertTrue(data["windows"][90]["exercises"])
+            self.assertGreater(data["rows"], 0)
+            self.assertTrue(data["stale"])  # o quick start não grava cursor do Hevy
             conn.execute("SET default_transaction_read_only = off")
             for statement in ("SELECT * FROM workouts LIMIT 1", "SELECT * FROM sync_state",
                               "SELECT * FROM cardio_sessions LIMIT 1",
                               "INSERT INTO workouts DEFAULT VALUES", "CREATE TABLE x (id int)"):
                 with self.assertRaises(errors.InsufficientPrivilege, msg=statement):
                     conn.execute(statement)
+        self.check_dashboard_page(self.role_url("treino_painel", password))
+
+    def check_dashboard_page(self, painel_url):
+        """`treino painel` com o papel: página gerada, sem título de treino, e o job falha com dado velho."""
+        out_dir = self.root / "data" / "painel"
+        with self.psycopg.connect(self.url) as conn:
+            last_day = conn.execute("SELECT max(date) FROM v_daily_exercise_volume").fetchone()[0]
+        args = ("painel", "--saida", str(out_dir), "--hoje", last_day.isoformat())
+        env = {"TREINO_PAINEL_DATABASE_URL": painel_url, "DATABASE_URL": ""}
+        out = self.treino(*args, **env)
+        self.assertRegex(out, r"^Painel gerado: \d+ linhas lidas\.\n$")
+        page = (out_dir / "index.html").read_text(encoding="utf-8")
+        with self.psycopg.connect(self.url) as conn:
+            titles = [t for (t,) in conn.execute("SELECT DISTINCT title FROM workouts "
+                                                 "WHERE length(title) > 3")]
+        self.assertTrue(titles)
+        for title in titles:
+            self.assertNotIn(title, page)
+        self.assertGreater(page.count("<rect"), 0)
+        self.assertNotRegex(page, r"https?:")
+        self.assertNotIn("<script", page)
+
+        stale = subprocess.run([sys.executable, "-m", "treino_evolucao", *args, "--exigir-fresco"],
+                               env=self.env(**env), capture_output=True, text=True)
+        self.assertEqual(stale.returncode, 3, stale.stderr)
+        with self.psycopg.connect(self.url) as conn:
+            conn.execute("INSERT INTO sync_state (key, value) VALUES ('hevy_events_since', %s)",
+                         (datetime_now_iso(),))
+        self.treino(*args, "--exigir-fresco", **env)
 
     def check_mcp_read_only_role(self):
         from psycopg import errors
@@ -235,6 +273,12 @@ class QuickStartDatabaseTests(unittest.TestCase):
         # ADR 0011: every .md note of the fictional vault is a resource.
         notes = list((self.root / "examples" / "notes").rglob("*.md"))
         self.assertEqual(len(resources), len(notes))
+
+
+def datetime_now_iso():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def mcp_data_totals(conn):

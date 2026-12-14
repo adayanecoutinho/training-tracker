@@ -1,5 +1,5 @@
 ---
-description: Painel único de acompanhamento e o pré-requisito de normalizar o peso de halteres na análise.
+description: Normalizar o peso de halteres na análise e trazer esses exercícios de volta à tela de progressão do painel.
 ---
 
 # Painel e peso por haltere
@@ -16,16 +16,10 @@ Normalizar o peso de halteres para "peso de um haltere" na análise, sem alterar
 
 Até lá, o relatório pode mostrar queda aparente nesses exercícios: é mudança de convenção, não regressão.
 
-## Painel
+## Halteres no painel
 
-Quando houver algumas semanas de dados limpos, propor um painel único com:
-- progressão por exercício;
-- volume semanal por músculo;
-- aderência (treinos por semana, semanas válidas do bloco);
-- cardio semanal.
-
-Decidido no [ADR 0015](../adr/0015-painel-de-evolucao.md), aceito em 2026-12-14. A tela de progressão sai só com exercícios de máquina e barra; os de halteres voltam depois da normalização acima.
+O painel do [ADR 0015](../adr/0015-painel-de-evolucao.md) já existe ([como-funciona.md](../como-funciona.md)); a tela de progressão mostra só máquina e barra. Depois da normalização acima, os exercícios de halteres voltam para ela.
 
 ## Pronto quando
 - Exercícios com halteres aparecem sem queda artificial no relatório e nos degraus de carga.
-- O painel abre no celular e se atualiza sozinho depois do sync.
+- A tela de progressão do painel mostra também os exercícios de halteres.

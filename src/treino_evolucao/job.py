@@ -1,7 +1,7 @@
 """Executa uma tarefa agendada e avisa o Healthchecks.io (início, sucesso ou falha).
 
-Uso: python job.py sync | relatorio
-     treino job sync | relatorio
+Uso: python job.py sync | relatorio | painel
+     treino job sync | relatorio | painel
 
 Os passos rodam com cwd na raiz do projeto (ROOT), para `treino job` funcionar
 fora do checkout; `python job.py sync` na raiz continua igual. A URL de ping é
@@ -22,6 +22,8 @@ from .env import ROOT
 JOBS = {
     "sync": ("HEALTHCHECK_URL_SYNC", [["sync.py"], ["sync_strava.py"]]),
     "relatorio": ("HEALTHCHECK_URL_RELATORIO", [["report.py", "--weeks", "8"], ["load_steps.py"]]),
+    # ADR 0015: roda logo depois de `job sync`; dado velho grava a página e ainda assim falha.
+    "painel": ("HEALTHCHECK_URL_PAINEL", [["-m", "treino_evolucao", "painel", "--exigir-fresco"]]),
 }
 
 
@@ -51,7 +53,7 @@ def run(name, runner=subprocess.run):
         print(f"[{name}] python {' '.join(step)}", flush=True)
         result = runner([sys.executable, *step], cwd=str(ROOT))
         if result.returncode != 0:
-            ping(base, "/fail", f"{name}: {step[0]} terminou com código {result.returncode}")
+            ping(base, "/fail", f"{name}: {' '.join(step)} terminou com código {result.returncode}")
             return result.returncode or 1
     ping(base)
     return 0

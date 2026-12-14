@@ -54,7 +54,7 @@ The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off,
 
 ## Scheduled job and monitoring
 
-`job.py sync` runs `sync.py` then `sync_strava.py`; `job.py relatorio` runs `report.py --weeks 8` then `load_steps.py`. Each job pings `<url>/start`, then `<url>` on success or `<url>/fail` with only the step name and exit code. The URL comes from the environment and is never printed; a failed ping never fails the job; a failed step stops the job with its exit code. A missed or failed run is therefore visible from outside, through the health-check service.
+`job.py sync` runs `sync.py` then `sync_strava.py`; `job.py relatorio` runs `report.py --weeks 8` then `load_steps.py`; `job.py painel` runs `treino painel --exigir-fresco` (ADR 0015), which writes the dashboard page atomically and exits 3 when the last Hevy sync is more than two days old. Each job pings `<url>/start`, then `<url>` on success or `<url>/fail` with only the step name and exit code. The URL comes from the environment and is never printed; a failed ping never fails the job; a failed step stops the job with its exit code. A missed or failed run is therefore visible from outside, through the health-check service.
 
 ## MCP server
 

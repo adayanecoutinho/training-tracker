@@ -1,0 +1,35 @@
+---
+description: "Deploy note for ADR 0015: tailnet, ACL both ways, neutral name, Tailscale Serve without Funnel, job variables, health check and the gateway allow-list for the evolution dashboard."
+---
+
+# Deploy: evolution dashboard (ADR 0015)
+
+Handoff to Infra and DevOps and to the gateway repository. The code is `painel.py`, `treino job painel` and migration `20261214120000` (see [como-funciona.md](como-funciona.md)); nothing below is automated here. Placeholders in `<angle brackets>` stand for real values, which never go into a repository. The page holds real health data: it never goes to git, a pull request, a log or a public host.
+
+## Database and job on the server
+
+1. **Migration.** Apply `20261214120000_dashboard_views_and_role.sql` (`treino init-db`). It adds the daily views, the freshness view, the `treino_painel` role and the new `treino_mcp` grants; the weekly muscle view keeps its columns.
+2. **Role password.** Set `TREINO_PAINEL_PASSWORD` (at least 16 characters, from the password manager) only for one run of `treino setup painel-role` with the admin `DATABASE_URL`. Never store it next to the job.
+3. **Variables of the scheduled task.** Add `TREINO_PAINEL_DATABASE_URL=postgresql://treino_painel:<password>@<host>:<port>/<db>` and `HEALTHCHECK_URL_PAINEL=<ping-url>` to the environment file of the task (outside git, mode 600). The page never falls back to `DATABASE_URL`.
+4. **Same task, after the sync.** Run `treino job painel` right after `treino job sync`, in the same scheduled task. Create one more check in the health check service for it, with the same period and grace as the sync.
+5. **Output folder.** The page goes to `data/painel/index.html` under the project root (`TREINO_ROOT`, `/app` in the image). In the container, bind-mount a host folder `<painel-host-dir>` at `/app/data/painel`, outside the vault, owned by the container user (uid 10001), mode 700. The file is written with mode 600 and replaced atomically; it needs no backup.
+6. **Staleness.** The job pings `/fail` when it crashes and also when the last successful Hevy sync is more than two days old; the page is still written and shows a warning. The log has only the row count.
+
+## Tailnet (Infra)
+
+1. **Join.** Join the server to the tailnet with a neutral machine name: nothing about training or health (no "treino", no "saude"), because the Serve certificate goes to the public Certificate Transparency logs. Disable node key expiry and tag it `tag:server`.
+2. **ACL both ways.** Only the owner's devices reach `tag:server:443`. `tag:server` has no allowed destination, so the server cannot reach her phone or laptop. No other port of the server is open to the tailnet.
+3. **Serve, never Funnel.** `tailscale serve --bg <painel-host-dir>` serves the folder over HTTPS on the tailnet name. Funnel stays off (`tailscale funnel status` shows nothing). No proxy label, no public DNS name, no public port.
+4. **Phone.** The owner installs the Tailscale app, opens `https://<machine-name>.<tailnet>.ts.net/`, and saves it to the home screen.
+
+## Gateway (other repository)
+
+- Add the public name `training_period_totals` to the tool allow-list of the clients' profiles, under `training:read`. No new scope and no `tool_scopes` entry. Restart the gateway after the MCP service runs an image with `period_totals`: a gateway that lists a tool its backend does not offer refuses to start.
+
+## Check after deploy
+
+- From a device outside the tailnet, the machine name does not resolve and the server answers nothing on 443.
+- From the server, `tailscale ping` and a TCP connect to each of the owner's devices fail.
+- From the owner's phone, the page opens, every screen shows "Dados até <date>", and the browser's network log shows one request only.
+- With the Hevy sync stopped for three days, the `painel` check goes to failure; after a good sync and job run, it is green again.
+- With `training:read`, `tools/list` in the chat shows `training_period_totals`, and its totals for the last 30 days match screen 1 of the page.
