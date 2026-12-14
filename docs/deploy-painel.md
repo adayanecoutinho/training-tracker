@@ -24,7 +24,11 @@ Handoff to Infra and DevOps and to the gateway repository. The code is `painel.p
 
 ## Gateway (other repository)
 
-- Add the public name `training_period_totals` to the tool allow-list of the clients' profiles, under `training:read`. No new scope and no `tool_scopes` entry. Restart the gateway after the MCP service runs an image with `period_totals`: a gateway that lists a tool its backend does not offer refuses to start.
+Order: the migration above, then an MCP service image with `period_totals`, then the gateway. Without the migration's grants the tool answers `database query failed`; a gateway that lists a tool its backend does not offer refuses to start.
+
+1. **Tools.** Add `period_totals` to `[backends.training].tools`.
+2. **`tool_scopes`.** No entry: the tool inherits the `training:read` default, which is what it needs. No new scope.
+3. **Allowlist.** Add the public name `training_period_totals` to the `claude` client, then restart the gateway.
 
 ## Check after deploy
 

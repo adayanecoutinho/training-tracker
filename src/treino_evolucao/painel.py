@@ -99,8 +99,10 @@ def collect(conn, today, now):
 
     windows = {}
     for days in WINDOWS:
+        # Lista inteira (até o limite da ferramenta) e corte em Python: o top por sessões
+        # não pode depender do corte por séries.
         totals = mcp_data.period_totals(conn, today - timedelta(days=days - 1), today,
-                                        limit=TOP_ROWS)
+                                        limit=mcp_data.MAX_TOTAL_ROWS)
         windows[days] = totals
         data["rows"] += len(totals["exercises"]) + len(totals["muscles"]) + len(totals["cardio"])
     data["windows"] = windows
@@ -322,14 +324,16 @@ def screen_window(data):
         totals = data["windows"][days]
         exercises = [(row["canonical_name"], row["effective_sets"],
                       (f'{row["canonical_name"]}: {num(row["effective_sets"])} séries em '
-                       f'{num(row["sessions"])} sessões')) for row in totals["exercises"]]
+                       f'{num(row["sessions"])} sessões'))
+                     for row in totals["exercises"][:TOP_ROWS]]
         by_sessions = sorted(totals["exercises"],
                              key=lambda r: (-float(r["sessions"]), r["canonical_name"]))
         sessions = [(row["canonical_name"], row["sessions"],
                      f'{row["canonical_name"]}: {num(row["sessions"])} sessões')
-                    for row in by_sessions]
+                    for row in by_sessions[:TOP_ROWS]]
         muscles = [(row["muscle"], row["effective_sets"],
-                    f'{row["muscle"]}: {num(row["effective_sets"])} séries') for row in totals["muscles"]]
+                    f'{row["muscle"]}: {num(row["effective_sets"])} séries')
+                   for row in totals["muscles"][:TOP_ROWS]]
         panels.append(
             f'<div class="panel p{days}">'
             f'<h3>Exercícios por séries efetivas</h3>{hbars(exercises)}'

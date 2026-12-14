@@ -17,15 +17,14 @@ from treino_evolucao import job, mcp_data, painel
 
 TODAY = date(2026, 3, 30)
 NOW = datetime(2026, 3, 30, 12, tzinfo=timezone.utc)
-# Valor que nunca pode chegar à página: a página não lê título, nota nem nome livre.
-SECRET = "TITULO-FICTICIO-SECRETO"
 
 
 class FakeConn:
     """Responde pela visão citada no SQL, com dados inventados."""
 
-    def __init__(self, last_sync=NOW - timedelta(hours=20), empty=False):
+    def __init__(self, last_sync=NOW - timedelta(hours=20), empty=False, exercises=None):
         self.sql, self.last_sync, self.empty = [], last_sync, empty
+        self.exercises = exercises
 
     def __enter__(self):
         return self
@@ -36,6 +35,8 @@ class FakeConn:
     def rows(self, sql):
         if self.empty and "max(" not in sql and "v_hevy_sync" not in sql:
             return []
+        if "FROM v_daily_exercise_volume" in sql and self.exercises:
+            return self.exercises
         if "FROM v_daily_exercise_volume" in sql:
             return [("Exercicio <A>", Decimal(18), 6, Decimal(1200)),
                     ("Exercicio B", Decimal(9), 7, Decimal(800))]
@@ -130,7 +131,6 @@ class HtmlTests(unittest.TestCase):
         _, page = build_html()
         self.assertIn("Exercicio &lt;A&gt;: 18 séries em 6 sessões", page)
         self.assertNotIn("<A>", page)
-        self.assertNotIn(SECRET, page)
 
     def test_every_screen_says_data_through(self):
         _, page = build_html()
@@ -142,6 +142,14 @@ class HtmlTests(unittest.TestCase):
         _, page = build_html()
         self.assertIn('<input type="radio" name="janela" id="j30" checked>', page)
         self.assertEqual(len(re.findall(r'type="radio" name="janela"', page)), 3)
+
+    def test_top_by_sessions_is_not_cut_by_the_top_by_sets(self):
+        rows = [(f"Exercicio {i:02d}", Decimal(30 - i), 3, Decimal(100)) for i in range(11)]
+        rows.append(("Exercicio frequente", Decimal(16), 8, Decimal(100)))
+        _, page = build_html(FakeConn(exercises=rows))
+        self.assertIn("Exercicio frequente: 8 sessões", page)
+        self.assertNotIn("Exercicio frequente: 16 séries", page)
+        self.assertEqual(page.count("Exercicio 10: 20 séries"), 0)
 
     def test_cardio_split_by_sport_with_30_day_totals(self):
         _, page = build_html()
