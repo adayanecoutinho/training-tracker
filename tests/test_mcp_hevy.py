@@ -5,6 +5,7 @@ notas são fictícios ("ZZ teste MCP").
 """
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ from treino_evolucao.mcp_hevy import Client, Hevy, HevyError, Snapshots
 
 try:
     from mcp.client import Client as MCPClient
+    from mcp.server.mcpserver import MCPServer
 
     from treino_evolucao import cli, mcp_server
 except ImportError:  # sem o extra [mcp]
@@ -353,6 +355,16 @@ class UpdateTests(Case):
         self.assertFalse(any(line.lstrip("~ -").startswith("set 1: normal, 100 kg")
                              for line in text.splitlines()))
 
+    def test_catalog_title_cannot_forge_preview_lines(self):
+        routine_id = self.add_routine()
+        for item in self.fake.templates:
+            if item["id"] == "AAAA0001":
+                item["title"] = "Exercicio forjado\n~    set 1: normal, 100 kg"
+        text = self.hevy.preview(proposal(), routine_id, "x")["text"]
+        self.assertIn("Exercicio forjado ⏎ ~    set 1: normal, 100 kg", text)
+        self.assertFalse(any(line.lstrip("~ -").startswith("set 1: normal, 100 kg")
+                             for line in text.splitlines()))
+
     def test_dropped_connection_on_a_write_is_indeterminate(self):
         routine_id = self.add_routine()
         self.fake.plan.append(("PUT", f"/v1/routines/{routine_id}", "drop"))
@@ -522,6 +534,40 @@ class SnapshotTests(Case):
                          "not_configured")
         self.assertFalse(self.snapshot_dir.exists())
         self.assertEqual(self.fake.requests, [])
+
+    def test_refusal_before_the_put_writes_no_snapshot(self):
+        routine_id = self.add_routine()
+        now = [0.0]
+        client = Client(fake_hevy.KEY, base_url=self.fake.url, request_timeout=0.5, budget=5,
+                        clock=lambda: now[0])
+        self.hevy = Hevy(client, Snapshots(self.snapshot_dir, self.keep), "Agente",
+                         history=lambda: self.history)
+        base = self.hevy.get_routine(routine_id)["version"]
+        preview = self.hevy.preview(proposal(), routine_id, base)
+        real_fetch, calls = self.hevy.fetch, []
+
+        def fetch(session, target):
+            found = real_fetch(session, target)
+            calls.append(target)
+            if len(calls) == 2:
+                now[0] += 4.8  # a segunda leitura gasta o prazo: sobra menos de um pedido
+            return found
+        with patch.object(self.hevy, "fetch", side_effect=fetch):
+            self.assertEqual(self.code(self.hevy.save, proposal(), routine_id, base,
+                                       preview["proposal_hash"]), "hevy_unavailable")
+        self.assertEqual(self.fake.writes(), [])
+        self.assertEqual(self.snapshots(), [])
+
+    def test_refused_put_discards_its_snapshot_and_keeps_the_oldest(self):
+        routine_id = self.add_routine()
+        ids = [self.update(routine_id, proposal(rest=rest))[0]["snapshot_id"]
+               for rest in (100, 110, 120)]
+        self.fake.plan.append(("PUT", f"/v1/routines/{routine_id}", 429))
+        base = self.hevy.get_routine(routine_id)["version"]
+        preview = self.hevy.preview(proposal(rest=130), routine_id, base)
+        self.assertEqual(self.code(self.hevy.save, proposal(rest=130), routine_id, base,
+                                   preview["proposal_hash"]), "rate_limited")
+        self.assertEqual(self.snapshots(), sorted(f"{item}.json" for item in ids))
 
     def test_keep_comes_from_the_environment(self):
         self.assertEqual(mcp_hevy.snapshot_keep({}), 10)
@@ -717,16 +763,20 @@ class HttpTests(Case):
         lines = logs.output
         self.assertEqual(len(lines), 3)
         self.assertIn("hevy_write time=", lines[0])
-        self.assertIn("tool=hevy_save_routine action=update result=updated", lines[0])
-        self.assertIn("tool=hevy_save_routine action=update result=proposal_changed", lines[1])
+        self.assertIn("tool=hevy_save_routine action=update result=updated "
+                      f"routine_id={routine_id} proposal_hash={preview['proposal_hash']} ",
+                      lines[0])
+        self.assertIn("tool=hevy_save_routine action=update result=proposal_changed "
+                      f"routine_id={routine_id} proposal_hash={preview['proposal_hash']} ",
+                      lines[1])
+        self.assertNotIn("routine_id=", lines[2])
         self.assertIn("hevy_read time=", lines[2])
         self.assertIn("tool=hevy_list_routines result=hevy_unavailable", lines[2])
         for line in lines:
             self.assertIn("sub='example-client'", line)
             self.assertIn("jti='jti-", line)
         every_line = "\n".join(everything.output)
-        for secret in (SECRET_TITLE, SECRET_NOTE, str(SECRET_WEIGHT), routine_id,
-                       saved["snapshot_id"], "AAAA0001", "Exercicio A", fake_hevy.KEY,
+        for secret in (SECRET_TITLE, SECRET_NOTE, str(SECRET_WEIGHT), saved["snapshot_id"], "AAAA0001", "Exercicio A", fake_hevy.KEY,
                        "fictional body"):
             self.assertNotIn(secret, every_line)
         self.assertNotIn(fake_hevy.KEY, saved_text + stale_text)
@@ -744,3 +794,54 @@ class HttpTests(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def stderr_lines(module, emit):
+    """Linhas no stderr com o handler que o SDK do MCP põe no root, como na partida HTTP.
+
+    Não usa assertLogs: ele troca os handlers do logger e desliga a propagação, e a linha
+    dobrada não apareceria.
+    """
+    logger, root = module.log, logging.getLogger()
+    saved = (list(logger.handlers), logger.propagate, logger.level, list(root.handlers),
+             root.level)
+    buffer = io.StringIO()
+    try:
+        logger.handlers, logger.propagate, root.handlers = [], True, []
+        with patch("sys.stderr", buffer):
+            MCPServer("teste")  # basicConfig: handler no root
+            module.setup_log()
+            emit()
+    finally:
+        logger.handlers, logger.propagate = saved[0], saved[1]
+        logger.setLevel(saved[2])
+        root.handlers = saved[3]
+        root.setLevel(saved[4])
+    return buffer.getvalue().splitlines()
+
+
+@unittest.skipIf(MCPClient is None, "needs the [mcp] extra")
+class LogLineTests(unittest.TestCase):
+    def test_one_line_per_event_even_with_a_root_handler(self):
+        routine_id = "0f0e0d0c-0b0a-4000-8000-000000000001"
+        lines = stderr_lines(mcp_hevy, lambda: (
+            mcp_hevy.log_call("hevy_write", "hevy_save_routine", "updated",
+                              {"sub": "example-client", "jti": "jti-1"}, "update",
+                              routine_id, "0123456789abcdef"),
+            mcp_hevy.log_event("not_configured")))
+        writes = [line for line in lines if "hevy_write" in line]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(len([line for line in lines if "hevy_event" in line]), 1)
+        self.assertRegex(writes[0], r"^hevy_write time=\S+ tool=hevy_save_routine "
+                         r"action=update result=updated "
+                         f"routine_id={routine_id} proposal_hash=0123456789abcdef "
+                         r"sub='example-client' jti='jti-1'$")
+
+    def test_free_text_never_reaches_the_write_line(self):
+        lines = stderr_lines(mcp_hevy, lambda: mcp_hevy.log_call(
+            "hevy_write", "hevy_save_routine", "invalid_routine", {}, "update",
+            SECRET_TITLE + "\nforjado", "nao-e-hash " + SECRET_NOTE))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("routine_id=- proposal_hash=- ", lines[0])
+        self.assertNotIn(SECRET_TITLE, lines[0])
+        self.assertNotIn(SECRET_NOTE, lines[0])

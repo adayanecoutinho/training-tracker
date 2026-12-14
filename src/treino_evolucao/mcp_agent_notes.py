@@ -121,13 +121,17 @@ def version_of(data):
 
 
 def setup_log():
-    """Handler próprio em stderr: o uvicorn roda com nível warning e o INFO sumiria."""
+    """Handler próprio em stderr: o uvicorn roda com nível warning e o INFO sumiria.
+
+    Sem propagar: o SDK do MCP põe um handler no root, e cada linha sairia duas vezes.
+    """
     if not any(getattr(handler, "_treino_agent_notes", False) for handler in log.handlers):
         handler = logging.StreamHandler(sys.stderr)
         handler.setFormatter(logging.Formatter("%(message)s"))
         handler._treino_agent_notes = True
         log.addHandler(handler)
     log.setLevel(logging.INFO)
+    log.propagate = False
 
 
 def log_event(code):

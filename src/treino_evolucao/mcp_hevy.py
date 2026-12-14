@@ -82,6 +82,7 @@ ROUTES = (
 QUERY_KEYS = frozenset({"page", "pageSize"})
 ROUTINE_ID = re.compile(_UUID)
 TEMPLATE_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+PROPOSAL_HASH = re.compile(f"[0-9a-f]{{{HASH_CHARS}}}")
 SNAPSHOT_ID = re.compile(r"[0-9a-f]{16}-[0-9]{8}T[0-9]{12}Z-[0-9a-f]{8}")
 SET_TYPES = ("warmup", "normal", "failure", "dropset")
 # Campos que cada tipo de template aceita; um tipo desconhecido aceita todos.
@@ -157,28 +158,44 @@ class Indeterminate(Exception):
 
 
 def setup_log():
-    """Handler próprio em stderr, como o das notas: o uvicorn roda com nível warning."""
+    """Handler próprio em stderr, como o das notas: o uvicorn roda com nível warning.
+
+    Sem propagar: o SDK do MCP põe um handler no root, e cada linha sairia duas vezes.
+    """
     if not any(getattr(handler, "_treino_hevy", False) for handler in log.handlers):
         handler = logging.StreamHandler(sys.stderr)
         handler.setFormatter(logging.Formatter("%(message)s"))
         handler._treino_hevy = True
         log.addHandler(handler)
     log.setLevel(logging.INFO)
+    log.propagate = False
 
 
 def log_event(code):
     log.warning("hevy_event code=%s", code)
 
 
-def log_call(event, tool, result, assertion, action=None):
-    """Uma linha, sem conteúdo: evento, ferramenta, ação, resultado, sub e jti."""
+def log_call(event, tool, result, assertion, action=None, routine_id=None,
+             proposal_hash_value=None):
+    """Uma linha, sem conteúdo: evento, ferramenta, ação, resultado, sub e jti.
+
+    O envio acrescenta o id da rotina e o `proposal_hash`, cada um só no formato esperado
+    (senão `-`): um texto livre do cliente nunca chega ao log.
+    """
     assertion = assertion or {}
     stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     sub = str(assertion.get("sub", "-"))[:128]
     jti = str(assertion.get("jti", "-"))[:128]
     action_part = f" action={action}" if action else ""
-    log.info("%s time=%s tool=%s%s result=%s sub=%r jti=%r",
-             event, stamp, tool, action_part, result, sub, jti)
+    write_part = ""
+    if event == "hevy_write":
+        routine_part = routine_id.lower() if isinstance(routine_id, str) \
+            and ROUTINE_ID.fullmatch(routine_id) else "-"
+        hash_part = proposal_hash_value if isinstance(proposal_hash_value, str) \
+            and PROPOSAL_HASH.fullmatch(proposal_hash_value) else "-"
+        write_part = f" routine_id={routine_part} proposal_hash={hash_part}"
+    log.info("%s time=%s tool=%s%s result=%s%s sub=%r jti=%r",
+             event, stamp, tool, action_part, result, write_part, sub, jti)
 
 
 # ---- cliente HTTP -------------------------------------------------------------
@@ -269,6 +286,11 @@ class Session:
             if write:
                 return None
             raise HevyError("hevy_unavailable") from None
+
+    def check_write(self):
+        """Recusa antes de gravar a cópia: uma escrita precisa de um pedido inteiro de tempo."""
+        if self.deadline - self.client.clock() < self.client.request_timeout:
+            raise HevyError("hevy_unavailable")
 
     def pages(self, path, key, page_size, max_pages):
         """Itens de um endpoint paginado; recusa uma página que não seja lista."""
@@ -604,7 +626,7 @@ class Snapshots:
         return hashlib.sha256(routine_id.lower().encode("ascii")).hexdigest()[:16]
 
     def save(self, routine_id, routine, extra):
-        """Grava a cópia, apaga as mais antigas da rotina além de `keep` e devolve o id."""
+        """Grava a cópia e devolve o id. A retenção vem depois do envio (`retain`)."""
         folder = self._folder()
         key = self.routine_key(routine_id)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -632,10 +654,20 @@ class Snapshots:
             except OSError:
                 pass
             raise HevyError("snapshot_failed") from None
-        self._retain(folder, key)
         return snapshot_id
 
-    def _retain(self, folder, key):
+    def retain(self, routine_id):
+        """Apaga as cópias mais antigas da rotina além de `keep`; uma falha só vira evento.
+
+        Roda só depois que o PUT saiu: uma cópia descartada antes do envio não custa a mais
+        antiga que fica.
+        """
+        key = self.routine_key(routine_id)
+        try:
+            folder = self._folder()
+        except HevyError:
+            log_event("snapshot_retention_failed")
+            return
         try:
             names = sorted(entry.name for entry in os.scandir(folder)
                            if entry.name.startswith(key + "-") and entry.name.endswith(".json")
@@ -944,19 +976,26 @@ class Hevy:
             return _result("already_applied", target, version)
         if base != version:
             raise HevyError("stale_version")
-        snapshot_id = self.snapshots.save(target, current, extra)
-        # Lê de novo logo antes do PUT: a cópia é da rotina que o PUT substitui.
-        _, extra, again = self.fetch(session, target)
+        # Lê de novo logo antes do PUT: a cópia é da rotina que o PUT substitui. Ela só é
+        # gravada depois das checagens que recusam sem enviar nada.
+        current, extra, again = self.fetch(session, target)
         if again != version:
-            self.snapshots.discard(snapshot_id)  # nada foi enviado
             raise HevyError("stale_version")
         # A pasta e a nota da rotina nunca mudam neste fluxo: o PUT repete as atuais, e um
         # revert também (a cópia as guarda só como registro).
         body = hevy_body(final, extra["folder_id"], extra["notes"])
+        session.check_write()
+        snapshot_id = self.snapshots.save(target, current, extra)
         try:
             session.request("PUT", f"/v1/routines/{target}", body=body)
         except Indeterminate:
+            self.snapshots.retain(target)
             return _result("indeterminate", target, None, snapshot_id)
+        except HevyError:
+            # Recusa sem mudança no Hevy (prazo antes do envio, 4xx, 429): a cópia não serve.
+            self.snapshots.discard(snapshot_id)
+            raise
+        self.snapshots.retain(target)
         return self._verify(session, target, final, "reverted" if action == "revert"
                             else "updated", snapshot_id)
 
@@ -1048,7 +1087,8 @@ def _one_line(text):
 
 
 def _exercise_lines(exercise, catalog):
-    title = (catalog.get(exercise["template_id"]) or {}).get("title") or "unknown template"
+    title = _one_line((catalog.get(exercise["template_id"]) or {}).get("title")
+                      or "unknown template")
     rest = "no rest set" if exercise["rest_seconds"] is None \
         else f"rest {exercise['rest_seconds']} s"
     superset = "" if exercise["superset"] is None else f", superset {exercise['superset'] + 1}"
