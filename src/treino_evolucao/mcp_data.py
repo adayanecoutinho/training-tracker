@@ -238,8 +238,9 @@ TOTALS_UNITS = {
     "effective_sets": "sets, warm-ups excluded; per muscle: primary 1, each distinct "
                       "secondary 0.5",
     "sessions": "workouts (or cardio activities) in the period",
-    "effective_tonnage_kg": "kg (weight x reps, warm-ups excluded; dumbbell loads are mixed, 
-                            "total of both hands or per dumbbell, so treat their tonnage as approximate)",
+    "effective_tonnage_kg": ("kg (weight x reps, warm-ups excluded; dumbbell loads are mixed, "
+                             "total of both hands or per dumbbell, so treat their tonnage as "
+                             "approximate)"),
     "moving_minutes": "moving time, minutes",
     "km": "distance, km",
     "date": "local date (America/Sao_Paulo)",
