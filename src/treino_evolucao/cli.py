@@ -28,7 +28,7 @@ COMMANDS = {
     "load-steps": ("load_steps", "degraus de carga por exercício em reports/"),
 }
 ALIASES = {"generate": "generate_aliases", "apply": "apply_aliases"}
-SETUP = {"strava": "strava_auth", "mcp-role": "mcp_role"}
+SETUP = {"strava": "strava_auth", "mcp-role": "mcp_role", "painel-role": "painel_role"}
 
 
 def _module(name):

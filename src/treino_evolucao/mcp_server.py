@@ -461,6 +461,26 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
     def list_exercises(limit: int = 200) -> dict:
         return query(lambda conn: mcp_data.list_exercises(conn, limit=limit))
 
+    @server.tool(annotations=READ_ONLY, description=(
+        "Totals for a period, largest first: effective sets, workouts and tonnage per "
+        "canonical exercise; effective sets per muscle; cardio sessions, moving minutes and "
+        "km per sport type. Answers \"what did I do most\" for any window, with the same "
+        "numbers as the evolution dashboard. Reads `v_daily_exercise_volume`, "
+        "`v_daily_volume_by_muscle` and `v_daily_cardio_by_sport`. "
+        f"Source: {mcp_data.TOTALS_SOURCE}. Units: "
+        + "; ".join(f"{k}: {v}" for k, v in mcp_data.TOTALS_UNITS.items()) + ". "
+        + PERIOD_HELP
+        + f"`limit` caps the rows of each list (default 50, max {mcp_data.MAX_TOTAL_ROWS}). "
+        "The result carries `data_through`, the date of the most recent data in each view."))
+    def period_totals(weeks: int | None = None, since: str | None = None,
+                      until: str | None = None, limit: int = 50) -> dict:
+        try:
+            since_date, until_date = mcp_data.period(weeks=weeks, since=since, until=until)
+        except ValueError as error:
+            raise ToolError(str(error)) from None
+        return query(lambda conn: mcp_data.period_totals(conn, since_date, until_date,
+                                                         limit=limit))
+
     @server.tool(name="cycle_state", annotations=READ_ONLY, description=(
         "Computed state of the current training cycle: last routine done, next routine, "
         "mesocycle week and the routines done this week. Use it for the next routine and "

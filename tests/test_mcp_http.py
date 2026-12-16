@@ -22,6 +22,7 @@ KEY = b"fictional-test-key-for-adr-0012!"
 OTHER_KEY = b"another-fictional-key-for-tests!"
 NOW = 1_800_000_000
 TOOLS = {"session_summary", "weekly_volume_by_muscle", "exercise_progression", "weekly_cardio",
+         "period_totals",
          "list_exercises", "training_constraints", "cycle_state"}
 ACCEPT = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 # Vetor de teste publicado no ADR 0012: o gateway prova que gera o mesmo cabeçalho.

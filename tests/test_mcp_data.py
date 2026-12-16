@@ -63,6 +63,34 @@ class ColumnTests(unittest.TestCase):
         self.assertEqual(len(result["rows"]), 2)
 
 
+class PeriodTotalsTests(unittest.TestCase):
+    def test_totals_read_the_three_daily_views_with_parameters_only(self):
+        conn = FakeConn([("Exercicio A", Decimal(18), 6, Decimal(1200))])
+        result = mcp_data.period_totals(conn, date(2026, 3, 1), date(2026, 3, 30), limit=5)
+        selects = [sql for sql, _ in conn.sql if "GROUP BY" in sql]
+        self.assertEqual(len(selects), 3)
+        for view, sql in zip(mcp_data.DAILY_VIEWS.values(), selects):
+            self.assertIn(f"FROM {view} WHERE date >= %s AND date <= %s", sql)
+        for sql, params in conn.sql:
+            lowered = sql.lower()
+            for column in mcp_data.FORBIDDEN_COLUMNS:
+                self.assertNotRegex(lowered, rf"\b{column}\b", sql)
+            if params:
+                self.assertEqual(params, [date(2026, 3, 1), date(2026, 3, 30), 6])
+        self.assertEqual(result["exercises"][0], {"canonical_name": "Exercicio A",
+                                                  "effective_sets": 18.0, "sessions": 6,
+                                                  "effective_tonnage_kg": 1200.0})
+        self.assertEqual(result["data_through"]["v_daily_cardio_by_sport"], "2026-03-30")
+        self.assertEqual(result["period"], {"from": "2026-03-01", "to": "2026-03-30"})
+
+    def test_totals_truncate_each_list(self):
+        conn = FakeConn([("Musculo B", Decimal(2))] * 3)
+        result = mcp_data.period_totals(conn, date(2026, 3, 1), limit=2)
+        self.assertEqual(result["truncated"], {"exercises": True, "muscles": True, "cardio": True})
+        self.assertEqual(len(result["muscles"]), 2)
+        self.assertEqual(conn.sql[0][1], [date(2026, 3, 1), 3])
+
+
 class PeriodTests(unittest.TestCase):
     def test_default_and_explicit_periods(self):
         today = date(2026, 3, 30)

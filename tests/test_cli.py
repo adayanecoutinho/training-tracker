@@ -34,6 +34,14 @@ class CliTests(unittest.TestCase):
             self.assertEqual(cli.main(["setup", "mcp-role"]), 1)
         self.assertNotIn("curta", err.getvalue())
 
+    def test_setup_painel_role_never_prints_a_short_password(self):
+        err = io.StringIO()
+        with patch.dict("os.environ", {"TREINO_PAINEL_PASSWORD": "curta"}), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["setup", "painel-role"]), 1)
+        self.assertIn("TREINO_PAINEL_PASSWORD", err.getvalue())
+        self.assertNotIn("curta", err.getvalue())
+
     def test_report_keeps_the_old_arguments(self):
         args = self.parse("report", "--weeks", "8")
         self.assertEqual((args.weeks, args.since, args.all_history), (8, None, False))

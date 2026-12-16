@@ -222,3 +222,74 @@ def exercise_templates(conn, limit=MAX_TEMPLATES):
         [max(1, min(int(limit), MAX_TEMPLATES))],
     ).fetchall()
     return [(name, template) for name, template in rows]
+
+
+# Totais de uma janela sobre as visões diárias (ADR 0015, decisão 7). A mesma função
+# monta a tela 1 do painel e a ferramenta `period_totals`, então "o que mais fiz" tem a
+# mesma resposta no chat e na página. Só as colunas concedidas aos dois papéis.
+DAILY_VIEWS = {
+    "exercises": "v_daily_exercise_volume",
+    "muscles": "v_daily_volume_by_muscle",
+    "cardio": "v_daily_cardio_by_sport",
+}
+TOTALS_SOURCE = ("Hevy and Obsidian sets (warm-ups and soft-deleted workouts excluded) and "
+                 "Strava activities (summary fields only)")
+TOTALS_UNITS = {
+    "effective_sets": "sets, warm-ups excluded; per muscle: primary 1, each distinct "
+                      "secondary 0.5",
+    "sessions": "workouts (or cardio activities) in the period",
+    "effective_tonnage_kg": ("kg (weight x reps, warm-ups excluded; dumbbell loads are mixed, "
+                             "total of both hands or per dumbbell, so treat their tonnage as "
+                             "approximate)"),
+    "moving_minutes": "moving time, minutes",
+    "km": "distance, km",
+    "date": "local date (America/Sao_Paulo)",
+}
+MAX_TOTAL_ROWS = 200
+
+_TOTALS_SQL = {
+    "exercises": (
+        ("SELECT canonical_name, SUM(effective_sets), SUM(sessions), SUM(effective_tonnage_kg) "
+        "FROM v_daily_exercise_volume WHERE {where} GROUP BY canonical_name "
+        "ORDER BY 2 DESC, 3 DESC, canonical_name LIMIT %s"),
+        ("canonical_name", "effective_sets", "sessions", "effective_tonnage_kg"),
+    ),
+    "muscles": (
+        ("SELECT muscle, SUM(effective_sets) FROM v_daily_volume_by_muscle WHERE {where} "
+        "GROUP BY muscle ORDER BY 2 DESC, muscle LIMIT %s"),
+        ("muscle", "effective_sets"),
+    ),
+    "cardio": (
+        ("SELECT sport_type, SUM(sessions), SUM(moving_minutes), SUM(km) "
+        "FROM v_daily_cardio_by_sport WHERE {where} GROUP BY sport_type "
+        "ORDER BY 3 DESC, sport_type LIMIT %s"),
+        ("sport_type", "sessions", "moving_minutes", "km"),
+    ),
+}
+
+
+def period_totals(conn, since_date, until_date=None, limit=MAX_TOTAL_ROWS):
+    """Exercícios, músculos e cardio somados na janela, do maior para o menor."""
+    limit = max(1, min(int(limit), MAX_TOTAL_ROWS))
+    where, params = ["date >= %s"], [since_date]
+    if until_date:
+        where.append("date <= %s")
+        params.append(until_date)
+    result = {
+        "views": list(DAILY_VIEWS.values()),
+        "source": TOTALS_SOURCE,
+        "units": TOTALS_UNITS,
+        "period": {"from": since_date.isoformat(),
+                   "to": until_date.isoformat() if until_date else None},
+        "data_through": {},
+        "data_through_meaning": "date of the most recent record in each whole view",
+        "truncated": {},
+    }
+    for key, view in DAILY_VIEWS.items():
+        sql, columns = _TOTALS_SQL[key]
+        rows = conn.execute(sql.format(where=" AND ".join(where)), [*params, limit + 1]).fetchall()
+        result["truncated"][key] = len(rows) > limit
+        result[key] = [dict(zip(columns, map(_jsonable, row))) for row in rows[:limit]]
+        through = conn.execute(f"SELECT max(date) FROM {view}").fetchone()[0]
+        result["data_through"][view] = _jsonable(through)
+    return result
