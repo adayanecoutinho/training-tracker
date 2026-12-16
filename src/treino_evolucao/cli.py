@@ -26,6 +26,7 @@ COMMANDS = {
     "verify": ("verify", "confere as visões contra uma recontagem independente"),
     "report": ("report", "relatório semanal descritivo em reports/"),
     "load-steps": ("load_steps", "degraus de carga por exercício em reports/"),
+    "painel": ("painel", "painel de evolução: um index.html estático em data/painel/"),
 }
 ALIASES = {"generate": "generate_aliases", "apply": "apply_aliases"}
 SETUP = {"strava": "strava_auth", "mcp-role": "mcp_role", "painel-role": "painel_role"}
@@ -44,7 +45,7 @@ def build_parser():
     for command, (module, help_text) in COMMANDS.items():
         cmd = sub.add_parser(command, help=help_text)
         cmd.set_defaults(module=module)
-        if module in ("report", "load_steps"):
+        if module in ("report", "load_steps", "painel"):
             cmd.set_defaults(with_args=True)
             # Mesmos argumentos do script antigo, definidos num lugar só.
             _module(module).add_arguments(cmd)

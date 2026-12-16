@@ -1,0 +1,40 @@
+---
+description: "Deploy note for ADR 0015: tailnet, ACL both ways, neutral name, Tailscale Serve without Funnel, job variables, health check and the gateway allow-list for the evolution dashboard."
+---
+
+# Deploy: evolution dashboard (ADR 0015)
+
+Handoff to Infra and DevOps and to the gateway repository. The code is `painel.py`, `treino job painel` and migration `20261214120000` (see [como-funciona.md](como-funciona.md)); nothing below is automated here. Placeholders in `<angle brackets>` stand for real values, which never go into a repository. The page holds real health data: it never goes to git, a pull request, a log or a public host.
+
+## Database and job on the server
+
+1. **Migrations.** Apply them the way earlier migrations were applied on that server (`supabase migration up`, or `treino init-db` on a plain Postgres), with the admin role. `20261214120000` adds the daily views, the freshness view, the `treino_painel` role and the new `treino_mcp` grants. `20261214125000` revokes every right of `anon`, `authenticated` and `service_role` on the tables and views of `public`, old ones included, and their default privileges: nothing here uses the Supabase data API. `20261214130000` applies to the **whole database**: it revokes `TEMPORARY` from `PUBLIC` and grants it back to every role without superuser that had it, except `treino_mcp` and `treino_painel`; roles created later get no TEMP from `PUBLIC`. Rollback of that one: `GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;`.
+2. **Role password.** Set `TREINO_PAINEL_PASSWORD` (at least 16 characters, from the password manager) only for one run of `treino setup painel-role` with the admin `DATABASE_URL`. Never store it next to the job.
+3. **Variables of the scheduled task.** Add `TREINO_PAINEL_DATABASE_URL=postgresql://treino_painel:<password>@<host>:<port>/<db>` and `HEALTHCHECK_URL_PAINEL=<ping-url>` to the environment file of the task (outside git, mode 600). The page never falls back to `DATABASE_URL`.
+4. **Same task, after the sync.** Run `treino job painel` right after `treino job sync`, in the same scheduled task. Create one more check in the health check service for it, with the same period and grace as the sync.
+5. **Output folder.** The page goes to `data/painel/index.html` under the project root (`TREINO_ROOT`, `/app` in the image). In the container, bind-mount a host folder `<painel-host-dir>` at `/app/data/painel`, outside the vault, owned by the container user (uid 10001), mode 700. The file is written with mode 600 and replaced atomically; it needs no backup.
+6. **Staleness.** The job pings `/fail` when it crashes and also when the last successful Hevy sync is more than two days old; the page is still written and shows a warning. The log has only the row count.
+
+## Tailnet (Infra)
+
+1. **Join.** Join the server to the tailnet with a neutral machine name: nothing about training or health (no "treino", no "saude"), because the Serve certificate goes to the public Certificate Transparency logs. Disable node key expiry and tag it `tag:server`.
+2. **ACL both ways.** In the policy file, delete the default rule that accepts `*` to `*:*`, declare `tag:server` in `tagOwners` (owner only), and allow only the owner's devices to `tag:server:443`. `tag:server` gets no rule as a source, so the server reaches none of her devices. Add a `tests` block, which Tailscale runs on every save: `{"src": "<owner>", "accept": ["tag:server:443"], "deny": ["tag:server:22", "tag:server:5432", "tag:server:58321", "tag:server:58322"]}` and `{"src": "tag:server", "deny": ["<owner-device>:22", "<owner-device>:443"]}`.
+3. **Serve, never Funnel.** Turn on MagicDNS and HTTPS certificates for the tailnet. `tailscale serve --bg <painel-host-dir>` serves the folder over HTTPS on the tailnet name. Do not give `tag:server` the `funnel` node attribute in `nodeAttrs`, so Funnel is impossible by policy, and `tailscale funnel status` shows nothing. No proxy label, no public DNS name, no public port.
+4. **Phone.** The owner installs the Tailscale app, opens `https://<machine-name>.<tailnet>.ts.net/`, and saves it to the home screen.
+
+## Gateway (other repository)
+
+Order: the migration above, then an MCP service image with `period_totals`, then the gateway. Without the migration's grants the tool answers `database query failed`; a gateway that lists a tool its backend does not offer refuses to start.
+
+1. **Tools.** Add `period_totals` to `[backends.training].tools`.
+2. **`tool_scopes`.** No entry: the tool inherits the `training:read` default, which is what it needs. No new scope.
+3. **Allowlist.** Add the public name `training_period_totals` to the `claude` client, then restart the gateway.
+
+## Check after deploy
+
+- From a device outside the tailnet, the machine name does not resolve and the server answers nothing on 443.
+- From the server, a TCP connect (`nc -vz -w 3 <owner-device> 22` and `443`) to each of her devices fails. Do not rely on `tailscale ping` alone: it can answer at the Tailscale layer without going through the packet filter.
+- From her phone, over the tailnet name, TCP 22, 5432, 58321, 58322 and 58323 and the gateway's port do not answer; only 443 does.
+- From the owner's phone, the page opens, every screen shows "Dados até <date>", and the browser's network log shows no request to any other host.
+- With the Hevy sync stopped for three days, the `painel` check goes to failure; after a good sync and job run, it is green again.
+- With `training:read`, `tools/list` in the chat shows `training_period_totals`, and its totals for the last 30 days match screen 1 of the page.
