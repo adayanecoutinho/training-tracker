@@ -255,6 +255,32 @@ def _monday(day: date) -> date:
     return day - timedelta(days=day.weekday())
 
 
+def classify_sessions(block: CycleBlock, sessions, today: date):
+    """Sessões do ciclo com a letra da ficha, em ordem, e quantas ficaram fora do bloco.
+
+    `sessions`: [(date, seq, routine_id)]. Só entram as de ciclo_inicio até hoje; o id
+    nunca sai daqui, só a letra. Devolve ([(date, letra)], [datas das sessões sem letra]).
+    """
+    # TODO(metodologia): a fila começa em ciclo_inicio; confirmar se deve vir do ciclo anterior.
+    ordered = sorted(
+        (row for row in sessions if row[0] is not None and block.start <= row[0] <= today),
+        key=lambda row: (row[0], row[1] if row[1] is not None else 0),
+    )
+    labeled, unclassified = [], []
+    for day, _seq, routine_id in ordered:
+        label = block.routines.get(routine_id) if routine_id is not None else None
+        if label is None:
+            unclassified.append(day)
+            continue
+        labeled.append((day, label))
+    return labeled, unclassified
+
+
+def week_counts(block: CycleBlock, done) -> bool:
+    """A semana conta quando tem todas as fichas de semana_conta_com."""
+    return set(block.week_counts_with) <= set(done)
+
+
 def compute_state(block: CycleBlock, sessions, today: date) -> dict:
     """Estado do ciclo. `sessions`: [(date, seq, routine_id)] na ordem em que foram feitos.
 
@@ -268,20 +294,11 @@ def compute_state(block: CycleBlock, sessions, today: date) -> dict:
     """
     first_monday = _monday(block.start)
     current_monday = _monday(today)
-    # TODO(metodologia): a fila começa em ciclo_inicio; confirmar se deve vir do ciclo anterior.
-    ordered = sorted(
-        (row for row in sessions if row[0] is not None and block.start <= row[0] <= today),
-        key=lambda row: (row[0], row[1] if row[1] is not None else 0),
-    )
+    labeled, unclassified = classify_sessions(block, sessions, today)
     due = None
     weeks: dict = {}
-    unclassified = 0
     last = None
-    for day, _seq, routine_id in ordered:
-        label = block.routines.get(routine_id) if routine_id is not None else None
-        if label is None:
-            unclassified += 1
-            continue
+    for day, label in labeled:
         last = (day, label)
         weeks.setdefault(_monday(day), set()).add(label)
         if label in block.alternating:
@@ -290,11 +307,10 @@ def compute_state(block: CycleBlock, sessions, today: date) -> dict:
                 due = block.alternating[(position + 1) % len(block.alternating)]
     if due is None:
         due = block.alternating[0]
-    needed = set(block.week_counts_with)
     past_counted = sum(1 for monday, done in weeks.items()
-                       if first_monday <= monday < current_monday and needed <= done)
+                       if first_monday <= monday < current_monday and week_counts(block, done))
     done_now = weeks.get(current_monday, set())
-    current_counts = needed <= done_now
+    current_counts = week_counts(block, done_now)
     week_complete = False
     if current_counts:
         pending = [label for label in block.weekly_extras if label not in done_now]
@@ -323,7 +339,7 @@ def compute_state(block: CycleBlock, sessions, today: date) -> dict:
             "counts": current_counts,
             "complete": week_complete,
         },
-        "unclassified_sessions": unclassified,
+        "unclassified_sessions": len(unclassified),
         "cycle_start": block.start.isoformat(),
         "computed_on": today.isoformat(),
     }
