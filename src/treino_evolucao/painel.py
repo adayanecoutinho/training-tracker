@@ -55,7 +55,7 @@ CALENDAR_WEEKS = 12
 CYCLE_NOTE_VAR = "TREINO_PAINEL_CYCLE_NOTE"
 # Meta de séries efetivas por músculo e semana (emenda 2 do ADR 0015): chaves planas
 # `meta_series_<músculo>: <inteiro>` no front matter da nota de volume semanal da
-# metodologia, lida em tempo de execução. Mesmo molde da nota do ciclo: arquivo .md numa
+# metodologia, lida em tempo de execução. A meta é um mínimo: abaixo dela ou atingida. Mesmo molde da nota do ciclo: arquivo .md numa
 # pasta montada só leitura, caminho usado inteiro e nunca em log. É referência, nunca alerta.
 TARGETS_NOTE_VAR = "TREINO_PAINEL_VOLUME_NOTE"
 TARGET_PREFIX = "meta_series_"
@@ -378,13 +378,8 @@ def counts_label(block, sep=" + "):
 
 
 def target_position(value, target):
-    """Séries da semana contra a meta do músculo: abaixo, na meta ou acima (descritivo)."""
-    value = float(value or 0)
-    if value < target:
-        return "abaixo"
-    if value > target:
-        return "acima"
-    return "na meta"
+    """A meta é um mínimo: "abaixo da meta" quando menor, "meta atingida" quando igual ou maior."""
+    return "abaixo da meta" if float(value or 0) < target else "meta atingida"
 
 
 # ---------------------------------------------------------------- formatação
@@ -668,7 +663,7 @@ def heat_class(value, top):
     return f"q{min(5, 1 + int(float(value) / top * 5 - 1e-9))}"
 
 
-TARGET_MARKS = {"abaixo": "", "na meta": " at", "acima": " over"}
+TARGET_MARKS = {"abaixo da meta": "", "meta atingida": " at"}
 
 
 def muscle_grid(rows, weeks, targets=None):
@@ -699,16 +694,14 @@ def muscle_grid(rows, weeks, targets=None):
             if w != current and target is not None:
                 where = target_position(value, target)
                 mark = TARGET_MARKS[where]
-                text += sr(f"{where} da meta de {target}" if where != "na meta" else
-                           f"na meta de {target}")
+                text += sr(f"{where} de {target}")
             tds.append(f'<td class="{heat_class(value, top)}{partial}{mark}">{text}</td>')
         body.append(f'<tr><th scope="row">{esc(muscle_label(muscle))}</th>{"".join(tds)}</tr>')
     ramp = "".join(f'<span class="sw q{i}"></span>' for i in range(1, 6))
     legend = ""
     if targets:
-        legend = (' · <span class="sw at" aria-hidden="true"></span>traço embaixo: na meta do '
-                  'músculo · <span class="sw over" aria-hidden="true"></span>traço em cima e '
-                  'embaixo: acima da meta')
+        legend = (' · <span class="sw at" aria-hidden="true"></span>traço embaixo: meta do '
+                  'músculo atingida')
     return (target_summary(cells, muscles, weeks, targets)
             + '<p class="note">Deslize a tabela para ver as semanas anteriores.</p>'
             '<div class="scroll" tabindex="0" role="region" '
@@ -725,7 +718,7 @@ def target_summary(cells, muscles, weeks, targets):
     if not targets or len(weeks) < 2:
         return ""
     closed = weeks[-2]
-    groups = {"abaixo": [], "na meta": [], "acima": []}
+    groups = {"abaixo da meta": [], "meta atingida": []}
     for muscle in muscles:
         if muscle in targets:
             value = cells.get((closed, muscle))
@@ -733,8 +726,7 @@ def target_summary(cells, muscles, weeks, targets):
                 f"{muscle_label(muscle)} ({num(value or 0)} de {targets[muscle]})")
     if not any(groups.values()):
         return ""
-    titles = {"abaixo": "Abaixo da meta", "na meta": "Na meta", "acima": "Acima da meta"}
-    items = "".join(f'<li><span>{titles[name]}</span>'
+    items = "".join(f'<li><span>{name.capitalize()}</span>'
                     f'<strong>{esc(", ".join(names) or "nenhum")}</strong></li>'
                     for name, names in groups.items())
     return (f'<h3>Semana de {esc(day_label(closed, year=False))}, a última fechada, contra a '
@@ -947,11 +939,9 @@ padding:10px 0;border-top:1px solid var(--line)}
 .cal td .lt{display:block;font-size:.75rem;line-height:1;color:var(--surface)}
 .cal td.v{background:transparent;font-size:.8rem;color:var(--ink)}
 .grid td.at{box-shadow:inset 0 -3px 0 currentColor}
-.grid td.over{box-shadow:inset 0 -3px 0 currentColor,inset 0 3px 0 currentColor}
 .band strong,#ciclo .kv strong{white-space:normal;overflow-wrap:anywhere}
-.sw.at,.sw.over{width:16px;height:12px;border-radius:2px;background:var(--rest);margin:0 4px 0 0;
+.sw.at{width:16px;height:12px;border-radius:2px;background:var(--rest);margin:0 4px 0 0;
 box-shadow:inset 0 -3px 0 var(--ink)}
-.sw.over{box-shadow:inset 0 -3px 0 var(--ink),inset 0 3px 0 var(--ink)}
 .drops{font-size:.9rem;margin:4px 0 8px}
 .prog li.drop{box-shadow:inset 4px 0 0 var(--ink2);padding-left:12px}
 .tag{display:inline-block;margin-left:8px;padding:0 8px;border:1px solid var(--ink2);

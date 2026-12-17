@@ -615,19 +615,46 @@ class MuscleTargetTests(unittest.TestCase):
 
     def test_positions_against_each_muscle_target(self):
         self.assertEqual([painel.target_position(v, 10) for v in (None, 9.5, 10, 10.5)],
-                         ["abaixo", "abaixo", "na meta", "acima"])
+                         ["abaixo da meta", "abaixo da meta", "meta atingida", "meta atingida"])
         grid = self.grid({"status": "ok", "targets": {"quadriceps": 10, "upper_back": 3}})
-        self.assertIn('<td class="q4 at">10<span class="sr">na meta de 10</span></td>', grid)
-        self.assertIn('<td class="q5 over">12,5<span class="sr">acima da meta de 10</span></td>',
+        self.assertIn('<td class="q4 at">10<span class="sr">meta atingida de 10</span></td>', grid)
+        self.assertIn('<td class="q5 at">12,5<span class="sr">meta atingida de 10</span></td>',
                       grid)
+        self.assertNotIn("acima", grid)
         # Semana atual, parcial: sem marca nem texto de meta.
         self.assertIn('<td class="q2 partial">3</td>', grid)
         self.assertIn("<span>Abaixo da meta</span><strong>Costas (parte alta) (0 de 3)</strong>",
                       grid)
-        self.assertIn("<span>Acima da meta</span><strong>Quadríceps (12,5 de 10)</strong>", grid)
+        self.assertIn("<span>Meta atingida</span><strong>Quadríceps (12,5 de 10)</strong>", grid)
+        self.assertEqual(grid.count("<li><span>"), 2)
         self.assertIn("nota de volume semanal da metodologia", grid)
         # Referência, nunca alerta: as marcas usam a cor do texto da célula.
         self.assertIn(".grid td.at{box-shadow:inset 0 -3px 0 currentColor}", painel.STYLE)
+
+    def test_half_sets_around_the_target(self):
+        rows = [(date(2026, 3, 16), "quadriceps", Decimal("10.5")),
+                (date(2026, 3, 23), "quadriceps", Decimal("9.5")),
+                (date(2026, 3, 30), "quadriceps", Decimal(2))]
+
+        class Conn(FakeConn):
+            def rows(self, sql):
+                if "FROM v_weekly_volume_by_muscle" in sql:
+                    return rows
+                return super().rows(sql)
+
+        data = painel.collect(Conn(), TODAY, NOW, None, {"status": "ok",
+                                                          "targets": {"quadriceps": 10}})
+        grid = painel.render(data).split('<section id="semanas">')[1].split("</section>")[0]
+        self.assertIn('10,5<span class="sr">meta atingida de 10</span>', grid)
+        self.assertIn('9,5<span class="sr">abaixo da meta de 10</span>', grid)
+        self.assertIn("<span>Abaixo da meta</span><strong>Quadríceps (9,5 de 10)</strong>", grid)
+
+    def test_known_muscles_are_the_hevy_muscle_groups(self):
+        # As 20 chaves do enum MuscleGroup da API do Hevy, a única fonte da visão.
+        hevy = {"abdominals", "abductors", "adductors", "biceps", "calves", "cardio", "chest",
+                "forearms", "full_body", "glutes", "hamstrings", "lats", "lower_back", "neck",
+                "other", "quadriceps", "shoulders", "traps", "triceps", "upper_back"}
+        self.assertEqual(set(painel.MUSCLES), hevy)
 
     def test_muscle_without_a_key_shows_only_the_sets(self):
         grid = self.grid({"status": "ok", "targets": {"quadriceps": 10}})
