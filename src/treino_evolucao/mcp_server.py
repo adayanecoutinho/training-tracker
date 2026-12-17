@@ -55,7 +55,10 @@ INSTRUCTIONS = (
     "training_constraints). Precedence, highest first: the restrictions and RPE ceilings; "
     "the computed cycle_state (next routine, mesocycle week); the living plan in the agent "
     "folder (exercises, volume, shape of the mesocycle, next session; returned inside "
-    "training_constraints); then the prose of the owner's current-cycle note (phase, intent)."
+    "training_constraints); then the prose of the owner's current-cycle note (phase, intent). "
+    "The living plan keeps the proposal for the next session under the fixed heading "
+    "\"## Proposta para o próximo treino\"; the dashboard shows only that section, so keep "
+    "that heading exactly."
 )
 READ_ONLY_ENDING = " Nothing here can be written."
 WRITABLE_ENDING = (
