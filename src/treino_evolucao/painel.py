@@ -278,8 +278,10 @@ def screen_calendar(data):
     for day, sport, *_ in data["cardio"]:
         if sport not in cardio[day]:
             cardio[day].append(sport)
-    dates = (f'<p class="through">Força: dados até {esc(day_label(data["through_volume"]))} · '
-             f'Cardio: dados até {esc(day_label(data["through_cardio"]))}</p>')
+    dates = " · ".join(
+        f"{label}: dados até {day_label(value)}" if value else f"{label}: ainda sem dados"
+        for label, value in (("Força", data["through_volume"]), ("Cardio", data["through_cardio"])))
+    dates = f'<p class="through">{esc(dates)}</p>'
     head = '<section id="consistencia"><h2>Consistência</h2>' + dates
     in_range = [d for d in strength if weeks[0] <= d <= today] + list(cardio)
     if not in_range:

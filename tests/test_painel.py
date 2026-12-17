@@ -321,6 +321,13 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(cal.count('<td class="f">'), 1)
         self.assertEqual(cal.count('<i class="dot c-run">'), 1)
 
+    def test_a_source_without_rows_says_so(self):
+        data, _ = build_html()
+        data["through_cardio"] = None
+        cal = calendar(painel.render(data))
+        self.assertIn("Força: dados até 29/03/2026 · Cardio: ainda sem dados", cal)
+        self.assertNotIn("sem dados</p>", cal.replace("ainda sem dados", ""))
+
     def test_no_headline_while_the_target_is_unset(self):
         with patch.object(painel, "WEEK_TARGET_SESSIONS", None):
             _, page = build_html()
