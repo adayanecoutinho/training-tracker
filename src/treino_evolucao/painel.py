@@ -45,7 +45,7 @@ PROGRESSION_ROWS = 8
 CALENDAR_WEEKS = 12
 # Meta da manchete do calendário, em dias distintos com treino de força por semana fechada.
 # TODO(metodologia) resolvido pelo agente de metodologia: a semana mínima tem 2 dias de
-# força (fichas A + B), pela nota de estrutura semanal da metodologia. O painel não decide
+# força (2 dias = A + B, a semana mínima), pela nota de estrutura semanal da metodologia. O painel não decide
 # esse número; None esconde a manchete.
 WEEK_TARGET_SESSIONS = 2
 MAX_SYNC_AGE = timedelta(days=2)
