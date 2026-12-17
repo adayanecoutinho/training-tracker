@@ -4,7 +4,7 @@ description: "The evolution dashboard is one static page built from the SQL view
 
 # 0015. Evolution dashboard
 
-Status: accepted, 2026-12-14. Follows [0001](0001-postgres-with-views.md) (metrics live in views) and [0006](0006-read-only-mcp-server.md) §8 (the dashboard comes after the server, the gateway and the Hevy writes, and needs dumbbell loads normalized first). Backlog item: [painel-e-peso-por-haltere.md](../backlog/painel-e-peso-por-haltere.md). The owner's answers are decision 9.
+Status: accepted, 2026-12-14; amendment 1 to decision 4 proposed 2026-12-16 (see [Amendment 1](#amendment-1-2026-12-16-proposed)). Follows [0001](0001-postgres-with-views.md) (metrics live in views) and [0006](0006-read-only-mcp-server.md) §8 (the dashboard comes after the server, the gateway and the Hevy writes, and needs dumbbell loads normalized first). Backlog item: [painel-e-peso-por-haltere.md](../backlog/painel-e-peso-por-haltere.md). The owner's answers are decision 9.
 
 ## Context
 
@@ -67,7 +67,7 @@ Whether a Claude artifact can call the MCP connector by itself, without the chat
    - **ACL both ways.** Only the owner's devices reach port 443 of the server. The server carries a tag such as `tag:server` and has no allowed destination, so it cannot reach her phone or laptop.
    - **Neutral machine name.** The Tailscale Serve certificate is logged in the public Certificate Transparency logs, so the machine name says nothing about training or health (no "treino", no "saude").
    - **Test.** From outside the tailnet, the host does not answer. From the server, her devices do not answer.
-4. **Screens.** At most four, each tied to one main view, laid out in one column (fictional example values):
+4. **Screens.** *(Amendment 1, proposed: a consistency calendar on top and new layouts for the four screens.)* At most four, each tied to one main view, laid out in one column (fictional example values):
 
    | # | Screen | Main view | Shows |
    |---|---|---|---|
@@ -124,3 +124,20 @@ Whether a Claude artifact can call the MCP connector by itself, without the chat
 - **Privacy:** the generated HTML holds real data. It stays in `data/painel/` on the server and never goes to git, a pull request, a log or a public host. The job logs only success or failure and the row count, never values.
 - **Residual risk, accepted:** a lost or unlocked phone on the tailnet sees the page; the owner removes the device from the tailnet to revoke it. The page cannot forbid framing (`frame-ancestors` does not work in a meta tag), which matters only inside the tailnet.
 - **Open:** the per-dumbbell normalization, which brings dumbbell exercises back to screen 3.
+
+## Amendment 1 (2026-12-16): proposed
+
+Status: proposed, 2026-12-16. Changes decision 4 (screens) only. Decisions 1 to 3 and 5 to 9 stay as they are.
+
+**Why.** A design review of the first version, with synthetic data only, found that the page opened on ten equal bars with no summary; that labels inside the SVG were cut and changed size with the screen; that the charts exposed no numbers to a screen reader; that touch targets were 21 to 31 px and tab focus was invisible; that four sport colors were under 3:1 and followed the ranking of the period; that muscles showed the raw Hevy keys; and that the current, partial week looked like missing training. The owner chose the "consistency calendar" direction.
+
+**What changes.**
+
+- **New block on top: consistency calendar.** The 12 closed weeks (Monday to Sunday, the same weeks as screen 2) and the current week, marked partial, one row per week: a square per day with strength training and a dot per cardio sport, each sport with a fixed color, each cell with its text for screen readers. It reads `date` from `v_daily_exercise_volume` (distinct days) and `v_daily_cardio_by_sport`, columns the `treino_painel` role already reads. The headline "X of 12 weeks with N+ strength sessions" counts distinct strength days in closed weeks only; the current week is out of the count. N is a methodology value set by the methodology agent (2 days, the minimum week), kept in a named constant; when it is unset, the headline is hidden. The calendar does not know which routine was done, so it never claims that a week counted for the mesocycle.
+- **Screen 1.** A 44 px segmented control for 7, 30 and 90 days; totals as a list (distinct strength days, effective sets, cardio); the top 5 exercises by effective sets as text ("19 sets · 5 sessions"); a short "most frequent" list with up to three more exercises by sessions, in the same "N sets · M sessions" format, so a frequent exercise with few sets stays visible whatever the cut by sets; effective sets per muscle. The separate top list by sessions goes away.
+- **Screen 2.** The muscle × week grid stays, from the oldest week to the current one, with the muscle column sticky, the current week dashed and labeled partial, "–" for zero, a scroll hint and a legend for the color ramp. The scroll starts at the current week.
+- **Screen 3.** One row per exercise: a sparkline of the best e1RM, the last e1RM in kg, the change from the first to the last session in % with sign and arrow (descriptive, never a judgment), sessions and the heaviest set. With one session, only the number and "1 session". Decision 8 holds: machine and barbell only; dumbbell exercises return after the per-dumbbell normalization.
+- **Screen 4.** The calendar dots replace the stacked weekly bars; the 30-day totals per sport stay, as a list with the sport color.
+- **For every block.** Muscles in Portuguese, correct singular and plural, `:focus-visible`, 44 px targets, contrast of at least 3:1 for marks and 4.5:1 for text in both themes, a fixed color per sport, labels in HTML and not in SVG `<text>`, and "data up to" in every block.
+
+**What stays.** Python stdlib, one static HTML file with inline SVG and CSS, no JavaScript, no external request, the same CSP, the same views and role. Mockups, screenshots and fixtures use synthetic data only. The test that the "N sets · M sessions" text of a frequent exercise does not depend on the cut by sets replaces `test_top_by_sessions_is_not_cut_by_the_top_by_sets`.

@@ -170,7 +170,8 @@ class QuickStartDatabaseTests(unittest.TestCase):
         self.assertTrue(titles)
         for title in titles:
             self.assertNotIn(title, page)
-        self.assertGreater(page.count("<rect"), 0)
+        self.assertIn('<table class="cal">', page)
+        self.assertNotIn("<text", page)
         self.assertNotRegex(page, r"https?:")
         self.assertNotIn("<script", page)
 
