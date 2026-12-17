@@ -135,6 +135,7 @@ class McpServerTests(unittest.TestCase):
             "restrictions and rpe ceilings are not negotiable",
             "the archive of past cycles",
             "hevy workout titles and session notes are unavailable",
+            'under the fixed heading "## proposta para o próximo treino"',
         ):
             self.assertIn(phrase, instructions)
         for phrase in ("not served", "archived cycles are unavailable", "use only numbers"):

@@ -11,7 +11,8 @@ há mais de 3 dias) e o calendário de consistência (12 semanas fechadas e a at
 parcial; um quadrado por dia de força, com a letra da ficha, e um ponto por esporte
 de cardio; a manchete conta as semanas do ciclo atual com A + B, emenda 2) e o
 estado do ciclo (semana do mesociclo, próximo treino), ambos do mcp_cycle sobre a
-nota do ciclo em TREINO_PAINEL_CYCLE_NOTE; logo depois, a progressão (só máquina e barra, decisão 8, com as quedas marcadas em
+nota do ciclo em TREINO_PAINEL_CYCLE_NOTE, com a proposta do próximo treino do plano
+vivo em TREINO_PAINEL_LIVING_PLAN (emenda 3); logo depois, a progressão (só máquina e barra, decisão 8, com as quedas marcadas em
 texto); então o volume semanal por músculo (a única visão de séries por
 músculo), os últimos 7/30/90 dias e o cardio por esporte, recolhido. No celular
 e no tablet é uma coluna nessa ordem; no computador, uma grade de colunas.
@@ -35,7 +36,7 @@ from pathlib import Path
 
 from . import mcp_data
 from .env import ROOT, load_env
-from . import mcp_cycle
+from . import mcp_agent_notes, mcp_cycle
 from .mcp_cycle import today_sao_paulo
 
 URL_VAR = "TREINO_PAINEL_DATABASE_URL"
@@ -58,6 +59,19 @@ CYCLE_NOTE_VAR = "TREINO_PAINEL_CYCLE_NOTE"
 # metodologia, lida em tempo de execução. A meta é um mínimo: abaixo dela ou atingida. Mesmo molde da nota do ciclo: arquivo .md numa
 # pasta montada só leitura, caminho usado inteiro e nunca em log. É referência, nunca alerta.
 TARGETS_NOTE_VAR = "TREINO_PAINEL_VOLUME_NOTE"
+# Plano vivo do agente de treino (emenda 3 do ADR 0015): o PLAN_FILE que o MCP lê na
+# pasta TREINO_AGENT_DIR (ADR 0013), por um arquivo .md numa pasta montada só
+# leitura; caminho usado inteiro e nunca em log. Só a seção sob PLAN_HEADING vai à página,
+# escapada, com a data de modificação do arquivo; sem ela, PLAN_EMPTY.
+PLAN_NOTE_VAR = "TREINO_PAINEL_LIVING_PLAN"
+PLAN_HEADING = "## Proposta para o próximo treino"
+PLAN_EMPTY = "Sem proposta registrada para o próximo treino."
+PLAN_FILE = mcp_agent_notes.PLAN_NAME
+PLAN_MAX_BYTES = mcp_agent_notes.MAX_BYTES  # o mesmo teto de escrita do agente
+PLAN_MAX_CHARS = 1200
+PLAN_MAX_LINES = 24
+_HEADING = re.compile(r"^(#{1,6})[ \t]")
+_SUBHEADING = re.compile(r"^#+\s*")
 TARGET_PREFIX = "meta_series_"
 _TARGET_LINE = re.compile(r"^meta_series_([a-z_]+)\s*:(.*)$")
 MAX_SYNC_AGE = timedelta(days=2)
@@ -239,6 +253,76 @@ def load_targets(path=None):
     return {"status": "ok", "targets": targets}
 
 
+def plan_section(text):
+    """Texto sob o título fixo PLAN_HEADING até o próximo título de nível 1 ou 2; None sem ele.
+
+    O título casa inteiro (espaços no fim à parte): "### Proposta..." ou "## Proposta ...
+    (rascunho)" não contam. Dentro de um bloco de código cercado nada é título.
+    """
+    lines = text.splitlines()
+    fence = False
+    start = None
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        heading = _HEADING.match(line)
+        if start is None:
+            if line.rstrip() == PLAN_HEADING:
+                start = index + 1
+        elif heading and len(heading.group(1)) <= 2:
+            return "\n".join(lines[start:index]).strip("\n")
+    if start is None:
+        return None
+    return "\n".join(lines[start:]).strip("\n")
+
+
+def clip_plan(text):
+    """Corta a proposta em PLAN_MAX_LINES linhas e PLAN_MAX_CHARS caracteres, com reticências."""
+    lines = [line.rstrip() for line in text.splitlines()]
+    clipped = len(lines) > PLAN_MAX_LINES
+    text = "\n".join(lines[:PLAN_MAX_LINES])
+    if len(text) > PLAN_MAX_CHARS:
+        text = text[:PLAN_MAX_CHARS].rstrip()
+        clipped = True
+    return (text.rstrip() + "…") if clipped else text
+
+
+def load_plan(path=None):
+    """Proposta do próximo treino no plano vivo em `path` (ou na variável); nunca levanta.
+
+    Devolve {"status": "ok", "text": ..., "updated": datetime UTC} ou {"status":
+    not_configured | unavailable | no_section | empty}. Nenhuma mensagem cita o caminho
+    nem o texto da nota.
+    """
+    if path is None:
+        load_env()
+        path = os.environ.get(PLAN_NOTE_VAR, "")
+    if not str(path).strip():
+        return {"status": "not_configured"}
+    try:
+        note = Path(path)
+        if note.is_symlink() or not note.is_file():
+            return {"status": "unavailable"}
+        with note.open("rb") as handle:
+            data = handle.read(PLAN_MAX_BYTES + 1)
+        stamp = note.stat().st_mtime
+        if len(data) > PLAN_MAX_BYTES:
+            return {"status": "unavailable"}
+        text = data.decode("utf-8")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {"status": "unavailable"}
+    section = plan_section(text.replace("\r\n", "\n").replace("\r", "\n"))
+    if section is None:
+        return {"status": "no_section"}
+    if not section.strip():
+        return {"status": "empty"}
+    updated = datetime.fromtimestamp(stamp, timezone.utc).replace(microsecond=0)
+    return {"status": "ok", "text": clip_plan(section.strip()), "updated": updated}
+
+
 def collect_cycle(conn, cycle, today):
     """Estado do ciclo pela mesma conta do MCP (compute_state); falha vira `unavailable`."""
     if cycle.get("status") != "ok":
@@ -263,9 +347,10 @@ def collect_cycle(conn, cycle, today):
             "through": _as_date(through), "rows": len(sessions)}
 
 
-def collect(conn, today, now, cycle=None, targets=None):
+def collect(conn, today, now, cycle=None, targets=None, plan=None):
     """Tudo o que a página mostra, lido só das visões e colunas do papel treino_painel."""
-    data = {"today": today, "rows": 0, "targets": targets or {"status": "not_configured"}}
+    data = {"today": today, "rows": 0, "targets": targets or {"status": "not_configured"},
+            "plan": plan or {"status": "not_configured"}}
 
     windows = {}
     for days in WINDOWS:
@@ -485,6 +570,52 @@ def cycle_headline(cycle, today):
             f'{need}</p>{note}')
 
 
+def plan_html(text):
+    """Proposta em HTML gerado aqui a partir do texto escapado: parágrafos, quebras de linha
+    e listas simples com "- "; uma linha que começa com "#" (subtítulo dentro da seção)
+    perde os sustenidos e vira parágrafo em negrito. Nenhum Markdown nem HTML da nota é
+    interpretado."""
+    blocks, para, items = [], [], []
+
+    def flush():
+        if para:
+            blocks.append("<p>" + "<br>".join(para) + "</p>")
+            para.clear()
+        if items:
+            blocks.append("<ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>")
+            items.clear()
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            flush()
+        elif stripped.startswith("#"):
+            flush()
+            title = _SUBHEADING.sub("", stripped).strip()
+            if title:
+                blocks.append(f'<p class="sub"><strong>{esc(title)}</strong></p>')
+        elif stripped.startswith("- "):
+            if para:
+                flush()
+            items.append(esc(stripped[2:].strip()))
+        else:
+            if items:
+                flush()
+            para.append(esc(stripped))
+    flush()
+    return "".join(blocks)
+
+
+def screen_plan(plan):
+    """Proposta do próximo treino, do plano vivo, com a data da última atualização."""
+    head = '<h3>Proposta para o próximo treino</h3>'
+    if not plan or plan.get("status") != "ok":
+        return head + f'<p class="note">{esc(PLAN_EMPTY)}</p>'
+    when = day_label(today_sao_paulo(plan["updated"]))
+    return (head + f'<p class="note">Do plano vivo do agente de treino, atualizado em '
+            f'{esc(when)}.</p><div class="plan">{plan_html(plan["text"])}</div>')
+
+
 def screen_cycle(data):
     """Semana do mesociclo, próximo treino e última sessão, do compute_state (sem ids)."""
     cycle = data.get("cycle", {})
@@ -492,7 +623,7 @@ def screen_cycle(data):
     if cycle.get("status") != "ok":
         reason = CYCLE_UNAVAILABLE.get(cycle.get("status"), CYCLE_UNAVAILABLE["unavailable"])
         return (head + f'<p class="empty">{esc(reason)} O calendário mostra só os dias.</p>'
-                '</section>')
+                + screen_plan(data.get("plan")) + '</section>')
     block, state = cycle["block"], cycle["state"]
     beyond = " (além das semanas planejadas)" if state["beyond_planned_weeks"] else ""
     last = state["last_session"]
@@ -510,7 +641,7 @@ def screen_cycle(data):
             ("Esta semana", f'{done}; {status}'))
     items = "".join(f'<li><span>{label}</span><strong>{esc(value)}</strong></li>'
                     for label, value in rows)
-    notes = ['<p class="note">Sem proposta registrada para o próximo treino.</p>']
+    notes = []
     if state["unclassified_sessions"]:
         count = state["unclassified_sessions"]
         verb = "fica" if count == 1 else "ficam"
@@ -519,7 +650,7 @@ def screen_cycle(data):
                      f'{esc(counts_label(block))} fica sem veredito no calendário, porque essa '
                      f'sessão pode ter sido a ficha que falta.</p>')
     return (head + through(cycle.get("through")) + f'<ul class="kv">{items}</ul>'
-            + "".join(notes) + '</section>')
+            + "".join(notes) + screen_plan(data.get("plan")) + '</section>')
 
 
 def screen_calendar(data):
@@ -940,6 +1071,8 @@ padding:10px 0;border-top:1px solid var(--line)}
 .cal td.v{background:transparent;font-size:.8rem;color:var(--ink)}
 .grid td.at{box-shadow:inset 0 -3px 0 currentColor}
 .band strong,#ciclo .kv strong{white-space:normal;overflow-wrap:anywhere}
+.plan{overflow-wrap:anywhere;font-size:.95rem}.plan p{margin:0 0 8px}
+.plan ul{margin:0 0 8px;padding-left:1.25rem}.plan li{margin:2px 0}
 .sw.at{width:16px;height:12px;border-radius:2px;background:var(--rest);margin:0 4px 0 0;
 box-shadow:inset 0 -3px 0 var(--ink)}
 .drops{font-size:.9rem;margin:4px 0 8px}
@@ -1024,15 +1157,16 @@ def write_atomic(folder, text):
 
 
 def build(out=DEFAULT_OUT, connect=None, today=None, now=None, cycle_note=None,
-          volume_note=None):
+          volume_note=None, living_plan=None):
     connect = connect or connect_readonly
     now = now or datetime.now(timezone.utc)
     # Um relógio só: o "hoje" é a data de São Paulo do mesmo instante (as visões usam essa data).
     today = today or today_sao_paulo(now)
     cycle = load_cycle(cycle_note)
     targets = load_targets(volume_note)
+    plan = load_plan(living_plan)
     with connect() as conn:
-        data = collect(conn, today, now, cycle, targets)
+        data = collect(conn, today, now, cycle, targets, plan)
     write_atomic(out, render(data))
     return data
 
@@ -1046,9 +1180,10 @@ def add_arguments(parser):
                         help="data de referência AAAA-MM-DD (padrão: hoje em São Paulo)")
 
 
-def run(args, connect=None, today=None, now=None, cycle_note=None, volume_note=None):
+def run(args, connect=None, today=None, now=None, cycle_note=None, volume_note=None,
+        living_plan=None):
     data = build(args.saida, connect=connect, today=today or getattr(args, "hoje", None), now=now,
-                 cycle_note=cycle_note, volume_note=volume_note)
+                 cycle_note=cycle_note, volume_note=volume_note, living_plan=living_plan)
     # Só contagem e estado: nenhum valor, data ou nome sai no log.
     print(f"Painel gerado: {data['rows']} linhas lidas.")
     # Só o estado, nunca o caminho da nota nem o texto dela.
@@ -1058,6 +1193,9 @@ def run(args, connect=None, today=None, now=None, cycle_note=None, volume_note=N
     if data["targets"]["status"] != "ok":
         print(f"aviso: metas por músculo {data['targets']['status']}; a grade sai só com as "
               "séries.", file=sys.stderr)
+    if data["plan"]["status"] != "ok":
+        print(f"aviso: proposta do plano vivo {data['plan']['status']}; a página diz que não há "
+              "proposta registrada.", file=sys.stderr)
     if data["stale"]:
         print("aviso: o último sync do Hevy tem mais de dois dias (ou não existe).",
               file=sys.stderr)

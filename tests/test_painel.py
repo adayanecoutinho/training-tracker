@@ -791,5 +791,164 @@ class JobTests(unittest.TestCase):
         self.assertNotIn("hc-ping", pings[-1][1])
 
 
+# Plano vivo inventado, no formato livre que o agente de treino escreve.
+LIVING_PLAN = """---
+atualizado: 2026-03-28
+---
+# Plano do ciclo fictício
+
+## Volume
+
+Texto fictício de volume.
+
+## Proposta para o próximo treino
+
+Ficha B, foco fictício em costas.
+Subir a carga só se a técnica permitir.
+
+- Remada fictícia 3x10
+- Puxada fictícia 3x12
+
+### Detalhe
+
+Nota fictícia de detalhe.
+
+## Depois
+
+Fora da proposta.
+"""
+
+
+class LivingPlanTests(unittest.TestCase):
+    """Emenda 3 do ADR 0015: a proposta do próximo treino, do plano vivo."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="painel plano "))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def note(self, text, name=None):
+        path = self.folder / "pasta do agente fictícia" / (name or painel.PLAN_FILE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        stamp = datetime(2026, 3, 28, 15, tzinfo=timezone.utc).timestamp()
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def section(self, plan):
+        data = painel.collect(FakeConn(routines=CYCLE_SESSIONS), TODAY, NOW, cycle_ok(),
+                              plan=plan)
+        page = painel.render(data)
+        return page.split('<section id="ciclo">')[1].split("</section>")[0]
+
+    def test_section_up_to_the_next_heading_of_the_same_level(self):
+        plan = painel.load_plan(self.note(LIVING_PLAN))
+        self.assertEqual(plan["status"], "ok")
+        self.assertIn("### Detalhe", plan["text"])
+        self.assertNotIn("Fora da proposta", plan["text"])
+        self.assertNotIn("Texto fictício de volume", plan["text"])
+        cycle = self.section(plan)
+        self.assertIn("<h3>Proposta para o próximo treino</h3>", cycle)
+        self.assertIn("atualizado em 28/03/2026", cycle)
+        self.assertIn("<p>Ficha B, foco fictício em costas.<br>Subir a carga só se a técnica "
+                      "permitir.</p>", cycle)
+        self.assertIn("<ul><li>Remada fictícia 3x10</li><li>Puxada fictícia 3x12</li></ul>", cycle)
+        self.assertNotIn("Sem proposta registrada", cycle)
+        self.assertNotIn("RPE", cycle)
+
+    def test_missing_empty_or_lookalike_section_says_no_proposal(self):
+        cases = {
+            "no_section": "# Plano fictício\n\n## Volume\n\nTexto.\n",
+            "empty": "## Proposta para o próximo treino\n\n   \n## Depois\n\nTexto.\n",
+        }
+        lookalikes = ("### Proposta para o próximo treino\n\nTexto fictício.\n",
+                      "## Proposta para o próximo treino (rascunho)\n\nTexto fictício.\n",
+                      "## proposta para o próximo treino\n\nTexto fictício.\n",
+                      "```\n## Proposta para o próximo treino\n```\nTexto fictício.\n")
+        for status, text in cases.items():
+            self.assertEqual(painel.load_plan(self.note(text)), {"status": status})
+        for text in lookalikes:
+            self.assertEqual(painel.load_plan(self.note(text)), {"status": "no_section"}, text)
+        for plan in ({"status": "no_section"}, {"status": "empty"}, None):
+            cycle = self.section(plan)
+            self.assertIn("Sem proposta registrada para o próximo treino.", cycle)
+            self.assertNotIn('<div class="plan">', cycle)
+
+    def test_limits_and_file_name_come_from_the_agent_notes(self):
+        from treino_evolucao import mcp_agent_notes
+        self.assertEqual(painel.PLAN_FILE, mcp_agent_notes.PLAN_NAME)
+        self.assertEqual(painel.PLAN_MAX_BYTES, mcp_agent_notes.MAX_BYTES)
+
+    def test_subheading_becomes_a_bold_paragraph_without_hashes(self):
+        cycle = self.section(painel.load_plan(self.note(LIVING_PLAN)))
+        self.assertIn('<p class="sub"><strong>Detalhe</strong></p><p>Nota fictícia de detalhe.</p>',
+                      cycle)
+        self.assertNotIn("###", cycle)
+        html_text = painel.plan_html("Texto fictício\n#### <b>Sub</b> & mais\n- item fictício\n#")
+        self.assertEqual(html_text, '<p>Texto fictício</p><p class="sub"><strong>&lt;b&gt;Sub'
+                                    '&lt;/b&gt; &amp; mais</strong></p><ul><li>item fictício</li>'
+                                    '</ul>')
+
+    def test_shown_also_without_the_cycle_block(self):
+        plan = painel.load_plan(self.note(LIVING_PLAN))
+        data = painel.collect(FakeConn(), TODAY, NOW, {"status": "not_configured"}, plan=plan)
+        cycle = painel.render(data).split('<section id="ciclo">')[1].split("</section>")[0]
+        self.assertIn("Remada fictícia 3x10", cycle)
+
+    def test_html_and_script_come_out_escaped(self):
+        text = ("## Proposta para o próximo treino\n\n<script>alert(1)</script>\n"
+                "- <img src=x onerror=alert(2)> **negrito** [link](javascript:alert(3))\n")
+        cycle = self.section(painel.load_plan(self.note(text)))
+        self.assertNotIn("<script>", cycle)
+        self.assertNotIn("<img", cycle)
+        self.assertNotIn("<strong>negrito", cycle)
+        self.assertNotIn("<a ", cycle)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", cycle)
+        self.assertIn("<li>&lt;img src=x onerror=alert(2)&gt; **negrito** "
+                      "[link](javascript:alert(3))</li>", cycle)
+
+    def test_long_text_is_clipped_with_an_ellipsis(self):
+        long_line = "palavra fictícia " * 200
+        plan = painel.load_plan(self.note("## Proposta para o próximo treino\n\n" + long_line))
+        self.assertLessEqual(len(plan["text"]), painel.PLAN_MAX_CHARS + 1)
+        self.assertTrue(plan["text"].endswith("…"))
+        many = "\n".join(f"- item fictício {i}" for i in range(60))
+        plan = painel.load_plan(self.note("## Proposta para o próximo treino\n" + many))
+        self.assertEqual(len(plan["text"].splitlines()), painel.PLAN_MAX_LINES)
+        self.assertTrue(plan["text"].endswith("…"))
+        self.assertNotIn("item fictício 59", plan["text"])
+
+    def test_variable_and_file_missing(self):
+        with patch.dict(os.environ, {painel.PLAN_NOTE_VAR: ""}), patch.object(painel, "load_env"):
+            self.assertEqual(painel.load_plan(), {"status": "not_configured"})
+        self.assertEqual(painel.load_plan(self.folder / "não existe.md"),
+                         {"status": "unavailable"})
+        self.assertEqual(painel.load_plan(self.folder), {"status": "unavailable"})
+
+    def test_path_with_spaces_from_the_variable_is_used_whole(self):
+        path = self.note(LIVING_PLAN)
+        self.assertIn(" ", str(path))
+        with patch.dict(os.environ, {painel.PLAN_NOTE_VAR: str(path)}), \
+                patch.object(painel, "load_env"):
+            plan = painel.load_plan()
+        self.assertEqual(plan["status"], "ok")
+        self.assertEqual(plan["updated"], datetime(2026, 3, 28, 15, tzinfo=timezone.utc))
+
+    def test_run_names_only_the_state_never_the_path_or_text(self):
+        for text, status in (("# Sem proposta fictícia\n", "no_section"), (LIVING_PLAN, None)):
+            path = self.note(text)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = painel.run(SimpleNamespace(saida=self.folder / "saida", exigir_fresco=False),
+                                  today=TODAY, now=NOW, connect=FakeConn, living_plan=path)
+            self.assertEqual(code, 0)
+            logged = out.getvalue() + err.getvalue()
+            if status:
+                self.assertIn(f"proposta do plano vivo {status}", err.getvalue())
+            else:
+                self.assertNotIn("plano vivo", logged)
+            for secret in ("fictícia", "fictício", "Remada", "Plano do ciclo", "pasta do agente"):
+                self.assertNotIn(secret, logged)
+
+
 if __name__ == "__main__":
     unittest.main()
