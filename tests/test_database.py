@@ -121,6 +121,8 @@ class QuickStartDatabaseTests(unittest.TestCase):
             "v_canonical_equipment": ("canonical_name", "equipment"),
             "v_daily_cardio_by_sport": ("date", "sport_type", "sessions", "moving_minutes", "km"),
             "v_hevy_sync_freshness": ("last_hevy_sync",),
+            # Emenda 2 do ADR 0015: as mesmas quatro colunas do treino_mcp.
+            "v_session_routine": ("date", "seq", "source", "routine_id"),
         }
         with self.psycopg.connect(self.role_url("treino_painel", password), autocommit=True) as conn:
             for view, columns in allowed.items():
@@ -131,7 +133,7 @@ class QuickStartDatabaseTests(unittest.TestCase):
                       "SELECT workout_id FROM v_exercise_progression LIMIT 1",
                       "SELECT primary_muscle FROM v_daily_exercise_volume LIMIT 1",
                       "SELECT iso_week FROM v_weekly_volume_by_muscle LIMIT 1",
-                      "SELECT routine_id FROM v_session_routine LIMIT 1",
+                      "SELECT workout_id FROM v_session_routine LIMIT 1",
                       "SELECT template_id FROM v_exercise_hevy_template LIMIT 1")
             for statement in denied:
                 with self.assertRaises(errors.InsufficientPrivilege, msg=statement):
@@ -145,6 +147,13 @@ class QuickStartDatabaseTests(unittest.TestCase):
             self.assertTrue(data["windows"][90]["exercises"])
             self.assertGreater(data["rows"], 0)
             self.assertTrue(data["stale"])  # o quick start não grava cursor do Hevy
+            self.assertEqual(data["cycle"], {"status": "not_configured"})
+            # Com um bloco fictício, a consulta do ciclo roda com o papel (WHERE e ORDER BY).
+            block = painel.mcp_cycle.parse_cycle_block(
+                "---\nciclo_inicio: 2000-01-03\nciclo_semanas: 6\nfila_alternada: [A, B]\n"
+                "semana_conta_com: [A, B]\nrotina_A: id-ficticio-a\nrotina_B: id-ficticio-b\n---\n")
+            cycle = painel.collect_cycle(conn, {"status": "ok", "block": block}, last_day)
+            self.assertEqual(cycle["status"], "ok")
             conn.execute("SET default_transaction_read_only = off")
             for statement in ("SELECT * FROM workouts LIMIT 1", "SELECT * FROM sync_state",
                               "SELECT * FROM cardio_sessions LIMIT 1",

@@ -23,10 +23,10 @@ class FakeConn:
     """Responde pela visão citada no SQL, com dados inventados."""
 
     def __init__(self, last_sync=NOW - timedelta(hours=20), empty=False, exercises=None,
-                 strength=None, cardio=None, progression=None):
+                 strength=None, cardio=None, progression=None, routines=None, deny_routine=False):
         self.sql, self.last_sync, self.empty = [], last_sync, empty
         self.exercises, self.strength, self.cardio = exercises, strength, cardio
-        self.progression = progression
+        self.progression, self.routines, self.deny_routine = progression, routines, deny_routine
 
     def __enter__(self):
         return self
@@ -35,6 +35,10 @@ class FakeConn:
         return False
 
     def rows(self, sql):
+        if "v_session_routine" in sql:
+            if self.deny_routine:
+                raise PermissionError("permission denied")
+            return list(self.routines or [])
         if self.empty and "max(" not in sql and "v_hevy_sync" not in sql:
             return []
         if "SELECT DISTINCT date FROM v_daily_exercise_volume" in sql:
@@ -84,6 +88,8 @@ class FakeConn:
                 return conn.rows(sql)
 
             def fetchone(self):
+                if "v_session_routine" in sql and conn.deny_routine:
+                    raise PermissionError("permission denied")
                 if "v_hevy_sync_freshness" in sql:
                     return (conn.last_sync,)
                 return (TODAY - timedelta(days=1),)
@@ -91,21 +97,52 @@ class FakeConn:
         return Result()
 
 
-def build_html(conn=None, today=TODAY):
-    data = painel.collect(conn or FakeConn(), today, NOW)
+def build_html(conn=None, today=TODAY, cycle=None):
+    data = painel.collect(conn or FakeConn(), today, NOW, cycle)
     return data, painel.render(data)
+
+
+# Bloco do ciclo e ids de rotina inventados.
+CYCLE_NOTE = """---
+ciclo_inicio: 2026-03-02
+ciclo_semanas: 6
+fila_alternada: [A, B]
+extras_na_semana: [C, D]
+semana_conta_com: [A, B]
+rotina_A: rotina-ficticia-a
+rotina_B: [rotina-ficticia-b1, rotina-ficticia-b2]
+rotina_C: rotina-ficticia-c
+rotina_D: rotina-ficticia-d
+---
+# Ciclo fictício
+"""
+CYCLE_SESSIONS = [
+    (date(2026, 3, 2), 1, "rotina-ficticia-a"), (date(2026, 3, 3), 1, "rotina-ficticia-b1"),
+    (date(2026, 3, 10), 1, "rotina-ficticia-a"),
+    (date(2026, 3, 16), 1, "rotina-ficticia-b2"), (date(2026, 3, 18), 1, "rotina-ficticia-a"),
+    (date(2026, 3, 19), 1, "rotina-ficticia-c"),
+    (date(2026, 3, 24), 1, "rotina-desconhecida"), (date(2026, 3, 26), 1, "rotina-ficticia-a"),
+]
+
+
+def cycle_ok():
+    return {"status": "ok", "block": painel.mcp_cycle.parse_cycle_block(CYCLE_NOTE)}
 
 
 class QueryTests(unittest.TestCase):
     def test_sql_reads_only_views_and_never_a_forbidden_column(self):
-        conn = FakeConn()
-        build_html(conn)
+        conn = FakeConn(routines=CYCLE_SESSIONS)
+        build_html(conn, cycle=cycle_ok())
+        self.assertTrue(any("v_session_routine" in sql for sql, _ in conn.sql))
         for sql, _params in conn.sql:
             self.assertRegex(sql, r"FROM v_[a-z_]+")
             self.assertNotRegex(sql.lower(), r"\bfrom (workouts|sets|exercises|sync_state|"
                                              r"cardio_sessions)\b")
-            for column in mcp_data.FORBIDDEN_COLUMNS | {"workout_id", "routine_id",
-                                                        "primary_muscle", "iso_week"}:
+            forbidden = mcp_data.FORBIDDEN_COLUMNS | {"workout_id", "primary_muscle", "iso_week"}
+            # O routine_id só sai de v_session_routine, para o cruzamento com o bloco do ciclo.
+            if "v_session_routine" not in sql:
+                forbidden = forbidden | {"routine_id"}
+            for column in forbidden:
                 self.assertNotRegex(sql.lower(), rf"\b{column}\b", sql)
 
     def test_windows_use_the_same_totals_as_the_mcp_tool(self):
@@ -217,7 +254,7 @@ class HtmlTests(unittest.TestCase):
         window = page.split('<section id="janela">')[1].split("</section>")[0]
         self.assertNotIn("Quadríceps", window)
         self.assertNotIn("por músculo", window)
-        self.assertEqual(page.count("Quadríceps"), 1)
+        self.assertIn("Quadríceps", page.split('<section id="semanas">')[1])
 
     def test_cardio_by_sport_is_collapsed_and_the_calendar_keeps_cardio(self):
         _, page = build_html()
@@ -352,18 +389,10 @@ class CalendarTests(unittest.TestCase):
         self.assertIn("quinta, 02/04: ainda não chegou", cal)
         self.assertEqual(cal.count('class="fut"'), 4)
 
-    def test_headline_counts_distinct_days_and_leaves_the_current_week_out(self):
-        strength = [date(2026, 3, 9), date(2026, 3, 10), date(2026, 3, 10),  # 2 dias
-                    date(2026, 3, 16),                                         # 1 dia
-                    date(2026, 3, 23), date(2026, 3, 29),                      # 2 dias
-                    date(2026, 3, 30), date(2026, 3, 31), date(2026, 4, 1)]    # atual
+    def test_strength_days_column_counts_distinct_days(self):
+        strength = [date(2026, 3, 30), date(2026, 3, 31), date(2026, 3, 31), date(2026, 4, 1)]
         _, page = build_html(FakeConn(strength=strength), today=self.WEDNESDAY)
-        cal = calendar(page)
-        self.assertIn('<p class="headline"><strong>2 de 12</strong> semanas com 2+ treinos de '
-                      'força</p>', cal)
-        self.assertIn("A semana atual, parcial, fica fora da conta.", cal)
-        self.assertNotIn("mesociclo", page)
-        self.assertIn('<td class="n">3</td></tr></tbody>', cal)
+        self.assertIn('<td class="n">3</td></tr></tbody>', calendar(page))
 
     def test_cell_text_names_strength_and_each_sport(self):
         cardio = [(date(2026, 3, 24), "Run", 1, Decimal(30), Decimal(5)),
@@ -396,7 +425,7 @@ class CalendarTests(unittest.TestCase):
                         cardio=[(date(2026, 3, 28), "Run", 1, Decimal(32), Decimal("5.1"))])
         _, page = build_html(conn)
         cal = calendar(page)
-        self.assertIn("<strong>0 de 12</strong>", cal)
+        self.assertNotIn('class="headline"', cal)
         self.assertEqual(cal.count('<td class="f">'), 1)
         self.assertEqual(cal.count('<i class="dot c-run">'), 1)
 
@@ -407,17 +436,143 @@ class CalendarTests(unittest.TestCase):
         self.assertIn("Força: dados até 29/03/2026 · Cardio: ainda sem dados", cal)
         self.assertNotIn("sem dados</p>", cal.replace("ainda sem dados", ""))
 
-    def test_no_headline_while_the_target_is_unset(self):
-        with patch.object(painel, "WEEK_TARGET_SESSIONS", None):
-            _, page = build_html()
-        self.assertNotIn('class="headline"', page)
-        self.assertIn('class="cal"', page)
 
-    def test_target_is_two_days(self):
-        self.assertEqual(painel.WEEK_TARGET_SESSIONS, 2)
-        self.assertEqual(painel.weeks_meeting_target(
-            {date(2026, 3, 2), date(2026, 3, 8), date(2026, 3, 9)},
-            [date(2026, 3, 2), date(2026, 3, 9)], 2), 1)
+
+class CycleTests(unittest.TestCase):
+    """Emenda 2 do ADR 0015: manchete A + B, semana do mesociclo e próximo treino."""
+
+    def page(self, routines=CYCLE_SESSIONS, cycle=None, **kwargs):
+        return build_html(FakeConn(routines=routines, **kwargs), cycle=cycle or cycle_ok())
+
+    def test_headline_counts_closed_cycle_weeks_with_a_and_b(self):
+        data, page = self.page()
+        cal = calendar(page)
+        # 4 semanas fechadas desde 02/03: A + B em 02/03 e 16/03; 09/03 só A; 23/03 tem sessão
+        # fora do bloco e A, sem B.
+        self.assertIn('<p class="headline"><strong>2 de 4</strong> semanas do ciclo com A + B</p>',
+                      cal)
+        self.assertIn("extras (C, D) não mudam a conta", cal)
+        self.assertEqual(data["cycle"]["state"]["mesocycle_week"], 3)
+
+    def test_week_verdicts_only_inside_the_cycle_and_without_unclassified_sessions(self):
+        _, page = self.page()
+        rows = {re.search(r'<th scope="row">(\d\d/\d\d)', row).group(1): row
+                for row in calendar(page).split("<tr")[2:]}
+        self.assertIn('<td class="v"><span aria-hidden="true">sim</span>', rows["02/03"])
+        self.assertIn('<td class="v"><span aria-hidden="true">não</span>', rows["09/03"])
+        self.assertIn('<td class="v"><span aria-hidden="true">sim</span>', rows["16/03"])
+        for week in ("23/02", "23/03", "30/03"):  # antes do ciclo, sessão fora do bloco, atual
+            self.assertIn('<td class="v"><span class="sr">sem conta do ciclo</span></td>',
+                          rows[week])
+        self.assertIn('<th scope="col" class="vh"><span aria-hidden="true">A+B</span>', page)
+
+    def test_cells_show_letters_never_ids(self):
+        _, page = self.page()
+        cal = calendar(page)
+        self.assertIn('segunda, 02/03: força, ficha A, Corrida</span><b class="lt" '
+                      'aria-hidden="true">A</b>', cal)
+        self.assertIn("quinta, 19/03: força, ficha C", cal)
+        self.assertNotIn("rotina-", page)
+
+    def test_cycle_section_from_the_computed_state(self):
+        _, page = self.page()
+        cycle = page.split('<section id="ciclo">')[1].split("</section>")[0]
+        self.assertIn("<span>Semana do mesociclo</span><strong>3 de 6</strong>", cycle)
+        self.assertIn("<span>Próximo treino</span><strong>ficha B</strong>", cycle)
+        self.assertIn("<span>Última sessão</span><strong>ficha A em 26/03/2026</strong>", cycle)
+        self.assertIn("<span>Esta semana</span><strong>nenhuma ficha feita; falta A, B para A + B"
+                      "</strong>", cycle)
+        self.assertIn("Sem proposta registrada para o próximo treino.", cycle)
+        self.assertIn("1 sessão sem ficha do bloco do ciclo fica fora da conta", cycle)
+        self.assertNotIn("RPE", cycle)
+        order = [page.index(f'<section id="{a}">') for a in ("consistencia", "ciclo", "progressao")]
+        self.assertEqual(order, sorted(order))
+
+    def test_without_a_valid_block_only_days(self):
+        for status in ("not_configured", "invalid_block", "unavailable"):
+            _, page = self.page(cycle={"status": status})
+            cal = calendar(page)
+            self.assertNotIn('class="headline"', cal)
+            self.assertNotIn('class="v"', cal)
+            self.assertNotIn('class="lt"', cal)
+            self.assertIn('<td class="f">', cal)
+            cycle = page.split('<section id="ciclo">')[1].split("</section>")[0]
+            self.assertIn(painel.CYCLE_UNAVAILABLE[status], cycle)
+        data, _ = build_html()
+        self.assertEqual(data["cycle"], {"status": "not_configured"})
+
+    def test_a_denied_query_leaves_the_page_without_the_cycle(self):
+        data, page = self.page(deny_routine=True)
+        self.assertEqual(data["cycle"]["status"], "unavailable")
+        self.assertIn('<section id="progressao">', page)
+
+    def test_first_cycle_week(self):
+        block = painel.mcp_cycle.parse_cycle_block(
+            CYCLE_NOTE.replace("ciclo_inicio: 2026-03-02", "ciclo_inicio: 2026-03-30"))
+        _, page = self.page(cycle={"status": "ok", "block": block})
+        self.assertIn("<strong>Primeira semana</strong> do ciclo", calendar(page))
+        self.assertIn("<strong>1 de 6</strong>", page)
+
+
+class CycleNoteTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="painel ciclo "))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def note(self, text, name="Nota do ciclo fictício.md"):
+        path = self.folder / "pasta com espaços" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_path_with_spaces_from_the_variable_is_used_whole(self):
+        path = self.note(CYCLE_NOTE)
+        self.assertIn(" ", str(path))
+        with patch.dict(os.environ, {painel.CYCLE_NOTE_VAR: str(path)}), \
+                patch.object(painel, "load_env"):
+            cycle = painel.load_cycle()
+        self.assertEqual(cycle["status"], "ok")
+        self.assertEqual(cycle["block"].week_counts_with, ("A", "B"))
+
+    def test_states(self):
+        with patch.dict(os.environ, {painel.CYCLE_NOTE_VAR: ""}), patch.object(painel, "load_env"):
+            self.assertEqual(painel.load_cycle(), {"status": "not_configured"})
+        self.assertEqual(painel.load_cycle(self.folder / "não existe.md"),
+                         {"status": "unavailable"})
+        self.assertEqual(painel.load_cycle(self.note("# Sem bloco\n")),
+                         {"status": "not_configured"})
+        bad = CYCLE_NOTE.replace("ciclo_semanas: 6", "ciclo_semanas: seis")
+        self.assertEqual(painel.load_cycle(self.note(bad)), {"status": "invalid_block"})
+
+    def test_run_names_only_the_state_never_the_path(self):
+        path = self.note(CYCLE_NOTE.replace("ciclo_semanas: 6", "ciclo_semanas: seis"))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = painel.run(SimpleNamespace(saida=self.folder / "saida", exigir_fresco=True),
+                              today=TODAY, now=NOW, connect=FakeConn, cycle_note=path)
+        self.assertEqual(code, 0)
+        self.assertIn("estado do ciclo invalid_block", err.getvalue())
+        self.assertNotIn("fictício", out.getvalue() + err.getvalue())
+        self.assertNotIn("espaços", out.getvalue() + err.getvalue())
+
+
+class MuscleBandTests(unittest.TestCase):
+    def test_band_limits(self):
+        self.assertEqual((painel.MUSCLE_WEEKLY_MIN_SETS, painel.MUSCLE_WEEKLY_HIGH_SETS), (10, 20))
+        self.assertEqual([painel.band_of(v) for v in (None, 9.5, 10, 20, 20.5)],
+                         ["abaixo", "abaixo", "dentro", "dentro", "acima"])
+
+    def test_grid_marks_the_band_in_closed_weeks_only(self):
+        _, page = build_html()
+        grid = page.split('<section id="semanas">')[1].split("</section>")[0]
+        self.assertIn('<td class="q4 in">10<span class="sr">dentro da faixa</span></td>', grid)
+        self.assertIn('<td class="q2 partial">3</td>', grid)
+        self.assertIn("<span>Abaixo da faixa</span><strong>Costas (parte alta)</strong>", grid)
+        self.assertIn("<span>Dentro da faixa</span><strong>Quadríceps</strong>", grid)
+        self.assertIn("<span>Acima da faixa</span><strong>nenhum</strong>", grid)
+        self.assertIn("nota de volume semanal da metodologia", grid)
+        # Referência, nunca alerta: a marca usa a cor do texto da célula.
+        self.assertIn(".grid td.in{box-shadow:inset 0 -3px 0 currentColor}", painel.STYLE)
 
 
 class FreshnessTests(unittest.TestCase):

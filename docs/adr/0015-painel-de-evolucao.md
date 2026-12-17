@@ -4,7 +4,7 @@ description: "The evolution dashboard is one static page built from the SQL view
 
 # 0015. Evolution dashboard
 
-Status: accepted, 2026-12-14; amendment 1 to decision 4 proposed 2026-12-16 (see [Amendment 1](#amendment-1-2026-12-16-proposed)). Follows [0001](0001-postgres-with-views.md) (metrics live in views) and [0006](0006-read-only-mcp-server.md) §8 (the dashboard comes after the server, the gateway and the Hevy writes, and needs dumbbell loads normalized first). Backlog item: [painel-e-peso-por-haltere.md](../backlog/painel-e-peso-por-haltere.md). The owner's answers are decision 9.
+Status: accepted, 2026-12-14; amendment 1 to decision 4 proposed 2026-12-16 (see [Amendment 1](#amendment-1-2026-12-16-proposed)); amendment 2 proposed 2026-12-17 (see [Amendment 2](#amendment-2-2026-12-17-proposed)). Follows [0001](0001-postgres-with-views.md) (metrics live in views) and [0006](0006-read-only-mcp-server.md) §8 (the dashboard comes after the server, the gateway and the Hevy writes, and needs dumbbell loads normalized first). Backlog item: [painel-e-peso-por-haltere.md](../backlog/painel-e-peso-por-haltere.md). The owner's answers are decision 9.
 
 ## Context
 
@@ -141,3 +141,20 @@ Status: proposed, 2026-12-16. Changes decision 4 (screens) only. Decisions 1 to 
 - **For every block.** Muscles in Portuguese, correct singular and plural, `:focus-visible`, 44 px targets, contrast of at least 3:1 for marks and 4.5:1 for text in both themes, a fixed color per sport, labels in HTML and not in SVG `<text>`, and "data up to" in every block.
 
 **What stays.** Python stdlib, one static HTML file with inline SVG and CSS, no JavaScript, no external request, the same CSP, the same views and role. Mockups, screenshots and fixtures use synthetic data only. The test that the "N sets · M sessions" text of a frequent exercise does not depend on the cut by sets replaces `test_top_by_sessions_is_not_cut_by_the_top_by_sets`.
+
+## Amendment 2 (2026-12-17): proposed
+
+Status: proposed, 2026-12-17. Changes the headline of amendment 1 and adds the cycle block, a muscle reference band and the desktop layout. Decisions 1 to 3 and 5 to 9 stay as they are.
+
+**Why.** The screen redesign asks, first, whether the week minimum of the methodology was met: routines A + B, with C and D as extras. Amendment 1 counted 2 or more strength days, which a week with A twice also passes. The page also had no mesocycle week, no next routine and no reference for weekly sets per muscle, and on a computer it was one narrow column.
+
+**What changes.**
+
+- **Headline, A + B in the current cycle.** "X of Y cycle weeks with A + B" counts the closed Monday-to-Sunday weeks since `ciclo_inicio` that had every routine of `semana_conta_com`, the same count as `mesocycle_week` in [ADR 0010](0010-computed-cycle-state.md): the page calls `mcp_cycle.parse_cycle_block`, `classify_sessions`, `week_counts` and `compute_state`, with no second implementation and no guess by title. The current week stays out until it closes. Each week row gets a "yes"/"no" cell; weeks before `ciclo_inicio`, weeks with a session outside the block, and the current week until it counts get no verdict, only the days. Strength cells show the routine letter, never the id. With the block missing or invalid (`not_configured`, `invalid_block`) or the note or query unavailable, the headline and the verdicts go away and the calendar shows only days.
+- **New source: the current-cycle note, block only.** `TREINO_PAINEL_CYCLE_NOTE` holds the path of one `.md` file, mounted read-only on the server. The path is used whole (it may have spaces) and never reaches a log; only the cycle block is parsed, and only letters, the week number and dates reach the page.
+- **New grant.** Migration `20261217120000` grants `treino_painel` `SELECT (date, seq, source, routine_id)` on `v_session_routine`, the same four columns as `treino_mcp`. It is applied by hand after the merge; rollback: `REVOKE SELECT (date, seq, source, routine_id) ON public.v_session_routine FROM treino_painel;`. Without it, the page is still written, without the cycle.
+- **Cycle block on the page (partial).** Mesocycle week X of `ciclo_semanas`, next routine and last session, from `compute_state`. No phase and no target RPE: they are not data yet. No proposal for the next session: the block says none is recorded.
+- **Muscle reference band.** `MUSCLE_WEEKLY_MIN_SETS = 10` and `MUSCLE_WEEKLY_HIGH_SETS = 20` effective sets per muscle and week, from the weekly volume note of the methodology, with the weighting of `v_daily_volume_by_muscle` (direct 1, indirect 0.5). Closed weeks inside the band are underlined in the grid, every cell says below, inside or above for screen readers, and the last closed week is listed by band in text. It is a reference, never an alert: no alarm color.
+- **Layout (from phase 1 of the redesign).** The HTML follows the order of the screen questions: alerts, calendar, cycle, progression, weekly volume, last days, cardio. Phones and tablets keep one column in that order; from 64rem the page is a two-column grid that only repositions sections. Progression marks a drop in text, cardio by sport is collapsed, and the page warns when the newest session is more than 3 days old.
+
+**What stays.** Python stdlib, one static HTML file, no JavaScript, no external request, the same CSP, the same views plus `v_session_routine`. Fixtures, routine ids and cycle blocks in tests are invented.
