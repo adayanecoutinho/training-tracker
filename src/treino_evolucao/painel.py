@@ -291,8 +291,10 @@ def is_late(last, today):
 def week_verdict(cycle, monday, today):
     """Se a semana contou para o ciclo: True, False ou None (sem veredito).
 
-    Sem veredito: ciclo indisponível, semana antes de ciclo_inicio, semana com sessão
-    fora do bloco, ou semana atual que ainda não conta.
+    Primeiro as fichas: com todas as de semana_conta_com, "sim", como na manchete. Sem
+    elas, fica sem veredito a semana com sessão fora do bloco (ela pode ter sido a ficha
+    que falta) e a semana atual, que ainda não fechou; as demais, "não". Ciclo
+    indisponível ou semana antes de ciclo_inicio também ficam sem veredito.
     """
     if cycle.get("status") != "ok":
         return None
@@ -300,13 +302,14 @@ def week_verdict(cycle, monday, today):
     if monday < week_start(block.start):
         return None
     days = [monday + timedelta(days=i) for i in range(7)]
+    done = {label for day in days for label in cycle["letters"].get(day, [])}
+    if mcp_cycle.week_counts(block, done):
+        return True
     if any(day in cycle["unclassified_days"] for day in days):
         return None
-    done = {label for day in days for label in cycle["letters"].get(day, [])}
-    counts = mcp_cycle.week_counts(block, done)
-    if monday == week_start(today) and not counts:
+    if monday == week_start(today):
         return None
-    return counts
+    return False
 
 
 def counts_label(block, sep=" + "):
@@ -454,10 +457,11 @@ def screen_cycle(data):
     notes = ['<p class="note">Sem proposta registrada para o próximo treino.</p>']
     if state["unclassified_sessions"]:
         count = state["unclassified_sessions"]
-        verb, weeks = (("fica", "a semana dela aparece") if count == 1 else
-                       ("ficam", "as semanas delas aparecem"))
+        verb = "fica" if count == 1 else "ficam"
         notes.append(f'<p class="note">{esc(plural(count, "sessão", "sessões"))} sem ficha do '
-                     f'bloco do ciclo {verb} fora da conta; {weeks} só com os dias.</p>')
+                     f'bloco do ciclo {verb} fora da conta; uma semana com sessão assim e sem '
+                     f'{esc(counts_label(block))} fica sem veredito no calendário, porque essa '
+                     f'sessão pode ter sido a ficha que falta.</p>')
     return (head + through(cycle.get("through")) + f'<ul class="kv">{items}</ul>'
             + "".join(notes) + '</section>')
 

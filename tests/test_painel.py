@@ -466,6 +466,32 @@ class CycleTests(unittest.TestCase):
                           rows[week])
         self.assertIn('<th scope="col" class="vh"><span aria-hidden="true">A+B</span>', page)
 
+    def verdicts(self, routines):
+        _, page = self.page(routines=routines)
+        return {re.search(r'<th scope="row">(\d\d/\d\d)', row).group(1): row
+                for row in calendar(page).split("<tr")[2:]}, page
+
+    def test_a_and_b_with_a_session_outside_the_block_is_yes(self):
+        routines = [(date(2026, 3, 9), 1, "rotina-ficticia-a"),
+                    (date(2026, 3, 10), 1, "rotina-desconhecida"),
+                    (date(2026, 3, 11), 1, "rotina-ficticia-b1")]
+        rows, page = self.verdicts(routines)
+        self.assertIn('<td class="v"><span aria-hidden="true">sim</span>', rows["09/03"])
+        self.assertIn("<strong>1 de 4</strong> semanas do ciclo com A + B", page)
+
+    def test_only_a_with_a_session_outside_the_block_has_no_verdict(self):
+        routines = [(date(2026, 3, 9), 1, "rotina-ficticia-a"),
+                    (date(2026, 3, 10), 1, "rotina-desconhecida")]
+        rows, _ = self.verdicts(routines)
+        self.assertIn('<td class="v"><span class="sr">sem conta do ciclo</span></td>',
+                      rows["09/03"])
+        self.assertIn('<td class="v"><span aria-hidden="true">não</span>', rows["16/03"])
+
+    def test_yes_cells_add_up_to_the_headline(self):
+        data, page = self.page()
+        yes = calendar(page).count('<span aria-hidden="true">sim</span>')
+        self.assertEqual(yes, data["cycle"]["state"]["mesocycle_week"] - 1)
+
     def test_cells_show_letters_never_ids(self):
         _, page = self.page()
         cal = calendar(page)
@@ -483,7 +509,8 @@ class CycleTests(unittest.TestCase):
         self.assertIn("<span>Esta semana</span><strong>nenhuma ficha feita; falta A, B para A + B"
                       "</strong>", cycle)
         self.assertIn("Sem proposta registrada para o próximo treino.", cycle)
-        self.assertIn("1 sessão sem ficha do bloco do ciclo fica fora da conta", cycle)
+        self.assertIn("1 sessão sem ficha do bloco do ciclo fica fora da conta; uma semana com "
+                      "sessão assim e sem A + B fica sem veredito", cycle)
         self.assertNotIn("RPE", cycle)
         order = [page.index(f'<section id="{a}">') for a in ("consistencia", "ciclo", "progressao")]
         self.assertEqual(order, sorted(order))
