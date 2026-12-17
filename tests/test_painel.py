@@ -583,23 +583,117 @@ class CycleNoteTests(unittest.TestCase):
         self.assertNotIn("espaços", out.getvalue() + err.getvalue())
 
 
-class MuscleBandTests(unittest.TestCase):
-    def test_band_limits(self):
-        self.assertEqual((painel.MUSCLE_WEEKLY_MIN_SETS, painel.MUSCLE_WEEKLY_HIGH_SETS), (10, 20))
-        self.assertEqual([painel.band_of(v) for v in (None, 9.5, 10, 20, 20.5)],
-                         ["abaixo", "abaixo", "dentro", "dentro", "acima"])
+# Bloco de metas inventado, no front matter de uma nota de volume fictícia.
+VOLUME_NOTE = """---
+titulo: Volume fictício
+meta_series_quadriceps: 10
+meta_series_upper_back: 3
+---
+# Volume semanal fictício
+"""
 
-    def test_grid_marks_the_band_in_closed_weeks_only(self):
-        _, page = build_html()
-        grid = page.split('<section id="semanas">')[1].split("</section>")[0]
-        self.assertIn('<td class="q4 in">10<span class="sr">dentro da faixa</span></td>', grid)
+
+class MuscleTargetTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="painel volume "))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def note(self, text, name="Nota de volume fictícia.md"):
+        path = self.folder / "pasta com espaços" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def grid(self, targets):
+        data = painel.collect(FakeConn(), TODAY, NOW, None, targets)
+        return painel.render(data).split('<section id="semanas">')[1].split("</section>")[0]
+
+    def test_valid_block(self):
+        self.assertEqual(painel.parse_targets(VOLUME_NOTE), {"quadriceps": 10, "upper_back": 3})
+        loaded = painel.load_targets(self.note(VOLUME_NOTE))
+        self.assertEqual(loaded, {"status": "ok", "targets": {"quadriceps": 10, "upper_back": 3}})
+
+    def test_positions_against_each_muscle_target(self):
+        self.assertEqual([painel.target_position(v, 10) for v in (None, 9.5, 10, 10.5)],
+                         ["abaixo", "abaixo", "na meta", "acima"])
+        grid = self.grid({"status": "ok", "targets": {"quadriceps": 10, "upper_back": 3}})
+        self.assertIn('<td class="q4 at">10<span class="sr">na meta de 10</span></td>', grid)
+        self.assertIn('<td class="q5 over">12,5<span class="sr">acima da meta de 10</span></td>',
+                      grid)
+        # Semana atual, parcial: sem marca nem texto de meta.
         self.assertIn('<td class="q2 partial">3</td>', grid)
-        self.assertIn("<span>Abaixo da faixa</span><strong>Costas (parte alta)</strong>", grid)
-        self.assertIn("<span>Dentro da faixa</span><strong>Quadríceps</strong>", grid)
-        self.assertIn("<span>Acima da faixa</span><strong>nenhum</strong>", grid)
+        self.assertIn("<span>Abaixo da meta</span><strong>Costas (parte alta) (0 de 3)</strong>",
+                      grid)
+        self.assertIn("<span>Acima da meta</span><strong>Quadríceps (12,5 de 10)</strong>", grid)
         self.assertIn("nota de volume semanal da metodologia", grid)
-        # Referência, nunca alerta: a marca usa a cor do texto da célula.
-        self.assertIn(".grid td.in{box-shadow:inset 0 -3px 0 currentColor}", painel.STYLE)
+        # Referência, nunca alerta: as marcas usam a cor do texto da célula.
+        self.assertIn(".grid td.at{box-shadow:inset 0 -3px 0 currentColor}", painel.STYLE)
+
+    def test_muscle_without_a_key_shows_only_the_sets(self):
+        grid = self.grid({"status": "ok", "targets": {"quadriceps": 10}})
+        back = grid.split('<th scope="row">Costas (parte alta)</th>')[1].split("</tr>")[0]
+        self.assertNotIn("meta", back)
+        self.assertNotIn(" at", back)
+        self.assertNotIn("Costas", grid.split('<div class="scroll"')[0])
+
+    def test_without_targets_only_the_sets(self):
+        for status in ("not_configured", "invalid_block", "unavailable"):
+            grid = self.grid({"status": status})
+            self.assertNotIn("da meta", grid)
+            self.assertNotIn(' at"', grid)
+            self.assertNotIn("<h3>Semana de", grid)
+            self.assertIn(painel.TARGETS_UNAVAILABLE[status], grid)
+        data, _ = build_html()
+        self.assertEqual(data["targets"], {"status": "not_configured"})
+
+    def test_each_invalid_block_fails_closed(self):
+        cases = {
+            "músculo desconhecido": "meta_series_quadriceps: 10\nmeta_series_asas: 4\n",
+            "zero": "meta_series_quadriceps: 0\n",
+            "negativo": "meta_series_quadriceps: -2\n",
+            "decimal": "meta_series_quadriceps: 10.5\n",
+            "texto": "meta_series_quadriceps: dez\n",
+            "vazio": "meta_series_quadriceps:\n",
+            "repetida": "meta_series_quadriceps: 10\nmeta_series_quadriceps: 12\n",
+            "indentada": "  meta_series_quadriceps: 10\n",
+            "entre aspas": '"meta_series_quadriceps": 10\n',
+            "com hífen": "meta-series-quadriceps: 10\n",
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.assertEqual(painel.load_targets(self.note("---\n" + body + "---\n")),
+                                 {"status": "invalid_block"})
+        self.assertEqual(painel.load_targets(self.note("---\nmeta_series_quadriceps: 10\n")),
+                         {"status": "invalid_block"})
+
+    def test_missing_variable_file_or_block(self):
+        with patch.dict(os.environ, {painel.TARGETS_NOTE_VAR: ""}), patch.object(painel, "load_env"):
+            self.assertEqual(painel.load_targets(), {"status": "not_configured"})
+        self.assertEqual(painel.load_targets(self.folder / "não existe.md"),
+                         {"status": "unavailable"})
+        self.assertEqual(painel.load_targets(self.note("# Sem bloco\n")),
+                         {"status": "not_configured"})
+        self.assertEqual(painel.load_targets(self.note("---\ntitulo: x\n---\n")),
+                         {"status": "not_configured"})
+
+    def test_path_with_spaces_from_the_variable_is_used_whole(self):
+        path = self.note(VOLUME_NOTE)
+        self.assertIn(" ", str(path))
+        with patch.dict(os.environ, {painel.TARGETS_NOTE_VAR: str(path)}), \
+                patch.object(painel, "load_env"):
+            self.assertEqual(painel.load_targets()["status"], "ok")
+
+    def test_stderr_names_only_the_state_never_the_path(self):
+        path = self.note("---\nmeta_series_quadriceps: dez\n---\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = painel.run(SimpleNamespace(saida=self.folder / "saida", exigir_fresco=True),
+                              today=TODAY, now=NOW, connect=FakeConn, cycle_note="",
+                              volume_note=path)
+        self.assertEqual(code, 0)
+        self.assertIn("metas por músculo invalid_block", err.getvalue())
+        for leak in ("fictícia", "espaços", "dez", "meta_series"):
+            self.assertNotIn(leak, out.getvalue() + err.getvalue())
 
 
 class FreshnessTests(unittest.TestCase):

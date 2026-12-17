@@ -53,11 +53,13 @@ CALENDAR_WEEKS = 12
 # leitura. Só o bloco do ciclo é lido (mcp_cycle); a página mostra letras, nunca ids.
 # O caminho é usado inteiro, com espaços, e nunca sai em log.
 CYCLE_NOTE_VAR = "TREINO_PAINEL_CYCLE_NOTE"
-# Faixa de referência de séries efetivas por músculo e semana, pela nota de volume
-# semanal da metodologia (direta conta 1, indireta 0,5, como v_daily_volume_by_muscle).
-# É referência, nunca alerta.
-MUSCLE_WEEKLY_MIN_SETS = 10
-MUSCLE_WEEKLY_HIGH_SETS = 20
+# Meta de séries efetivas por músculo e semana (emenda 2 do ADR 0015): chaves planas
+# `meta_series_<músculo>: <inteiro>` no front matter da nota de volume semanal da
+# metodologia, lida em tempo de execução. Mesmo molde da nota do ciclo: arquivo .md numa
+# pasta montada só leitura, caminho usado inteiro e nunca em log. É referência, nunca alerta.
+TARGETS_NOTE_VAR = "TREINO_PAINEL_VOLUME_NOTE"
+TARGET_PREFIX = "meta_series_"
+_TARGET_LINE = re.compile(r"^meta_series_([a-z_]+)\s*:(.*)$")
 MAX_SYNC_AGE = timedelta(days=2)
 STALE_EXIT = 3
 # Aviso de dados atrasados no topo: a sessão mais recente (força ou cardio) tem mais
@@ -178,6 +180,65 @@ def load_cycle(path=None):
     return {"status": "ok", "block": block}
 
 
+def parse_targets(text):
+    """Metas por músculo do front matter; None sem chave de meta; BlockError se inválido.
+
+    Falha fechada: músculo fora dos grupos do Hevy (os de v_daily_volume_by_muscle),
+    valor que não é inteiro positivo, chave repetida, chave indentada, entre aspas ou com
+    hífen, ou front matter sem fechamento invalidam o bloco inteiro.
+    """
+    def looks_like(line):
+        key = re.sub(r"[\s\-\"']+", "_", line.split(":", 1)[0]).strip("_").lower()
+        return key.startswith("meta_series")
+
+    lines, _end = mcp_cycle._front_matter_lines(text)
+    if lines is None:
+        all_lines = text.splitlines()
+        if all_lines and all_lines[0].strip() == "---" and any(looks_like(x) for x in all_lines):
+            raise mcp_cycle.BlockError("front matter with target keys is not closed")
+        return None
+    targets = {}
+    for line in lines:
+        if not looks_like(line):
+            continue
+        match = _TARGET_LINE.match(line.rstrip("\r\n"))
+        if not match:
+            raise mcp_cycle.BlockError("target keys must start the line as meta_series_<muscle>: N")
+        muscle, raw = match.group(1), match.group(2).strip()
+        if muscle not in MUSCLES:
+            raise mcp_cycle.BlockError("unknown muscle in a target key")
+        if muscle in targets:
+            raise mcp_cycle.BlockError("a target key appears more than once")
+        if not re.fullmatch(r"\d+", raw) or int(raw) < 1:
+            raise mcp_cycle.BlockError("a target must be a positive integer")
+        targets[muscle] = int(raw)
+    return targets or None
+
+
+def load_targets(path=None):
+    """Metas por músculo da nota em `path` (ou na variável); nunca levanta.
+
+    Devolve {"status": "ok", "targets": {músculo: séries}} ou {"status": not_configured |
+    unavailable | invalid_block}. Nenhuma mensagem cita o caminho nem o texto da nota.
+    """
+    if path is None:
+        load_env()
+        path = os.environ.get(TARGETS_NOTE_VAR, "")
+    if not str(path).strip():
+        return {"status": "not_configured"}
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {"status": "unavailable"}
+    try:
+        targets = parse_targets(text)
+    except mcp_cycle.BlockError:
+        return {"status": "invalid_block"}
+    if targets is None:
+        return {"status": "not_configured"}
+    return {"status": "ok", "targets": targets}
+
+
 def collect_cycle(conn, cycle, today):
     """Estado do ciclo pela mesma conta do MCP (compute_state); falha vira `unavailable`."""
     if cycle.get("status") != "ok":
@@ -202,9 +263,9 @@ def collect_cycle(conn, cycle, today):
             "through": _as_date(through), "rows": len(sessions)}
 
 
-def collect(conn, today, now, cycle=None):
+def collect(conn, today, now, cycle=None, targets=None):
     """Tudo o que a página mostra, lido só das visões e colunas do papel treino_painel."""
-    data = {"today": today, "rows": 0}
+    data = {"today": today, "rows": 0, "targets": targets or {"status": "not_configured"}}
 
     windows = {}
     for days in WINDOWS:
@@ -316,14 +377,14 @@ def counts_label(block, sep=" + "):
     return sep.join(block.week_counts_with)
 
 
-def band_of(value):
-    """Posição das séries da semana na faixa de referência: abaixo, dentro ou acima."""
+def target_position(value, target):
+    """Séries da semana contra a meta do músculo: abaixo, na meta ou acima (descritivo)."""
     value = float(value or 0)
-    if value < MUSCLE_WEEKLY_MIN_SETS:
+    if value < target:
         return "abaixo"
-    if value > MUSCLE_WEEKLY_HIGH_SETS:
+    if value > target:
         return "acima"
-    return "dentro"
+    return "na meta"
 
 
 # ---------------------------------------------------------------- formatação
@@ -607,7 +668,10 @@ def heat_class(value, top):
     return f"q{min(5, 1 + int(float(value) / top * 5 - 1e-9))}"
 
 
-def muscle_grid(rows, weeks):
+TARGET_MARKS = {"abaixo": "", "na meta": " at", "acima": " over"}
+
+
+def muscle_grid(rows, weeks, targets=None):
     if not rows:
         return '<p class="empty">Nenhuma série nas últimas 12 semanas.</p>'
     cells = {(w, m): v for w, m, v in rows}
@@ -629,16 +693,23 @@ def muscle_grid(rows, weeks):
             partial = " partial" if w == current else ""
             text = (esc(num(value)) if value else
                     '<span aria-hidden="true">–</span><span class="sr">0</span>')
-            # Faixa de referência só nas semanas fechadas: marca (sublinhado) e texto, sem cor.
-            band = ""
-            if w != current:
-                where = band_of(value)
-                band = " in" if where == "dentro" else ""
-                text += sr(f"{where} da faixa")
-            tds.append(f'<td class="{heat_class(value, top)}{partial}{band}">{text}</td>')
+            # Meta só nas semanas fechadas e só para músculo com chave: marca e texto, sem cor.
+            mark = ""
+            target = (targets or {}).get(muscle)
+            if w != current and target is not None:
+                where = target_position(value, target)
+                mark = TARGET_MARKS[where]
+                text += sr(f"{where} da meta de {target}" if where != "na meta" else
+                           f"na meta de {target}")
+            tds.append(f'<td class="{heat_class(value, top)}{partial}{mark}">{text}</td>')
         body.append(f'<tr><th scope="row">{esc(muscle_label(muscle))}</th>{"".join(tds)}</tr>')
     ramp = "".join(f'<span class="sw q{i}"></span>' for i in range(1, 6))
-    return (band_summary(cells, muscles, weeks)
+    legend = ""
+    if targets:
+        legend = (' · <span class="sw at" aria-hidden="true"></span>traço embaixo: na meta do '
+                  'músculo · <span class="sw over" aria-hidden="true"></span>traço em cima e '
+                  'embaixo: acima da meta')
+    return (target_summary(cells, muscles, weeks, targets)
             + '<p class="note">Deslize a tabela para ver as semanas anteriores.</p>'
             '<div class="scroll" tabindex="0" role="region" '
             'aria-label="Séries efetivas por músculo e semana">'
@@ -646,24 +717,28 @@ def muscle_grid(rows, weeks):
             f'{head}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
             f'<p class="ramp">Menos <span aria-hidden="true">{ramp}</span> mais séries · a cor '
             f'é relativa ao maior valor da grade ({esc(plural(top, "série", "séries"))} numa '
-            f'semana) · <span class="sw band" aria-hidden="true"></span>sublinhado: dentro da '
-            f'faixa de {MUSCLE_WEEKLY_MIN_SETS} a {MUSCLE_WEEKLY_HIGH_SETS} séries</p>')
+            f'semana){legend}</p>')
 
 
-def band_summary(cells, muscles, weeks):
-    """Última semana fechada contra a faixa de referência, em texto (descritivo)."""
-    if len(weeks) < 2:
+def target_summary(cells, muscles, weeks, targets):
+    """Última semana fechada contra a meta de cada músculo com chave, em texto."""
+    if not targets or len(weeks) < 2:
         return ""
     closed = weeks[-2]
-    groups = {"abaixo": [], "dentro": [], "acima": []}
+    groups = {"abaixo": [], "na meta": [], "acima": []}
     for muscle in muscles:
-        groups[band_of(cells.get((closed, muscle)))].append(muscle_label(muscle))
-    items = "".join(f'<li><span>{name.capitalize()} da faixa</span>'
+        if muscle in targets:
+            value = cells.get((closed, muscle))
+            groups[target_position(value, targets[muscle])].append(
+                f"{muscle_label(muscle)} ({num(value or 0)} de {targets[muscle]})")
+    if not any(groups.values()):
+        return ""
+    titles = {"abaixo": "Abaixo da meta", "na meta": "Na meta", "acima": "Acima da meta"}
+    items = "".join(f'<li><span>{titles[name]}</span>'
                     f'<strong>{esc(", ".join(names) or "nenhum")}</strong></li>'
                     for name, names in groups.items())
     return (f'<h3>Semana de {esc(day_label(closed, year=False))}, a última fechada, contra a '
-            f'faixa de referência de {MUSCLE_WEEKLY_MIN_SETS} a {MUSCLE_WEEKLY_HIGH_SETS} séries'
-            f'</h3><ul class="kv small band">{items}</ul>')
+            f'meta de cada músculo</h3><ul class="kv small band">{items}</ul>')
 
 
 def screen_grid(data):
@@ -672,9 +747,24 @@ def screen_grid(data):
             f'<p class="note">Séries efetivas por semana (segunda a domingo), últimas 12 semanas, '
             f'da mais antiga para a atual: principal conta 1, cada secundário 0,5, sem '
             f'aquecimento. A última coluna, tracejada, é a semana em curso e ainda está parcial. '
-            f'A faixa de {MUSCLE_WEEKLY_MIN_SETS} a {MUSCLE_WEEKLY_HIGH_SETS} séries por semana '
-            f'vem da nota de volume semanal da metodologia e é referência.</p>{muscle_grid(data["grid"], data["grid_weeks"])}'
+            f'{targets_note(data["targets"])}</p>'
+            f'{muscle_grid(data["grid"], data["grid_weeks"], data["targets"].get("targets"))}'
             f'</section>')
+
+
+TARGETS_UNAVAILABLE = {
+    "not_configured": "Sem metas por músculo configuradas: a grade mostra só as séries.",
+    "invalid_block": "O bloco de metas da nota de volume semanal é inválido: a grade mostra só "
+                     "as séries.",
+    "unavailable": "Não foi possível ler a nota de volume semanal: a grade mostra só as séries.",
+}
+
+
+def targets_note(targets):
+    if targets.get("status") == "ok":
+        return ("A meta de cada músculo vem da nota de volume semanal da metodologia e é "
+                "referência; músculo sem meta mostra só as séries.")
+    return TARGETS_UNAVAILABLE.get(targets.get("status"), TARGETS_UNAVAILABLE["unavailable"])
 
 
 def progression_change(first, last):
@@ -856,10 +946,12 @@ padding:10px 0;border-top:1px solid var(--line)}
 .stale strong{font-weight:800}
 .cal td .lt{display:block;font-size:.75rem;line-height:1;color:var(--surface)}
 .cal td.v{background:transparent;font-size:.8rem;color:var(--ink)}
-.grid td.in{box-shadow:inset 0 -3px 0 currentColor}
+.grid td.at{box-shadow:inset 0 -3px 0 currentColor}
+.grid td.over{box-shadow:inset 0 -3px 0 currentColor,inset 0 3px 0 currentColor}
 .band strong,#ciclo .kv strong{white-space:normal;overflow-wrap:anywhere}
-.sw.band{width:16px;height:12px;border-radius:2px;box-shadow:inset 0 -3px 0 var(--ink);
-background:var(--rest);margin:0 4px 0 0}
+.sw.at,.sw.over{width:16px;height:12px;border-radius:2px;background:var(--rest);margin:0 4px 0 0;
+box-shadow:inset 0 -3px 0 var(--ink)}
+.sw.over{box-shadow:inset 0 -3px 0 var(--ink),inset 0 3px 0 var(--ink)}
 .drops{font-size:.9rem;margin:4px 0 8px}
 .prog li.drop{box-shadow:inset 4px 0 0 var(--ink2);padding-left:12px}
 .tag{display:inline-block;margin-left:8px;padding:0 8px;border:1px solid var(--ink2);
@@ -941,14 +1033,16 @@ def write_atomic(folder, text):
     return folder / "index.html"
 
 
-def build(out=DEFAULT_OUT, connect=None, today=None, now=None, cycle_note=None):
+def build(out=DEFAULT_OUT, connect=None, today=None, now=None, cycle_note=None,
+          volume_note=None):
     connect = connect or connect_readonly
     now = now or datetime.now(timezone.utc)
     # Um relógio só: o "hoje" é a data de São Paulo do mesmo instante (as visões usam essa data).
     today = today or today_sao_paulo(now)
     cycle = load_cycle(cycle_note)
+    targets = load_targets(volume_note)
     with connect() as conn:
-        data = collect(conn, today, now, cycle)
+        data = collect(conn, today, now, cycle, targets)
     write_atomic(out, render(data))
     return data
 
@@ -962,15 +1056,18 @@ def add_arguments(parser):
                         help="data de referência AAAA-MM-DD (padrão: hoje em São Paulo)")
 
 
-def run(args, connect=None, today=None, now=None, cycle_note=None):
+def run(args, connect=None, today=None, now=None, cycle_note=None, volume_note=None):
     data = build(args.saida, connect=connect, today=today or getattr(args, "hoje", None), now=now,
-                 cycle_note=cycle_note)
+                 cycle_note=cycle_note, volume_note=volume_note)
     # Só contagem e estado: nenhum valor, data ou nome sai no log.
     print(f"Painel gerado: {data['rows']} linhas lidas.")
     # Só o estado, nunca o caminho da nota nem o texto dela.
     if data["cycle"]["status"] not in ("ok", "not_configured"):
         print(f"aviso: estado do ciclo {data['cycle']['status']}; a página sai sem a conta do "
               "ciclo.", file=sys.stderr)
+    if data["targets"]["status"] != "ok":
+        print(f"aviso: metas por músculo {data['targets']['status']}; a grade sai só com as "
+              "séries.", file=sys.stderr)
     if data["stale"]:
         print("aviso: o último sync do Hevy tem mais de dois dias (ou não existe).",
               file=sys.stderr)
