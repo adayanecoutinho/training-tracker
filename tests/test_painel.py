@@ -826,8 +826,8 @@ class LivingPlanTests(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp(prefix="painel plano "))
         self.addCleanup(shutil.rmtree, self.folder, True)
 
-    def note(self, text, name="Plano do ciclo.md"):
-        path = self.folder / "pasta do agente fictícia" / name
+    def note(self, text, name=None):
+        path = self.folder / "pasta do agente fictícia" / (name or painel.PLAN_FILE)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         stamp = datetime(2026, 3, 28, 15, tzinfo=timezone.utc).timestamp()
@@ -872,6 +872,21 @@ class LivingPlanTests(unittest.TestCase):
             cycle = self.section(plan)
             self.assertIn("Sem proposta registrada para o próximo treino.", cycle)
             self.assertNotIn('<div class="plan">', cycle)
+
+    def test_limits_and_file_name_come_from_the_agent_notes(self):
+        from treino_evolucao import mcp_agent_notes
+        self.assertEqual(painel.PLAN_FILE, mcp_agent_notes.PLAN_NAME)
+        self.assertEqual(painel.PLAN_MAX_BYTES, mcp_agent_notes.MAX_BYTES)
+
+    def test_subheading_becomes_a_bold_paragraph_without_hashes(self):
+        cycle = self.section(painel.load_plan(self.note(LIVING_PLAN)))
+        self.assertIn('<p class="sub"><strong>Detalhe</strong></p><p>Nota fictícia de detalhe.</p>',
+                      cycle)
+        self.assertNotIn("###", cycle)
+        html_text = painel.plan_html("Texto fictício\n#### <b>Sub</b> & mais\n- item fictício\n#")
+        self.assertEqual(html_text, '<p>Texto fictício</p><p class="sub"><strong>&lt;b&gt;Sub'
+                                    '&lt;/b&gt; &amp; mais</strong></p><ul><li>item fictício</li>'
+                                    '</ul>')
 
     def test_shown_also_without_the_cycle_block(self):
         plan = painel.load_plan(self.note(LIVING_PLAN))

@@ -36,7 +36,7 @@ from pathlib import Path
 
 from . import mcp_data
 from .env import ROOT, load_env
-from . import mcp_cycle
+from . import mcp_agent_notes, mcp_cycle
 from .mcp_cycle import today_sao_paulo
 
 URL_VAR = "TREINO_PAINEL_DATABASE_URL"
@@ -59,17 +59,19 @@ CYCLE_NOTE_VAR = "TREINO_PAINEL_CYCLE_NOTE"
 # metodologia, lida em tempo de execução. A meta é um mínimo: abaixo dela ou atingida. Mesmo molde da nota do ciclo: arquivo .md numa
 # pasta montada só leitura, caminho usado inteiro e nunca em log. É referência, nunca alerta.
 TARGETS_NOTE_VAR = "TREINO_PAINEL_VOLUME_NOTE"
-# Plano vivo do agente de treino (emenda 3 do ADR 0015): o `Plano do ciclo.md` que o MCP
-# lê na pasta TREINO_AGENT_DIR (ADR 0013), por um arquivo .md numa pasta montada só
+# Plano vivo do agente de treino (emenda 3 do ADR 0015): o PLAN_FILE que o MCP lê na
+# pasta TREINO_AGENT_DIR (ADR 0013), por um arquivo .md numa pasta montada só
 # leitura; caminho usado inteiro e nunca em log. Só a seção sob PLAN_HEADING vai à página,
 # escapada, com a data de modificação do arquivo; sem ela, PLAN_EMPTY.
 PLAN_NOTE_VAR = "TREINO_PAINEL_LIVING_PLAN"
 PLAN_HEADING = "## Proposta para o próximo treino"
 PLAN_EMPTY = "Sem proposta registrada para o próximo treino."
-PLAN_MAX_BYTES = 256 * 1024  # o mesmo teto de escrita do agente (mcp_agent_notes.MAX_BYTES)
+PLAN_FILE = mcp_agent_notes.PLAN_NAME
+PLAN_MAX_BYTES = mcp_agent_notes.MAX_BYTES  # o mesmo teto de escrita do agente
 PLAN_MAX_CHARS = 1200
 PLAN_MAX_LINES = 24
 _HEADING = re.compile(r"^(#{1,6})[ \t]")
+_SUBHEADING = re.compile(r"^#+\s*")
 TARGET_PREFIX = "meta_series_"
 _TARGET_LINE = re.compile(r"^meta_series_([a-z_]+)\s*:(.*)$")
 MAX_SYNC_AGE = timedelta(days=2)
@@ -570,7 +572,9 @@ def cycle_headline(cycle, today):
 
 def plan_html(text):
     """Proposta em HTML gerado aqui a partir do texto escapado: parágrafos, quebras de linha
-    e listas simples com "- ". Nenhum Markdown nem HTML da nota é interpretado."""
+    e listas simples com "- "; uma linha que começa com "#" (subtítulo dentro da seção)
+    perde os sustenidos e vira parágrafo em negrito. Nenhum Markdown nem HTML da nota é
+    interpretado."""
     blocks, para, items = [], [], []
 
     def flush():
@@ -585,6 +589,11 @@ def plan_html(text):
         stripped = line.strip()
         if not stripped:
             flush()
+        elif stripped.startswith("#"):
+            flush()
+            title = _SUBHEADING.sub("", stripped).strip()
+            if title:
+                blocks.append(f'<p class="sub"><strong>{esc(title)}</strong></p>')
         elif stripped.startswith("- "):
             if para:
                 flush()
