@@ -6,12 +6,15 @@ stdlib, SVG e CSS embutidos, sem JavaScript e sem nenhum pedido externo, com a
 CSP numa meta tag. A escrita é atômica (arquivo temporário na mesma pasta e
 rename), então quem lê nunca vê meia página e uma falha deixa a de ontem.
 
-Uma coluna, pensada para o celular (emenda 1 do ADR 0015): no topo, o calendário
-de consistência (12 semanas fechadas e a atual, parcial; um quadrado por dia de
-força e um ponto por esporte de cardio); depois os últimos 7/30/90 dias, o
-volume semanal por músculo, a progressão (só máquina e barra, decisão 8) e o
-cardio. Cada bloco diz "dados até <data>" pela linha mais recente da sua visão.
-Datas são as locais de São Paulo, como nas visões.
+A ordem segue as perguntas da tela: no topo, os avisos (sync velho, última sessão
+há mais de 3 dias) e o calendário de consistência (12 semanas fechadas e a atual,
+parcial; um quadrado por dia de força e um ponto por esporte de cardio); logo
+depois, a progressão (só máquina e barra, decisão 8, com as quedas marcadas em
+texto); então o volume semanal por músculo (a única visão de séries por
+músculo), os últimos 7/30/90 dias e o cardio por esporte, recolhido. No celular
+e no tablet é uma coluna nessa ordem; no computador, uma grade de colunas.
+Cada bloco diz "dados até <data>" pela linha mais recente da sua visão. Datas
+são as locais de São Paulo, como nas visões.
 
 Com --exigir-fresco (o job usa), sai com código 3 quando o último sync do Hevy
 tem mais de dois dias, depois de gravar a página. A saída só diz sucesso ou
@@ -21,6 +24,7 @@ falha e a contagem de linhas, nunca valores.
 import argparse
 import html
 import os
+import re
 import sys
 import tempfile
 from collections import defaultdict
@@ -37,7 +41,6 @@ WINDOWS = (7, 30, 90)
 DEFAULT_WINDOW = 30
 TOP_EXERCISES = 5
 TOP_FREQUENT = 3
-TOP_MUSCLES = 6
 GRID_WEEKS = 12
 PROGRESSION_DAYS = 182
 PROGRESSION_ROWS = 8
@@ -50,17 +53,39 @@ CALENDAR_WEEKS = 12
 WEEK_TARGET_SESSIONS = 2
 MAX_SYNC_AGE = timedelta(days=2)
 STALE_EXIT = 3
+# Aviso de dados atrasados no topo: a sessão mais recente (força ou cardio) tem mais
+# do que estes dias. Só a página avisa; o código de saída segue o sync (MAX_SYNC_AGE).
+LATE_SESSION_DAYS = 3
 # Decisão 8: lista de permissão. Um nome canônico só entra quando todas as linhas dele
 # têm um destes equipamentos; halteres, vazio ou desconhecido ficam de fora.
 ALLOWED_EQUIPMENT = frozenset({"machine", "barbell"})
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
 
-SPORTS = {"Run": "Corrida", "TrailRun": "Trilha", "Ride": "Pedal", "VirtualRide": "Pedal indoor",
-          "Walk": "Caminhada", "Hike": "Caminhada na trilha", "Swim": "Natação",
-          "Rowing": "Remo", "Elliptical": "Elíptico", "StairStepper": "Escada"}
+# Tipos de esporte do Strava em pt-BR ou sigla conhecida; um tipo novo cai no nome cru,
+# separado em palavras ("NewSportType" vira "New sport type").
+SPORTS = {"Run": "Corrida", "TrailRun": "Trilha", "VirtualRun": "Corrida indoor",
+          "Ride": "Pedal", "VirtualRide": "Pedal indoor", "EBikeRide": "Pedal elétrico",
+          "MountainBikeRide": "Mountain bike", "EMountainBikeRide": "Mountain bike elétrica",
+          "GravelRide": "Pedal no cascalho", "Walk": "Caminhada", "Hike": "Caminhada na trilha",
+          "Swim": "Natação", "Rowing": "Remo", "VirtualRow": "Remo indoor",
+          "Elliptical": "Elíptico", "StairStepper": "Escada",
+          "HighIntensityIntervalTraining": "HIIT", "WeightTraining": "Musculação",
+          "Workout": "Treino", "Crossfit": "CrossFit", "Yoga": "Ioga", "Pilates": "Pilates",
+          "RockClimbing": "Escalada", "Soccer": "Futebol", "Tennis": "Tênis",
+          "TableTennis": "Tênis de mesa", "Badminton": "Badminton", "Squash": "Squash",
+          "Pickleball": "Pickleball", "Racquetball": "Raquetebol", "Golf": "Golfe",
+          "Surfing": "Surfe", "Kitesurf": "Kitesurfe", "Windsurf": "Windsurfe",
+          "StandUpPaddling": "Stand-up paddle", "Kayaking": "Caiaque", "Canoeing": "Canoagem",
+          "Sail": "Vela", "AlpineSki": "Esqui", "BackcountrySki": "Esqui fora de pista",
+          "NordicSki": "Esqui nórdico", "Snowboard": "Snowboard",
+          "Snowshoe": "Caminhada com raquetes de neve", "IceSkate": "Patinação no gelo",
+          "InlineSkate": "Patins", "RollerSki": "Rollerski", "Skateboard": "Skate",
+          "Wheelchair": "Cadeira de rodas", "Handcycle": "Handbike", "Velomobile": "Velomóvel"}
 # Cor fixa por esporte (nunca pelo ranking do período); o que não está aqui usa "other".
-SPORT_COLORS = {"Run": "run", "TrailRun": "run", "Ride": "ride", "VirtualRide": "ride",
-                "Walk": "walk", "Hike": "walk", "Swim": "swim"}
+SPORT_COLORS = {"Run": "run", "TrailRun": "run", "VirtualRun": "run", "Ride": "ride",
+                "VirtualRide": "ride", "EBikeRide": "ride", "MountainBikeRide": "ride",
+                "EMountainBikeRide": "ride", "GravelRide": "ride", "Walk": "walk", "Hike": "walk",
+                "Swim": "swim"}
 # Grupos musculares do Hevy em pt-BR; um grupo novo cai no nome cru, sem sublinhado.
 MUSCLES = {"abdominals": "Abdômen", "abductors": "Abdutores", "adductors": "Adutores",
            "biceps": "Bíceps", "calves": "Panturrilhas", "cardio": "Cardio", "chest": "Peito",
@@ -194,6 +219,17 @@ def is_stale(last_sync, now):
     return now - last_sync > MAX_SYNC_AGE
 
 
+def last_session(data):
+    """Data da sessão mais recente registrada, de força ou de cardio; None sem nenhuma."""
+    days = [d for d in (data.get("through_volume"), data.get("through_cardio")) if d]
+    return max(days, default=None)
+
+
+def is_late(last, today):
+    """A sessão mais recente tem mais de LATE_SESSION_DAYS dias (sem sessão não é atraso)."""
+    return last is not None and (today - last).days > LATE_SESSION_DAYS
+
+
 def weeks_meeting_target(strength_days, weeks, target):
     """Semanas (segunda a domingo) com pelo menos `target` dias distintos de força."""
     return sum(1 for monday in weeks
@@ -231,7 +267,12 @@ def day_label(value, year=True):
 
 
 def sport_label(sport):
-    return SPORTS.get(sport, sport)
+    if sport in SPORTS:
+        return SPORTS[sport]
+    words = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", str(sport))
+    if not words:
+        return str(sport)
+    return " ".join([words[0]] + [w if w.isupper() else w.lower() for w in words[1:]])
 
 
 def sport_color(sport):
@@ -381,13 +422,7 @@ def window_panel(data, days):
         parts.append('<h3>Mais frequentes, por sessões</h3><ul class="kv small">' + "".join(
             f'<li><span>{esc(r["canonical_name"])}</span>'
             f'<strong>{esc(sets_and_sessions(r))}</strong></li>' for r in frequent) + "</ul>")
-    if muscles:
-        parts.append('<h3>Séries efetivas por músculo</h3>'
-                     '<p class="note">Principal conta 1, cada secundário 0,5; sem aquecimento.</p>'
-                     '<ul class="kv">' + "".join(
-                         f'<li><span>{esc(muscle_label(r["muscle"]))}</span>'
-                         f'<strong>{esc(plural(r["effective_sets"], "série", "séries"))}</strong>'
-                         f'</li>' for r in muscles[:TOP_MUSCLES]) + "</ul>")
+    # Séries por músculo ficam só na grade semanal (#semanas): uma visão só.
     return "".join(parts)
 
 
@@ -446,41 +481,65 @@ def screen_grid(data):
     return (f'<section id="semanas"><h2>Volume semanal por músculo</h2>'
             f'{through(data["through_muscle"])}'
             f'<p class="note">Séries efetivas por semana (segunda a domingo), últimas 12 semanas, '
-            f'da mais antiga para a atual. A última coluna, tracejada, é a semana em curso e '
-            f'ainda está parcial. Sem faixas-alvo.</p>{muscle_grid(data["grid"], data["grid_weeks"])}'
+            f'da mais antiga para a atual: principal conta 1, cada secundário 0,5, sem '
+            f'aquecimento. A última coluna, tracejada, é a semana em curso e ainda está parcial. '
+            f'Sem faixas-alvo.</p>{muscle_grid(data["grid"], data["grid_weeks"])}'
             f'</section>')
 
 
+def progression_change(first, last):
+    """Variação em % da primeira à última sessão e se ela é uma queda (mesmo limiar da seta)."""
+    pct = (last - first) / first * 100 if first else 0.0
+    return pct, pct < -0.05
+
+
 def progression_row(name, points):
+    """Linha do exercício e se ela é uma queda; a queda é dita em texto, não só por cor."""
     e1rm = [(day, float(v)) for day, v, _ in points if v is not None]
     if not e1rm:
-        return ""
+        return "", False
     heaviest = max((float(h) for _, _, h in points if h is not None), default=None)
     (first_day, first), (last_day, last) = e1rm[0], e1rm[-1]
     count = plural(len(points), "sessão", "sessões")
     sub = count + (f" · carga máx. {num(heaviest)} kg" if heaviest is not None else "")
     if len(e1rm) == 1:
         return (f'<li><span class="name">{esc(name)}</span><small>{esc(sub)}</small>'
-                f'<span class="val">{esc(num(last))} kg<small>e1RM</small></span></li>')
-    pct = (last - first) / first * 100 if first else 0.0
-    arrow, sign = ("▲", "+") if pct > 0.05 else (("▼", "−") if pct < -0.05 else ("■", "±"))
+                f'<span class="val">{esc(num(last))} kg<small>e1RM</small></span></li>'), False
+    pct, dropped = progression_change(first, last)
+    arrow, sign = ("▲", "+") if pct > 0.05 else (("▼", "−") if dropped else ("■", "±"))
     story = (f"de {num(first)} kg em {day_label(first_day)} a {num(last)} kg em "
              f"{day_label(last_day)}")
-    return (f'<li><span class="name">{esc(name)}</span><small>{esc(sub)}{sr(story)}</small>'
+    tag = '<span class="tag">queda</span>' if dropped else ""
+    cls = ' class="drop"' if dropped else ""
+    return (f'<li{cls}><span class="name">{esc(name)}{tag}</span>'
+            f'<small>{esc(sub)}{sr(story)}</small>'
             f'{sparkline([v for _, v in e1rm])}'
             f'<span class="val">{esc(num(last))} kg<small><span aria-hidden="true">{arrow}</span> '
-            f'{sign}{int(abs(pct) + 0.5)}%</small></span></li>')
+            f'{sign}{int(abs(pct) + 0.5)}%</small></span></li>'), dropped
 
 
 def screen_progression(data):
-    rows = "".join(progression_row(name, points) for name, points in data["progression"])
+    rows, drops = [], []
+    for name, points in data["progression"]:
+        row, dropped = progression_row(name, points)
+        rows.append(row)
+        if dropped:
+            drops.append(name)
+    shown = sum(1 for row in rows if row)
+    rows = "".join(rows)
     body = (f'<ul class="prog">{rows}</ul>' if rows else
             '<p class="empty">Nenhum exercício de máquina ou barra nos últimos 6 meses.</p>')
+    summary = ""
+    if rows:
+        # Descritivo: a variação, nunca um julgamento (sem cor de alarme).
+        summary = (f'<p class="drops"><strong>{len(drops)} de {shown}</strong> '
+                   f'com queda da primeira à última sessão'
+                   + (f': {esc(", ".join(drops))}.' if drops else '.') + '</p>')
     return (f'<section id="progressao"><h2>Progressão por exercício</h2>'
             f'{through(data["through_progression"])}'
             f'<p class="note">Melhor e1RM (Epley) por sessão nos últimos 6 meses, em kg, e a '
             f'variação da primeira à última sessão. Só máquina e barra; halteres voltam depois '
-            f'da normalização da carga por haltere.</p>{body}</section>')
+            f'da normalização da carga por haltere.</p>{summary}{body}</section>')
 
 
 def screen_cardio(data):
@@ -493,10 +552,13 @@ def screen_cardio(data):
             f'{esc(plural(r["sessions"], "sessão", "sessões"))}</strong></li>' for r in month) + "</ul>"
     else:
         summary = '<p class="empty">Sem cardio nos últimos 30 dias.</p>'
+    # Recolhido por padrão (details sem JavaScript): os dias de cardio já estão no calendário.
     return (f'<section id="cardio"><h2>Cardio</h2>{through(data["through_cardio"])}'
-            f'<h3>Últimos 30 dias</h3><p class="note">Minutos em movimento, km e sessões por '
-            f'esporte. Os dias de cardio de cada semana são os pontos do '
-            f'<a href="#consistencia">calendário</a>, com a mesma cor.</p>{summary}</section>')
+            f'<p class="note">Os dias de cardio de cada semana são os pontos do '
+            f'<a href="#consistencia">calendário</a>, com a cor do esporte.</p>'
+            f'<details><summary>Cardio por esporte, últimos 30 dias</summary>'
+            f'<p class="note">Minutos em movimento, km e sessões por esporte.</p>{summary}'
+            f'</details></section>')
 
 
 STYLE = """
@@ -601,13 +663,51 @@ padding:10px 0;border-top:1px solid var(--line)}
 .spark{display:block}
 .spark polyline{fill:none;stroke:var(--acc);stroke-width:2;stroke-linejoin:round}
 .spark circle{fill:var(--acc)}
+.stale strong{font-weight:800}
+.drops{font-size:.9rem;margin:4px 0 8px}
+.prog li.drop{box-shadow:inset 4px 0 0 var(--ink2);padding-left:12px}
+.tag{display:inline-block;margin-left:8px;padding:0 8px;border:1px solid var(--ink2);
+border-radius:999px;font-size:.75rem;font-weight:600;line-height:1.5;color:var(--ink);
+vertical-align:1px}
+details{margin-top:4px}
+summary{display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;
+font-weight:600;color:var(--acc)}
+summary::-webkit-details-marker{display:none}
+summary{list-style:none}
+summary::before{content:"▸";color:var(--ink2)}
+details[open]>summary::before{content:"▾"}
 @media (min-width:48rem){main{padding:24px}}
+@media (min-width:64rem){
+main{max-width:92rem;display:grid;gap:0 16px;align-items:start;
+grid-template-columns:minmax(0,5fr) minmax(0,7fr);
+grid-template-areas:"head head" "cons prog" "sem sem" "jan card"}
+header{grid-area:head;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 16px}
+header h1{margin:0}header .through{margin:0}header nav{margin:0 0 0 auto}
+header .stale{flex-basis:100%;margin:8px 0 0}
+#consistencia{grid-area:cons}#progressao{grid-area:prog}#semanas{grid-area:sem}
+#janela{grid-area:jan}#cardio{grid-area:card}
+.scroll{direction:ltr}.grid{width:100%}}
 """
 
 
+def alerts(data):
+    """Avisos do topo: sync velho e última sessão registrada há mais de 3 dias, com a data."""
+    notes = []
+    last = last_session(data)
+    if is_late(last, data["today"]):
+        days = (data["today"] - last).days
+        notes.append(f'<p class="stale"><strong>Dados atrasados:</strong> a última sessão '
+                     f'registrada é de {esc(day_label(last))}, há {days} dias. Os números '
+                     f'não mostram o que veio depois.</p>')
+    if data["stale"]:
+        notes.append('<p class="stale">O último sync do Hevy tem mais de dois dias: os números '
+                     'podem estar atrasados.</p>')
+    return "".join(notes)
+
+
 def render(data):
-    stale = ('<p class="stale">O último sync do Hevy tem mais de dois dias: os números '
-             'podem estar atrasados.</p>' if data["stale"] else "")
+    # A ordem do HTML é a ordem das perguntas da tela (a do celular); no computador, a
+    # grade só reposiciona as seções.
     return (
         '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
         f'<meta http-equiv="Content-Security-Policy" content="{CSP}">'
@@ -618,10 +718,11 @@ def render(data):
         f'<header><h1>Evolução</h1><p class="through">Gerado em '
         f'{esc(day_label(data["today"]))}</p>'
         '<nav aria-label="Seções"><a href="#consistencia">Consistência</a>'
-        '<a href="#janela">Últimos dias</a><a href="#semanas">Semanas</a>'
-        '<a href="#progressao">Progressão</a><a href="#cardio">Cardio</a></nav></header>'
-        f'{stale}{screen_calendar(data)}{screen_window(data)}{screen_grid(data)}'
-        f'{screen_progression(data)}{screen_cardio(data)}</main></body></html>\n')
+        '<a href="#progressao">Progressão</a><a href="#semanas">Semanas</a>'
+        '<a href="#janela">Últimos dias</a><a href="#cardio">Cardio</a></nav>'
+        f'{alerts(data)}</header>'
+        f'{screen_calendar(data)}{screen_progression(data)}{screen_grid(data)}'
+        f'{screen_window(data)}{screen_cardio(data)}</main></body></html>\n')
 
 
 # ---------------------------------------------------------------- escrita
