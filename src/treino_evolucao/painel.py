@@ -6,9 +6,12 @@ stdlib, SVG e CSS embutidos, sem JavaScript e sem nenhum pedido externo, com a
 CSP numa meta tag. A escrita é atômica (arquivo temporário na mesma pasta e
 rename), então quem lê nunca vê meia página e uma falha deixa a de ontem.
 
-Quatro telas numa coluna, pensadas para o celular: últimos 7/30/90 dias, volume
-semanal por músculo, progressão (só máquina e barra, decisão 8) e cardio. Cada
-tela diz "dados até <data>" pela linha mais recente da sua visão.
+Uma coluna, pensada para o celular (emenda 1 do ADR 0015): no topo, o calendário
+de consistência (12 semanas fechadas e a atual, parcial; um quadrado por dia de
+força e um ponto por esporte de cardio); depois os últimos 7/30/90 dias, o
+volume semanal por músculo, a progressão (só máquina e barra, decisão 8) e o
+cardio. Cada bloco diz "dados até <data>" pela linha mais recente da sua visão.
+Datas são as locais de São Paulo, como nas visões.
 
 Com --exigir-fresco (o job usa), sai com código 3 quando o último sync do Hevy
 tem mais de dois dias, depois de gravar a página. A saída só diz sucesso ou
@@ -32,12 +35,19 @@ URL_VAR = "TREINO_PAINEL_DATABASE_URL"
 DEFAULT_OUT = ROOT / "data" / "painel"
 WINDOWS = (7, 30, 90)
 DEFAULT_WINDOW = 30
-TOP_ROWS = 10
+TOP_EXERCISES = 5
+TOP_FREQUENT = 3
+TOP_MUSCLES = 6
 GRID_WEEKS = 12
 PROGRESSION_DAYS = 182
-PROGRESSION_CHARTS = 8
-CARDIO_WEEKS = 12
-MAX_SPORTS = 6
+PROGRESSION_ROWS = 8
+# Calendário: semanas fechadas (segunda a domingo) antes da atual, que aparece parcial.
+CALENDAR_WEEKS = 12
+# Meta da manchete do calendário, em dias distintos com treino de força por semana fechada.
+# TODO(metodologia) resolvido pelo agente de metodologia: a semana mínima tem 2 dias de
+# força (2 dias = A + B, a semana mínima), pela nota de estrutura semanal da metodologia. O painel não decide
+# esse número; None esconde a manchete.
+WEEK_TARGET_SESSIONS = 2
 MAX_SYNC_AGE = timedelta(days=2)
 STALE_EXIT = 3
 # Decisão 8: lista de permissão. Um nome canônico só entra quando todas as linhas dele
@@ -48,6 +58,19 @@ CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
 SPORTS = {"Run": "Corrida", "TrailRun": "Trilha", "Ride": "Pedal", "VirtualRide": "Pedal indoor",
           "Walk": "Caminhada", "Hike": "Caminhada na trilha", "Swim": "Natação",
           "Rowing": "Remo", "Elliptical": "Elíptico", "StairStepper": "Escada"}
+# Cor fixa por esporte (nunca pelo ranking do período); o que não está aqui usa "other".
+SPORT_COLORS = {"Run": "run", "TrailRun": "run", "Ride": "ride", "VirtualRide": "ride",
+                "Walk": "walk", "Hike": "walk", "Swim": "swim"}
+# Grupos musculares do Hevy em pt-BR; um grupo novo cai no nome cru, sem sublinhado.
+MUSCLES = {"abdominals": "Abdômen", "abductors": "Abdutores", "adductors": "Adutores",
+           "biceps": "Bíceps", "calves": "Panturrilhas", "cardio": "Cardio", "chest": "Peito",
+           "forearms": "Antebraços", "full_body": "Corpo inteiro", "glutes": "Glúteos",
+           "hamstrings": "Posteriores da coxa", "lats": "Dorsais", "lower_back": "Lombar",
+           "neck": "Pescoço", "other": "Outros", "quadriceps": "Quadríceps",
+           "shoulders": "Ombros", "traps": "Trapézio", "triceps": "Tríceps",
+           "upper_back": "Costas (parte alta)"}
+WEEKDAYS = (("S", "segunda"), ("T", "terça"), ("Q", "quarta"), ("Q", "quinta"),
+            ("S", "sexta"), ("S", "sábado"), ("D", "domingo"))
 
 
 class ConfigError(RuntimeError):
@@ -93,6 +116,12 @@ def week_start(day):
     return day - timedelta(days=day.weekday())
 
 
+def calendar_weeks(today):
+    """Segundas das semanas do calendário: as fechadas, da mais antiga, e por último a atual."""
+    current = week_start(today)
+    return [current - timedelta(weeks=CALENDAR_WEEKS - i) for i in range(CALENDAR_WEEKS + 1)]
+
+
 def collect(conn, today, now):
     """Tudo o que a página mostra, lido só das visões e colunas do papel treino_painel."""
     data = {"today": today, "rows": 0}
@@ -108,13 +137,23 @@ def collect(conn, today, now):
     data["windows"] = windows
     data["through_volume"] = _max_date(conn, "v_daily_exercise_volume")
 
+    weeks = calendar_weeks(today)
+    data["calendar_weeks"] = weeks
+    # Dias de força: cobre o calendário e a maior janela; dois treinos no mesmo dia contam 1.
+    since = min(weeks[0], today - timedelta(days=max(WINDOWS) - 1))
+    strength = conn.execute(
+        "SELECT DISTINCT date FROM v_daily_exercise_volume WHERE date >= %s AND date <= %s "
+        "ORDER BY date", [since, today]).fetchall()
+    data["strength_days"] = {_as_date(d) for (d,) in strength}
+    data["rows"] += len(strength)
+
     first_week = week_start(today) - timedelta(weeks=GRID_WEEKS - 1)
     grid = conn.execute(
         "SELECT week_start, muscle, effective_sets FROM v_weekly_volume_by_muscle "
         "WHERE week_start >= %s ORDER BY week_start, muscle", [first_week]).fetchall()
     data["grid"] = [(_as_date(w), m, s) for w, m, s in grid]
-    # Mais recente à esquerda: no celular a tabela rola, e a semana atual fica visível.
-    data["grid_weeks"] = [first_week + timedelta(weeks=i) for i in reversed(range(GRID_WEEKS))]
+    # Da mais antiga para a atual (parcial, última coluna), no mesmo sentido do calendário.
+    data["grid_weeks"] = [first_week + timedelta(weeks=i) for i in range(GRID_WEEKS)]
     data["through_muscle"] = _max_date(conn, "v_daily_volume_by_muscle")
     data["rows"] += len(grid)
 
@@ -128,18 +167,16 @@ def collect(conn, today, now):
     for day, name, e1rm, heaviest in progression:
         if name in allowed:
             series[name].append((_as_date(day), e1rm, heaviest))
-    ranked = sorted(series, key=lambda name: (-len(series[name]), name))[:PROGRESSION_CHARTS]
+    ranked = sorted(series, key=lambda name: (-len(series[name]), name))[:PROGRESSION_ROWS]
     data["progression"] = [(name, series[name]) for name in ranked]
     data["through_progression"] = _max_date(conn, "v_exercise_progression")
     data["rows"] += len(progression)
 
-    first_cardio = week_start(today) - timedelta(weeks=CARDIO_WEEKS - 1)
     cardio = conn.execute(
         "SELECT date, sport_type, sessions, moving_minutes, km FROM v_daily_cardio_by_sport "
-        "WHERE date >= %s ORDER BY date, sport_type", [first_cardio]).fetchall()
+        "WHERE date >= %s AND date <= %s ORDER BY date, sport_type", [weeks[0], today]).fetchall()
     data["cardio"] = [(_as_date(d), sport, sessions, minutes, km)
                       for d, sport, sessions, minutes, km in cardio]
-    data["cardio_weeks"] = [first_cardio + timedelta(weeks=i) for i in range(CARDIO_WEEKS)]
     data["through_cardio"] = _max_date(conn, "v_daily_cardio_by_sport")
     data["rows"] += len(cardio)
 
@@ -157,6 +194,12 @@ def is_stale(last_sync, now):
     return now - last_sync > MAX_SYNC_AGE
 
 
+def weeks_meeting_target(strength_days, weeks, target):
+    """Semanas (segunda a domingo) com pelo menos `target` dias distintos de força."""
+    return sum(1 for monday in weeks
+               if sum(monday + timedelta(days=i) in strength_days for i in range(7)) >= target)
+
+
 # ---------------------------------------------------------------- formatação
 
 def esc(value):
@@ -171,6 +214,16 @@ def num(value, digits=1):
     return f"{value:.{digits}f}".replace(".", ",")
 
 
+def plural(value, one, many, digits=1):
+    """"1 sessão", "2 sessões", "0 sessões", "1,5 séries"."""
+    return f"{num(value, digits)} {one if float(value or 0) == 1 else many}"
+
+
+def sets_and_sessions(row):
+    return (f'{plural(row["effective_sets"], "série", "séries")} · '
+            f'{plural(row["sessions"], "sessão", "sessões")}')
+
+
 def day_label(value, year=True):
     if value is None:
         return "sem dados"
@@ -181,30 +234,171 @@ def sport_label(sport):
     return SPORTS.get(sport, sport)
 
 
+def sport_color(sport):
+    return SPORT_COLORS.get(sport, "other")
+
+
+def muscle_label(muscle):
+    return MUSCLES.get(muscle, str(muscle).replace("_", " ").capitalize())
+
+
 def through(value):
     if value is None:
         return '<p class="through">Ainda sem dados</p>'
     return f'<p class="through">Dados até {esc(day_label(value))}</p>'
 
 
-# ---------------------------------------------------------------- gráficos
+def sr(text):
+    """Texto só para leitor de tela."""
+    return f'<span class="sr">{esc(text)}</span>'
 
-def hbars(items, empty="Nada registrado nesta janela."):
-    """Barras horizontais, uma série: (rótulo, valor, legenda da linha)."""
-    if not items:
-        return f'<p class="empty">{esc(empty)}</p>'
-    top = max(float(value) for _, value, _ in items) or 1.0
-    row, width = 34, 316
-    parts = [(f'<svg class="chart" viewBox="0 0 320 {row * len(items)}" role="img" '
-              f'aria-label="{esc(items[0][0])} e outros">')]
-    for i, (label, value, caption) in enumerate(items):
-        y = i * row
-        length = max(4.0, float(value) / top * width)
-        parts.append(f'<text x="0" y="{y + 12}">{esc(caption)}</text>'
-                     f'<rect class="s1" x="0" y="{y + 17}" width="{length:.1f}" height="10" rx="2">'
-                     f'<title>{esc(caption)}</title></rect>')
-    parts.append("</svg>")
+
+# ---------------------------------------------------------------- blocos
+
+def sparkline(values, width=88, height=28):
+    """Linha do tamanho de uma palavra, sem texto dentro do SVG (os números ficam em HTML)."""
+    values = [float(v) for v in values]
+    low, high = min(values), max(values)
+    if high - low < 1e-9:
+        low, high = low - 1, high + 1
+    step = (width - 6) / (len(values) - 1)
+    points = [(3 + i * step, height - 3 - (v - low) / (high - low) * (height - 6))
+              for i, v in enumerate(values)]
+    path = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
+    last_x, last_y = points[-1]
+    return (f'<svg class="spark" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
+            f'aria-hidden="true" focusable="false"><polyline points="{path}"/>'
+            f'<circle cx="{last_x:.1f}" cy="{last_y:.1f}" r="3"/></svg>')
+
+
+def screen_calendar(data):
+    weeks, today = data["calendar_weeks"], data["today"]
+    strength = data["strength_days"]
+    cardio = defaultdict(list)
+    for day, sport, *_ in data["cardio"]:
+        if sport not in cardio[day]:
+            cardio[day].append(sport)
+    dates = " · ".join(
+        f"{label}: dados até {day_label(value)}" if value else f"{label}: ainda sem dados"
+        for label, value in (("Força", data["through_volume"]), ("Cardio", data["through_cardio"])))
+    dates = f'<p class="through">{esc(dates)}</p>'
+    head = '<section id="consistencia"><h2>Consistência</h2>' + dates
+    in_range = [d for d in strength if weeks[0] <= d <= today] + list(cardio)
+    if not in_range:
+        return head + '<p class="empty">Nenhum treino nas últimas 12 semanas.</p></section>'
+
+    closed = weeks[:-1]
+    headline = ""
+    if WEEK_TARGET_SESSIONS is not None:
+        hits = weeks_meeting_target(strength, closed, WEEK_TARGET_SESSIONS)
+        headline = (f'<p class="headline"><strong>{hits} de {len(closed)}</strong> semanas com '
+                    f'{WEEK_TARGET_SESSIONS}+ treinos de força</p>'
+                    f'<p class="note">Conta dias distintos com treino de força nas '
+                    f'{len(closed)} semanas fechadas, de segunda a domingo. A semana atual, '
+                    f'parcial, fica fora da conta.</p>')
+
+    cols = "".join(f'<th scope="col"><span aria-hidden="true">{short}</span>{sr(full)}</th>'
+                   for short, full in WEEKDAYS)
+    rows = []
+    for monday in weeks:
+        current = monday == weeks[-1]
+        cells, count = [], 0
+        for i in range(7):
+            day = monday + timedelta(days=i)
+            classes, words = [], []
+            if day > today:
+                classes.append("fut")
+                words.append("ainda não chegou")
+            else:
+                if day in strength:
+                    classes.append("f")
+                    words.append("força")
+                    count += 1
+                words += [sport_label(s) for s in cardio.get(day, [])]
+            if day == today:
+                classes.append("today")
+                words.insert(0, "hoje")
+            label = f'{WEEKDAYS[i][1]}, {day_label(day, False)}: {", ".join(words) or "sem treino"}'
+            dots = "".join(f'<i class="dot c-{sport_color(s)}"></i>' for s in cardio.get(day, []))
+            dots = f'<span class="dots" aria-hidden="true">{dots}</span>' if dots else ""
+            cls = f' class="{" ".join(classes)}"' if classes else ""
+            cells.append(f"<td{cls}>{sr(label)}{dots}</td>")
+        week = esc(day_label(monday, False))
+        if current:
+            th = f'<th scope="row">{week}<small>parcial</small>{sr("semana atual")}</th>'
+        else:
+            th = f'<th scope="row">{week}</th>'
+        cls = ' class="partial"' if current else ""
+        rows.append(f'<tr{cls}>{th}{"".join(cells)}<td class="n">{count}</td></tr>')
+
+    sports = defaultdict(list)
+    for day in sorted(cardio):
+        for sport in cardio[day]:
+            label = sport_label(sport)
+            if label not in sports[sport_color(sport)]:
+                sports[sport_color(sport)].append(label)
+    legend = ('<ul class="legend"><li><span class="sw f" aria-hidden="true"></span>Força</li>'
+              + "".join(f'<li><span class="sw dot c-{color}" aria-hidden="true"></span>'
+                        f'{esc(", ".join(labels))}</li>' for color, labels in sports.items())
+              + '<li><span class="sw today" aria-hidden="true"></span>Hoje</li></ul>')
+    return (head + headline
+            + '<table class="cal"><caption class="sr">Calendário: uma linha por semana, de '
+            'segunda a domingo, da mais antiga para a atual</caption>'
+            f'<thead><tr><th scope="col">{sr("Semana de")}</th>{cols}'
+            f'<th scope="col"><span aria-hidden="true">Dias</span>{sr("dias de força")}</th>'
+            f'</tr></thead><tbody>{"".join(rows)}</tbody></table>{legend}</section>')
+
+
+def window_panel(data, days):
+    totals = data["windows"][days]
+    exercises, muscles, cardio = totals["exercises"], totals["muscles"], totals["cardio"]
+    first = data["today"] - timedelta(days=days - 1)
+    strength_days = sum(1 for d in data["strength_days"] if first <= d <= data["today"])
+    if not (exercises or muscles or cardio or strength_days):
+        return '<p class="empty">Nada registrado nesta janela.</p>'
+    sets = sum(float(r["effective_sets"] or 0) for r in exercises)
+    minutes = sum(float(r["moving_minutes"] or 0) for r in cardio)
+    km = sum(float(r["km"] or 0) for r in cardio)
+    sessions = sum(float(r["sessions"] or 0) for r in cardio)
+    cardio_text = (f'{num(minutes, 0)} min · {num(km)} km · '
+                   f'{plural(sessions, "sessão", "sessões")}' if cardio else "nenhum")
+    kv = (f'<ul class="kv"><li><span>Dias de força</span><strong>{strength_days}</strong></li>'
+          f'<li><span>Séries efetivas</span><strong>{num(sets)}</strong></li>'
+          f'<li><span>Cardio</span><strong>{esc(cardio_text)}</strong></li></ul>')
+    top = exercises[:TOP_EXERCISES]
+    ranked = "".join(f'<li><span>{esc(r["canonical_name"])}</span>'
+                     f'<strong>{esc(sets_and_sessions(r))}</strong></li>' for r in top)
+    parts = [kv, '<h3>O que mais fiz, por séries efetivas</h3>']
+    parts.append(f'<ol class="kv">{ranked}</ol>' if top else
+                 '<p class="empty">Nenhum exercício nesta janela.</p>')
+    # O top por sessões não depende do corte por séries: um exercício frequente com poucas
+    # séries continua visível aqui.
+    shown = {r["canonical_name"] for r in top}
+    frequent = [r for r in sorted(exercises, key=lambda r: (-float(r["sessions"] or 0),
+                                                            r["canonical_name"]))
+                if r["canonical_name"] not in shown][:TOP_FREQUENT]
+    if frequent:
+        parts.append('<h3>Mais frequentes, por sessões</h3><ul class="kv small">' + "".join(
+            f'<li><span>{esc(r["canonical_name"])}</span>'
+            f'<strong>{esc(sets_and_sessions(r))}</strong></li>' for r in frequent) + "</ul>")
+    if muscles:
+        parts.append('<h3>Séries efetivas por músculo</h3>'
+                     '<p class="note">Principal conta 1, cada secundário 0,5; sem aquecimento.</p>'
+                     '<ul class="kv">' + "".join(
+                         f'<li><span>{esc(muscle_label(r["muscle"]))}</span>'
+                         f'<strong>{esc(plural(r["effective_sets"], "série", "séries"))}</strong>'
+                         f'</li>' for r in muscles[:TOP_MUSCLES]) + "</ul>")
     return "".join(parts)
+
+
+def screen_window(data):
+    radios = "".join(f'<input class="tab" type="radio" name="janela" id="j{days}"'
+                     f'{" checked" if days == DEFAULT_WINDOW else ""}>' for days in WINDOWS)
+    labels = "".join(f'<label for="j{days}">{days} dias</label>' for days in WINDOWS)
+    panels = "".join(f'<div class="panel p{days}">{window_panel(data, days)}</div>'
+                     for days in WINDOWS)
+    return (f'<section id="janela"><h2>Últimos dias</h2>{through(data["through_volume"])}'
+            f'{radios}<div class="seg">{labels}</div>{panels}</section>')
 
 
 def heat_class(value, top):
@@ -222,231 +416,191 @@ def muscle_grid(rows, weeks):
         totals[muscle] += float(value)
     muscles = sorted(totals, key=lambda m: (-totals[m], m))
     top = max(float(v) for v in cells.values()) or 1.0
-    head = "".join(f'<th scope="col">{esc(day_label(w, year=False))}</th>' for w in weeks)
+    current = weeks[-1]
+    head = "".join(
+        f'<th scope="col" class="partial">{esc(day_label(w, year=False))}<small>parcial</small></th>'
+        if w == current else f'<th scope="col">{esc(day_label(w, year=False))}</th>'
+        for w in weeks)
     body = []
     for muscle in muscles:
         tds = []
         for w in weeks:
             value = cells.get((w, muscle))
-            text = num(value) if value else "·"
-            tds.append(f'<td class="{heat_class(value, top)}">{esc(text)}</td>')
-        body.append(f'<tr><th scope="row">{esc(muscle)}</th>{"".join(tds)}</tr>')
-    return (f'<div class="scroll"><table class="grid"><thead><tr><th scope="col">Músculo</th>'
-            f'{head}</tr></thead><tbody>{"".join(body)}</tbody></table></div>')
-
-
-def line_chart(name, points):
-    """Pequeno múltiplo: melhor e1RM (linha cheia) e carga máxima (tracejada) por sessão."""
-    values = [float(v) for _, e1rm, heavy in points for v in (e1rm, heavy) if v is not None]
-    if not values:
-        return ""
-    low, high = min(values), max(values)
-    if high - low < 1:
-        low, high = low - 1, high + 1
-    first, last = points[0][0], points[-1][0]
-    span = max(1, (last - first).days)
-    left, right, top, bottom = 40, 312, 8, 96
-
-    def x(day):
-        return left + (day - first).days / span * (right - left)
-
-    def y(value):
-        return bottom - (float(value) - low) / (high - low) * (bottom - top)
-
-    parts = [(f'<figure class="multiple"><figcaption>{esc(name)}</figcaption>'
-              f'<svg class="chart" viewBox="0 0 320 116" role="img" '
-              f'aria-label="Progressão de {esc(name)}">'),
-             f'<line class="axis" x1="{left}" y1="{bottom}" x2="{right}" y2="{bottom}"/>',
-             f'<text class="tick" x="{left - 4}" y="{top + 4}" text-anchor="end">{esc(num(high))}</text>',
-             f'<text class="tick" x="{left - 4}" y="{bottom}" text-anchor="end">{esc(num(low))}</text>',
-             f'<text class="tick" x="{left}" y="{bottom + 16}">{esc(day_label(first, False))}</text>',
-             (f'<text class="tick" x="{right}" y="{bottom + 16}" text-anchor="end">'
-              f'{esc(day_label(last, False))}</text>')]
-    for index, (css, label) in ((1, ("s1", "melhor e1RM")), (2, ("s2 dashed", "carga máxima"))):
-        coords = [(x(point[0]), y(point[index]), point[index], point[0])
-                  for point in points if point[index] is not None]
-        if not coords:
-            continue
-        path = " ".join(f"{cx:.1f},{cy:.1f}" for cx, cy, _, _ in coords)
-        parts.append(f'<polyline class="line {css}" points="{path}"/>')
-        for cx, cy, value, day in coords:
-            parts.append(f'<circle class="dot {css.split()[0]}" cx="{cx:.1f}" cy="{cy:.1f}" r="4">'
-                         f'<title>{esc(day_label(day))}: {esc(label)} {esc(num(value))} kg</title>'
-                         f'</circle>')
-    parts.append("</svg></figure>")
-    return "".join(parts)
-
-
-def stacked_weeks(weeks, by_week, sports, unit):
-    """Barras empilhadas por semana e esporte (uma medida por gráfico, sem eixo duplo)."""
-    totals = [sum(by_week.get((w, s), 0.0) for s in sports) for w in weeks]
-    top = max(totals) if totals and max(totals) > 0 else 1.0
-    left, bottom, height = 36, 132, 120
-    slot = (316 - left) / len(weeks)
-    parts = [f'<svg class="chart" viewBox="0 0 320 150" role="img" aria-label="{esc(unit)} por semana">',
-             f'<line class="axis" x1="{left}" y1="{bottom}" x2="316" y2="{bottom}"/>',
-             (f'<text class="tick" x="{left - 4}" y="{bottom - height + 4}" text-anchor="end">'
-              f'{esc(num(top))}</text>'),
-             f'<text class="tick" x="{left - 4}" y="{bottom}" text-anchor="end">0</text>']
-    for i, week in enumerate(weeks):
-        base = bottom
-        for slot_index, sport in enumerate(sports):
-            value = by_week.get((week, sport), 0.0)
-            if value <= 0:
-                continue
-            h = value / top * height
-            parts.append(f'<rect class="s{slot_index + 1} seg" x="{left + i * slot + 2:.1f}" '
-                         f'y="{base - h:.1f}" width="{slot - 4:.1f}" height="{h:.1f}">'
-                         f'<title>{esc(sport_label(sport))}, semana de {esc(day_label(week, False))}: '
-                         f'{esc(num(value))} {esc(unit)}</title></rect>')
-            base -= h
-        if i % 3 == 0:
-            parts.append(f'<text class="tick" x="{left + i * slot + 2:.1f}" y="{bottom + 14}">'
-                         f'{esc(day_label(week, False))}</text>')
-    parts.append("</svg>")
-    return "".join(parts)
-
-
-def legend(entries):
-    return '<ul class="legend">' + "".join(
-        f'<li><span class="key {css}"></span>{esc(label)}</li>' for css, label in entries) + "</ul>"
-
-
-# ---------------------------------------------------------------- telas
-
-def screen_window(data):
-    tabs, panels = [], []
-    for days in WINDOWS:
-        checked = " checked" if days == DEFAULT_WINDOW else ""
-        tabs.append(f'<input type="radio" name="janela" id="j{days}"{checked}>')
-    labels = "".join(f'<label for="j{days}">{days} dias</label>' for days in WINDOWS)
-    for days in WINDOWS:
-        totals = data["windows"][days]
-        exercises = [(row["canonical_name"], row["effective_sets"],
-                      (f'{row["canonical_name"]}: {num(row["effective_sets"])} séries em '
-                       f'{num(row["sessions"])} sessões'))
-                     for row in totals["exercises"][:TOP_ROWS]]
-        by_sessions = sorted(totals["exercises"],
-                             key=lambda r: (-float(r["sessions"]), r["canonical_name"]))
-        sessions = [(row["canonical_name"], row["sessions"],
-                     f'{row["canonical_name"]}: {num(row["sessions"])} sessões')
-                    for row in by_sessions[:TOP_ROWS]]
-        muscles = [(row["muscle"], row["effective_sets"],
-                    f'{row["muscle"]}: {num(row["effective_sets"])} séries')
-                   for row in totals["muscles"][:TOP_ROWS]]
-        panels.append(
-            f'<div class="panel p{days}">'
-            f'<h3>Exercícios por séries efetivas</h3>{hbars(exercises)}'
-            f'<h3>Exercícios por sessões</h3>{hbars(sessions)}'
-            f'<h3>Séries efetivas por músculo</h3>'
-            f'<p class="note">Principal conta 1, cada secundário 0,5; sem aquecimento.</p>'
-            f'{hbars(muscles)}</div>')
-    return (f'<section id="janela"><h2>Últimos dias</h2>{through(data["through_volume"])}'
-            f'{"".join(tabs)}<div class="tabs">{labels}</div>{"".join(panels)}</section>')
+            partial = " partial" if w == current else ""
+            text = (esc(num(value)) if value else
+                    '<span aria-hidden="true">–</span><span class="sr">0</span>')
+            tds.append(f'<td class="{heat_class(value, top)}{partial}">{text}</td>')
+        body.append(f'<tr><th scope="row">{esc(muscle_label(muscle))}</th>{"".join(tds)}</tr>')
+    ramp = "".join(f'<span class="sw q{i}"></span>' for i in range(1, 6))
+    return ('<p class="note">Deslize a tabela para ver as semanas anteriores.</p>'
+            '<div class="scroll" tabindex="0" role="region" '
+            'aria-label="Séries efetivas por músculo e semana">'
+            '<table class="grid"><thead><tr><th scope="col">Músculo</th>'
+            f'{head}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
+            f'<p class="ramp">Menos <span aria-hidden="true">{ramp}</span> mais séries · a cor '
+            f'é relativa ao maior valor da grade ({esc(plural(top, "série", "séries"))} numa '
+            f'semana)</p>')
 
 
 def screen_grid(data):
     return (f'<section id="semanas"><h2>Volume semanal por músculo</h2>'
             f'{through(data["through_muscle"])}'
             f'<p class="note">Séries efetivas por semana (segunda a domingo), últimas 12 semanas, '
-            f'a mais recente à esquerda. Sem faixas-alvo.</p>{muscle_grid(data["grid"], data["grid_weeks"])}</section>')
+            f'da mais antiga para a atual. A última coluna, tracejada, é a semana em curso e '
+            f'ainda está parcial. Sem faixas-alvo.</p>{muscle_grid(data["grid"], data["grid_weeks"])}'
+            f'</section>')
+
+
+def progression_row(name, points):
+    e1rm = [(day, float(v)) for day, v, _ in points if v is not None]
+    if not e1rm:
+        return ""
+    heaviest = max((float(h) for _, _, h in points if h is not None), default=None)
+    (first_day, first), (last_day, last) = e1rm[0], e1rm[-1]
+    count = plural(len(points), "sessão", "sessões")
+    sub = count + (f" · carga máx. {num(heaviest)} kg" if heaviest is not None else "")
+    if len(e1rm) == 1:
+        return (f'<li><span class="name">{esc(name)}</span><small>{esc(sub)}</small>'
+                f'<span class="val">{esc(num(last))} kg<small>e1RM</small></span></li>')
+    pct = (last - first) / first * 100 if first else 0.0
+    arrow, sign = ("▲", "+") if pct > 0.05 else (("▼", "−") if pct < -0.05 else ("■", "±"))
+    story = (f"de {num(first)} kg em {day_label(first_day)} a {num(last)} kg em "
+             f"{day_label(last_day)}")
+    return (f'<li><span class="name">{esc(name)}</span><small>{esc(sub)}{sr(story)}</small>'
+            f'{sparkline([v for _, v in e1rm])}'
+            f'<span class="val">{esc(num(last))} kg<small><span aria-hidden="true">{arrow}</span> '
+            f'{sign}{int(abs(pct) + 0.5)}%</small></span></li>')
 
 
 def screen_progression(data):
-    charts = "".join(line_chart(name, points) for name, points in data["progression"])
-    if not charts:
-        charts = '<p class="empty">Nenhum exercício de máquina ou barra nos últimos 6 meses.</p>'
+    rows = "".join(progression_row(name, points) for name, points in data["progression"])
+    body = (f'<ul class="prog">{rows}</ul>' if rows else
+            '<p class="empty">Nenhum exercício de máquina ou barra nos últimos 6 meses.</p>')
     return (f'<section id="progressao"><h2>Progressão por exercício</h2>'
             f'{through(data["through_progression"])}'
-            f'<p class="note">Últimos 6 meses, só máquina e barra; halteres voltam depois da '
-            f'normalização da carga por haltere. Valores em kg.</p>'
-            f'{legend([("s1", "Melhor e1RM (Epley)"), ("s2 dashed", "Carga máxima")])}'
-            f'{charts}</section>')
+            f'<p class="note">Melhor e1RM (Epley) por sessão nos últimos 6 meses, em kg, e a '
+            f'variação da primeira à última sessão. Só máquina e barra; halteres voltam depois '
+            f'da normalização da carga por haltere.</p>{body}</section>')
 
 
 def screen_cardio(data):
-    rows = data["cardio"]
-    totals = defaultdict(float)
-    for _, sport, _, minutes, _ in rows:
-        totals[sport] += float(minutes or 0)
-    # A cor segue o esporte, em ordem fixa pelo volume do período; o resto vira "Outros".
-    sports = sorted(totals, key=lambda s: (-totals[s], s))
-    keep, other = sports[:MAX_SPORTS - 1], sports[MAX_SPORTS - 1:]
-    if len(other) == 1:
-        keep, other = keep + other, []
-    minutes, km = defaultdict(float), defaultdict(float)
-    for day, sport, _, mins, dist in rows:
-        key = (week_start(day), sport if sport in keep else "Outros")
-        minutes[key] += float(mins or 0)
-        km[key] += float(dist or 0)
-    shown = keep + (["Outros"] if other else [])
     month = data["windows"][30]["cardio"]
-    summary = "".join(
-        f'<li>{esc(sport_label(r["sport_type"]))}: {esc(num(r["moving_minutes"], 0))} min, '
-        f'{esc(num(r["km"]))} km, {esc(num(r["sessions"]))} sessões</li>' for r in month)
-    summary = f'<ul class="totals">{summary}</ul>' if summary else (
-        '<p class="empty">Sem cardio nos últimos 30 dias.</p>')
-    charts = ""
-    if shown:
-        charts = (legend([(f"s{i + 1}", sport_label(s)) for i, s in enumerate(shown)])
-                  + "<h3>Minutos em movimento por semana</h3>"
-                  + stacked_weeks(data["cardio_weeks"], minutes, shown, "min")
-                  + "<h3>Quilômetros por semana</h3>"
-                  + stacked_weeks(data["cardio_weeks"], km, shown, "km"))
+    if month:
+        summary = '<ul class="kv">' + "".join(
+            f'<li><span><i class="key c-{sport_color(r["sport_type"])}" aria-hidden="true"></i>'
+            f'{esc(sport_label(r["sport_type"]))}</span><strong>'
+            f'{esc(num(r["moving_minutes"], 0))} min · {esc(num(r["km"]))} km · '
+            f'{esc(plural(r["sessions"], "sessão", "sessões"))}</strong></li>' for r in month) + "</ul>"
+    else:
+        summary = '<p class="empty">Sem cardio nos últimos 30 dias.</p>'
     return (f'<section id="cardio"><h2>Cardio</h2>{through(data["through_cardio"])}'
-            f'<h3>Últimos 30 dias</h3>{summary}{charts}</section>')
+            f'<h3>Últimos 30 dias</h3><p class="note">Minutos em movimento, km e sessões por '
+            f'esporte. Os dias de cardio de cada semana são os pontos do '
+            f'<a href="#consistencia">calendário</a>, com a mesma cor.</p>{summary}</section>')
 
 
 STYLE = """
-:root{--bg:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;
---s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#6a4ce2;
---q1:#cce3fd;--q2:#9dc8f7;--q3:#6aabf1;--q4:#338ced;--q5:#1757ac}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;
---grid:#303030;--axis:#474747;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;
---s6:#9887ef;--q1:#0e3d7e;--q2:#1757ac;--q3:#2370cd;--q4:#519ced;--q5:#9dc8f7}}
+:root{color-scheme:light dark;--bg:#f4f4f2;--surface:#fff;--ink:#191919;--ink2:#595959;
+--line:#dcdcd8;--acc:#1d63c4;--on-acc:#fff;--forca:#4a4a46;--rest:#ebebe8;
+--run:#1d63c4;--ride:#b4410f;--walk:#0b7a55;--swim:#6d3fd1;--other:#a3266b;
+--q1:#dce9fb;--q2:#b3d0f5;--q3:#7fadea;--q4:#2f6fcf;--q5:#163f80;--qd:#191919;--ql:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0b0b;--surface:#191919;--ink:#efefef;
+--ink2:#a8a8a8;--line:#3a3a3a;--acc:#7fb0f5;--on-acc:#0b0b0b;--forca:#bdbdb8;--rest:#2a2a2a;
+--run:#6ea4f2;--ride:#f08a52;--walk:#3cc596;--swim:#b39af5;--other:#f07fb4;
+--q1:#16273f;--q2:#1d3f6e;--q3:#2a5ea8;--q4:#6ea4f2;--q5:#bcd5fa;--qd:#fff;--ql:#0b0b0b}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,sans-serif}
-main{max-width:40rem;margin:0 auto;padding:12px}
-header h1{font-size:1.3rem;margin:8px 0}
-nav{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:.9rem}
-nav a{color:var(--s1)}
-section{background:var(--surface);border-radius:8px;padding:12px;margin:12px 0}
-h2{font-size:1.15rem;margin:0}h3{font-size:.95rem;margin:16px 0 6px}
+body{margin:0;background:var(--bg);color:var(--ink);
+font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:40rem;margin:0 auto;padding:12px 16px 32px}
+header h1{font-size:1.3rem;margin:8px 0 0}
+a{color:var(--acc)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px;border-radius:6px}
+nav{display:flex;flex-wrap:wrap;gap:0 4px;margin:4px -8px 0}
+nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;font-size:.95rem}
+section{background:var(--surface);border-radius:12px;padding:16px;margin:14px 0}
+h2{font-size:1.15rem;margin:0}h3{font-size:.95rem;margin:18px 0 6px}
 .through{color:var(--ink2);font-size:.85rem;margin:2px 0 8px}
-.note,.empty{color:var(--ink2);font-size:.85rem}
+.note,.empty{color:var(--ink2);font-size:.85rem;margin:4px 0 8px}
 .stale{background:#fbb315;color:#0b0b0b;border-radius:8px;padding:8px 12px;font-weight:600}
-.chart{width:100%;height:auto;display:block}
-.chart text{fill:var(--ink);font-size:12px}
-.chart .tick{fill:var(--ink2);font-size:10px}
-.axis{stroke:var(--axis);stroke-width:1}
-.s1{fill:var(--s1);stroke:var(--s1)}.s2{fill:var(--s2);stroke:var(--s2)}.s3{fill:var(--s3);stroke:var(--s3)}
-.s4{fill:var(--s4);stroke:var(--s4)}.s5{fill:var(--s5);stroke:var(--s5)}.s6{fill:var(--s6);stroke:var(--s6)}
-rect.s1,rect.s2,rect.s3,rect.s4,rect.s5,rect.s6{stroke:none}
-rect.seg{stroke:var(--surface);stroke-width:2px}
-.line{fill:none;stroke-width:2px}.dashed{stroke-dasharray:5 3}
-.dot{stroke:var(--surface);stroke-width:2px}
-.legend{list-style:none;padding:0;margin:8px 0;display:flex;flex-wrap:wrap;gap:4px 14px;font-size:.85rem}
-.key{display:inline-block;width:14px;height:4px;margin-right:6px;vertical-align:middle;border-radius:2px;
-background:var(--s1)}
-.key.s2{background:var(--s2)}.key.s3{background:var(--s3)}.key.s4{background:var(--s4)}
-.key.s5{background:var(--s5)}.key.s6{background:var(--s6)}
-.key.dashed{background:repeating-linear-gradient(90deg,var(--s2) 0 5px,transparent 5px 8px)}
-.multiple{margin:12px 0}.multiple figcaption{font-weight:600;font-size:.9rem}
-.scroll{overflow-x:auto}
-.grid{border-collapse:separate;border-spacing:2px;font-size:.8rem}
-.grid th{font-weight:500;color:var(--ink2);white-space:nowrap;text-align:left;padding:2px 4px}
-.grid td{min-width:2.1rem;text-align:center;padding:4px 2px;border-radius:2px}
-.q0{color:var(--ink2)}.q1{background:var(--q1)}.q2{background:var(--q2)}.q3{background:var(--q3)}
-.q4{background:var(--q4);color:#fff}.q5{background:var(--q5);color:#fff}
-@media (prefers-color-scheme:dark){.q1,.q2,.q3{color:#fff}.q4,.q5{color:#0b0b0b}}
-.totals{padding-left:18px}
-input[name=janela]{position:absolute;opacity:0;pointer-events:none}
-.tabs{display:flex;gap:6px;margin:8px 0}
-.tabs label{border:1px solid var(--axis);border-radius:16px;padding:4px 12px;cursor:pointer;font-size:.9rem}
+.sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;
+clip:rect(0 0 0 0);white-space:nowrap;border:0}
+small{display:block;font-size:.8rem;font-weight:400;color:var(--ink2)}
+.headline{font-size:1.05rem;margin:8px 0 0}.headline strong{font-size:1.5rem}
+.cal{width:100%;border-collapse:separate;border-spacing:3px;table-layout:fixed;margin-top:8px}
+.cal th{font-size:.8rem;color:var(--ink2);font-weight:600;padding:0}
+.cal thead th:first-child{width:3.3rem}.cal thead th:last-child{width:2.2rem}
+.cal th[scope=row]{text-align:left;white-space:nowrap;font-variant-numeric:tabular-nums}
+.cal th[scope=row] small{font-size:.7rem;line-height:1}
+.cal td{height:32px;border-radius:6px;background:var(--rest);text-align:center;
+vertical-align:middle;padding:0}
+.cal td.f{background:var(--forca)}
+.cal td.fut{background:transparent;border:1px dashed var(--line)}
+.cal td.today{box-shadow:inset 0 0 0 2px var(--acc)}
+.cal td.n{background:transparent;font-size:.85rem;font-variant-numeric:tabular-nums}
+.cal tr.partial th{color:var(--ink)}
+.cal tr.partial td.n{color:var(--ink2)}
+.dots{display:inline-flex;gap:2px;flex-wrap:wrap;justify-content:center}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;
+box-shadow:0 0 0 2px var(--surface)}
+.c-run{background:var(--run)}.c-ride{background:var(--ride)}.c-walk{background:var(--walk)}
+.c-swim{background:var(--swim)}.c-other{background:var(--other)}
+.legend{list-style:none;padding:0;margin:10px 0 0;display:flex;flex-wrap:wrap;gap:6px 16px;
+font-size:.85rem}
+.sw{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;
+margin-right:6px}
+.sw.f{background:var(--forca)}.sw.dot{border-radius:50%;box-shadow:none}
+.sw.today{background:var(--rest);box-shadow:inset 0 0 0 2px var(--acc)}
+input.tab{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.seg{display:flex;gap:3px;margin:10px 0 4px;padding:3px;border:1px solid var(--line);
+border-radius:12px;background:var(--bg)}
+.seg label{flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;
+border-radius:9px;font-weight:600;font-size:.95rem;cursor:pointer;color:var(--ink)}
 .panel{display:none}
 #j7:checked~.p7,#j30:checked~.p30,#j90:checked~.p90{display:block}
-#j7:checked~.tabs label[for=j7],#j30:checked~.tabs label[for=j30],#j90:checked~.tabs label[for=j90]{
-background:var(--s1);border-color:var(--s1);color:#fff}
+#j7:checked~.seg label[for=j7],#j30:checked~.seg label[for=j30],#j90:checked~.seg label[for=j90]{
+background:var(--acc);color:var(--on-acc)}
+#j7:focus-visible~.seg label[for=j7],#j30:focus-visible~.seg label[for=j30],
+#j90:focus-visible~.seg label[for=j90]{outline:3px solid var(--acc);outline-offset:2px}
+.kv{list-style:none;padding:0;margin:0}
+.kv li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;
+gap:2px 12px;padding:8px 0;
+border-top:1px solid var(--line)}
+.kv li:first-child{border-top:0}
+.kv span{overflow-wrap:anywhere}
+.kv strong{margin-left:auto;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.kv.small li{font-size:.9rem}
+.key{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px;
+vertical-align:-1px}
+.scroll{overflow-x:auto;direction:rtl}
+.scroll>table{direction:ltr}
+.grid{border-collapse:separate;border-spacing:2px;font-size:.85rem}
+.grid th{font-weight:600;color:var(--ink2);white-space:nowrap;text-align:left;padding:2px 6px 2px 0}
+.grid th[scope=row]{position:sticky;left:0;z-index:1;background:var(--surface)}
+.grid thead th:first-child{position:sticky;left:0;z-index:2;background:var(--surface)}
+.grid thead th small{font-size:.7rem}
+.grid thead th:not(:first-child){text-align:center;padding:2px}
+.grid td,.grid thead th:not(:first-child){min-width:2.8rem;height:32px;text-align:center;padding:2px;border-radius:4px;
+font-variant-numeric:tabular-nums}
+.grid td.partial,.grid th.partial{outline:2px dashed var(--ink2);outline-offset:-2px}
+.q0{color:var(--ink2)}
+.q1{background:var(--q1);color:var(--qd)}.q2{background:var(--q2);color:var(--qd)}
+.q3{background:var(--q3);color:var(--qd)}.q4{background:var(--q4);color:var(--ql)}
+.q5{background:var(--q5);color:var(--ql)}
+@media (prefers-color-scheme:dark){.q3{color:#fff}.q4,.q5{color:#0b0b0b}}
+.ramp{color:var(--ink2);font-size:.85rem;margin:8px 0 0}
+.ramp .sw{width:16px;height:12px;margin:0 1px;border-radius:2px}
+.prog{list-style:none;padding:0;margin:0}
+.prog li{display:grid;grid-template-columns:1fr auto 5rem;align-items:center;gap:2px 10px;
+padding:10px 0;border-top:1px solid var(--line)}
+.prog .name{grid-column:1/-1}
+.prog li>small{grid-column:1}.prog .spark{grid-column:2}
+.prog li:first-child{border-top:0}
+.prog .name{font-weight:600;overflow-wrap:anywhere}
+.prog .val small{color:var(--ink2)}
+.prog .val{grid-column:3;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+.spark{display:block}
+.spark polyline{fill:none;stroke:var(--acc);stroke-width:2;stroke-linejoin:round}
+.spark circle{fill:var(--acc)}
 @media (min-width:48rem){main{padding:24px}}
 """
 
@@ -458,14 +612,16 @@ def render(data):
         '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
         f'<meta http-equiv="Content-Security-Policy" content="{CSP}">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="light dark">'
         '<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">'
         f'<title>Evolução</title><style>{STYLE}</style></head><body><main>'
         f'<header><h1>Evolução</h1><p class="through">Gerado em '
         f'{esc(day_label(data["today"]))}</p>'
-        '<nav><a href="#janela">Últimos dias</a><a href="#semanas">Semanas</a>'
+        '<nav aria-label="Seções"><a href="#consistencia">Consistência</a>'
+        '<a href="#janela">Últimos dias</a><a href="#semanas">Semanas</a>'
         '<a href="#progressao">Progressão</a><a href="#cardio">Cardio</a></nav></header>'
-        f'{stale}{screen_window(data)}{screen_grid(data)}{screen_progression(data)}'
-        f'{screen_cardio(data)}</main></body></html>\n')
+        f'{stale}{screen_calendar(data)}{screen_window(data)}{screen_grid(data)}'
+        f'{screen_progression(data)}{screen_cardio(data)}</main></body></html>\n')
 
 
 # ---------------------------------------------------------------- escrita
@@ -489,8 +645,9 @@ def write_atomic(folder, text):
 
 def build(out=DEFAULT_OUT, connect=None, today=None, now=None):
     connect = connect or connect_readonly
-    today = today or today_sao_paulo()
     now = now or datetime.now(timezone.utc)
+    # Um relógio só: o "hoje" é a data de São Paulo do mesmo instante (as visões usam essa data).
+    today = today or today_sao_paulo(now)
     with connect() as conn:
         data = collect(conn, today, now)
     write_atomic(out, render(data))

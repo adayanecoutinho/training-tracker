@@ -22,9 +22,11 @@ NOW = datetime(2026, 3, 30, 12, tzinfo=timezone.utc)
 class FakeConn:
     """Responde pela visão citada no SQL, com dados inventados."""
 
-    def __init__(self, last_sync=NOW - timedelta(hours=20), empty=False, exercises=None):
+    def __init__(self, last_sync=NOW - timedelta(hours=20), empty=False, exercises=None,
+                 strength=None, cardio=None, progression=None):
         self.sql, self.last_sync, self.empty = [], last_sync, empty
-        self.exercises = exercises
+        self.exercises, self.strength, self.cardio = exercises, strength, cardio
+        self.progression = progression
 
     def __enter__(self):
         return self
@@ -35,26 +37,35 @@ class FakeConn:
     def rows(self, sql):
         if self.empty and "max(" not in sql and "v_hevy_sync" not in sql:
             return []
+        if "SELECT DISTINCT date FROM v_daily_exercise_volume" in sql:
+            if self.strength is not None:
+                return [(day,) for day in self.strength]
+            return [(date(2026, 3, 2),), (date(2026, 3, 3),), (date(2026, 3, 24),),
+                    (date(2026, 3, 24),), (date(2026, 3, 26),)]
         if "FROM v_daily_exercise_volume" in sql and self.exercises:
             return self.exercises
         if "FROM v_daily_exercise_volume" in sql:
             return [("Exercicio <A>", Decimal(18), 6, Decimal(1200)),
                     ("Exercicio B", Decimal(9), 7, Decimal(800))]
         if "FROM v_daily_volume_by_muscle" in sql:
-            return [("musculo_a", Decimal(22)), ("musculo_b", Decimal("4.5"))]
+            return [("quadriceps", Decimal(22)), ("upper_back", Decimal("4.5"))]
         if "GROUP BY sport_type" in sql:
-            return [("Run", 4, Decimal(95), Decimal("12.5")), ("Ride", 2, Decimal(60), Decimal(20))]
+            return [("Run", 4, Decimal(95), Decimal("12.5")), ("Ride", 1, Decimal(60), Decimal(20))]
+        if "FROM v_daily_cardio_by_sport" in sql and self.cardio is not None:
+            return self.cardio
         if "FROM v_daily_cardio_by_sport" in sql:
             return [(date(2026, 3, 2), "Run", 1, Decimal(30), Decimal(5)),
                     (date(2026, 3, 3), "Ride", 1, Decimal(60), Decimal(20)),
                     (date(2026, 3, 24), "Swim", 1, Decimal(20), Decimal(1))]
         if "FROM v_weekly_volume_by_muscle" in sql:
-            return [(date(2026, 3, 16), "musculo_a", Decimal(10)),
-                    (date(2026, 3, 23), "musculo_a", Decimal("12.5")),
-                    (date(2026, 3, 23), "musculo_b", Decimal(3))]
+            return [(date(2026, 3, 16), "quadriceps", Decimal(10)),
+                    (date(2026, 3, 23), "quadriceps", Decimal("12.5")),
+                    (date(2026, 3, 30), "upper_back", Decimal(3))]
         if "FROM v_canonical_equipment" in sql:
             return [("Maquina A", "machine"), ("Barra B", "barbell"), ("Halter C", "dumbbell"),
                     ("Misto D", "barbell"), ("Misto D", "dumbbell"), ("Log E", None)]
+        if "FROM v_exercise_progression" in sql and self.progression is not None:
+            return self.progression
         if "FROM v_exercise_progression" in sql:
             rows = []
             for name in ("Maquina A", "Barra B", "Halter C", "Misto D", "Log E"):
@@ -80,8 +91,8 @@ class FakeConn:
         return Result()
 
 
-def build_html(conn=None):
-    data = painel.collect(conn or FakeConn(), TODAY, NOW)
+def build_html(conn=None, today=TODAY):
+    data = painel.collect(conn or FakeConn(), today, NOW)
     return data, painel.render(data)
 
 
@@ -129,44 +140,205 @@ class HtmlTests(unittest.TestCase):
 
     def test_text_is_escaped_and_no_secret_leaks(self):
         _, page = build_html()
-        self.assertIn("Exercicio &lt;A&gt;: 18 séries em 6 sessões", page)
+        self.assertIn("Exercicio &lt;A&gt;</span><strong>18 séries · 6 sessões", page)
         self.assertNotIn("<A>", page)
 
     def test_every_screen_says_data_through(self):
         _, page = build_html()
         self.assertEqual(page.count("Dados até 29/03/2026"), 4)
-        for anchor in ("janela", "semanas", "progressao", "cardio"):
+        self.assertIn("Força: dados até 29/03/2026 · Cardio: dados até 29/03/2026", page)
+        for anchor in ("consistencia", "janela", "semanas", "progressao", "cardio"):
             self.assertIn(f'<section id="{anchor}">', page)
+            self.assertIn(f'<a href="#{anchor}">', page)
 
     def test_static_tabs_default_to_30_days(self):
         _, page = build_html()
-        self.assertIn('<input type="radio" name="janela" id="j30" checked>', page)
+        self.assertIn('<input class="tab" type="radio" name="janela" id="j30" checked>', page)
         self.assertEqual(len(re.findall(r'type="radio" name="janela"', page)), 3)
+        self.assertIn("min-height:44px", painel.STYLE)
+        self.assertIn("#j30:focus-visible~.seg label[for=j30]", painel.STYLE)
 
-    def test_top_by_sessions_is_not_cut_by_the_top_by_sets(self):
+    def test_window_totals_count_distinct_strength_days(self):
+        data, page = build_html()
+        # 24/03 aparece duas vezes na visão e conta um dia; 02/03 e 03/03 ficam fora de 7 dias.
+        self.assertIn('<div class="panel p7"><ul class="kv"><li><span>Dias de força</span>'
+                      '<strong>2</strong>', page)
+        self.assertIn('<div class="panel p30"><ul class="kv"><li><span>Dias de força</span>'
+                      '<strong>4</strong>', page)
+        self.assertEqual(len(data["strength_days"]), 4)
+
+    def test_frequent_exercise_keeps_its_sets_and_sessions_outside_the_top_by_sets(self):
+        # 11 exercícios com mais séries e um frequente com poucas: o texto "N séries · M sessões"
+        # do frequente não depende do corte do top por séries.
         rows = [(f"Exercicio {i:02d}", Decimal(30 - i), 3, Decimal(100)) for i in range(11)]
         rows.append(("Exercicio frequente", Decimal(16), 8, Decimal(100)))
         _, page = build_html(FakeConn(exercises=rows))
-        self.assertIn("Exercicio frequente: 8 sessões", page)
-        self.assertNotIn("Exercicio frequente: 16 séries", page)
-        self.assertEqual(page.count("Exercicio 10: 20 séries"), 0)
+        panel = page.split('<div class="panel p30">')[1].split("</div>")[0]
+        top, frequent = panel.split("<h3>Mais frequentes, por sessões</h3>")
+        frequent = frequent.split("<h3>")[0]
+        self.assertNotIn("Exercicio frequente", top)
+        self.assertIn("Exercicio frequente</span><strong>16 séries · 8 sessões</strong>", frequent)
+        self.assertEqual(top.count("<li><span>Exercicio "), painel.TOP_EXERCISES)
+        self.assertNotIn("Exercicio 05", top)
+        self.assertEqual(frequent.count("<li>"), painel.TOP_FREQUENT)
 
-    def test_cardio_split_by_sport_with_30_day_totals(self):
+    def test_plural_and_muscles_in_portuguese(self):
         _, page = build_html()
-        self.assertIn("Corrida: 95 min, 12,5 km, 4 sessões", page)
-        self.assertIn("Pedal: 60 min, 20 km, 2 sessões", page)
-        self.assertIn("Minutos em movimento por semana", page)
+        self.assertIn("20 km · 1 sessão</strong>", page)
+        self.assertIn("95 min · 12,5 km · 4 sessões</strong>", page)
+        self.assertNotIn("1 sessões", page)
+        self.assertIn("<span>Quadríceps</span><strong>22 séries</strong>", page)
+        self.assertIn("Costas (parte alta)", page)
+        self.assertNotIn("upper_back", page)
+        self.assertEqual(painel.plural(Decimal("4.5"), "série", "séries"), "4,5 séries")
+        self.assertEqual(painel.muscle_label("new_group"), "New group")
+
+    def test_cardio_lists_30_day_totals_with_a_fixed_color_per_sport(self):
+        _, page = build_html()
+        cardio = page.split('<section id="cardio">')[1]
+        self.assertIn('<i class="key c-run" aria-hidden="true"></i>Corrida', cardio)
+        self.assertIn('<i class="key c-ride" aria-hidden="true"></i>Pedal', cardio)
+        self.assertNotIn("<svg", cardio)
+        self.assertEqual(painel.sport_color("Run"), painel.sport_color("TrailRun"))
+        self.assertEqual(painel.sport_color("Kitesurf"), "other")
+
+    def test_no_text_inside_svg(self):
+        _, page = build_html()
+        self.assertNotIn("<text", page)
+        self.assertNotIn('role="img"', page)
+
+    def test_grid_reads_old_to_current_with_the_current_week_partial(self):
+        _, page = build_html()
+        grid = page.split('<section id="semanas">')[1].split("</section>")[0]
+        heads = re.findall(r'<th scope="col"[^>]*>(\d\d/\d\d)', grid)
+        self.assertEqual(heads[0], "12/01")
+        self.assertEqual(heads[-1], "30/03")
+        self.assertIn('<th scope="col" class="partial">30/03<small>parcial</small></th>', grid)
+        self.assertIn('<span aria-hidden="true">–</span><span class="sr">0</span>', grid)
+        self.assertNotIn("·</td>", grid)
+        self.assertIn('tabindex="0" role="region"', grid)
+        self.assertIn('class="ramp"', grid)
+        self.assertIn("<th scope=\"row\">Quadríceps</th>", grid)
+
+    def test_progression_rows_with_sparkline_and_a_single_session(self):
+        rows = [(date(2026, 3, 2), "Maquina A", Decimal(48), Decimal(40)),
+                (date(2026, 3, 16), "Maquina A", Decimal(54), Decimal(45)),
+                (date(2026, 3, 23), "Barra B", Decimal(60), Decimal(50))]
+        _, page = build_html(FakeConn(progression=rows))
+        prog = page.split('<section id="progressao">')[1].split("</section>")[0]
+        machine, barbell = prog.split("Maquina A")[1], prog.split("Barra B")[1].split("</li>")[0]
+        self.assertIn("2 sessões · carga máx. 45 kg", machine)
+        self.assertIn('class="spark"', machine)
+        self.assertIn("54 kg", machine)
+        self.assertIn("+13%", machine)
+        self.assertIn("1 sessão · carga máx. 50 kg", barbell)
+        self.assertNotIn("<svg", barbell)
+        self.assertIn("60 kg", barbell)
 
     def test_empty_database_still_renders(self):
         data, page = build_html(FakeConn(empty=True))
         self.assertEqual(data["progression"], [])
         self.assertIn("Nenhuma série nas últimas 12 semanas.", page)
+        self.assertIn("Nenhum treino nas últimas 12 semanas.", page)
+        self.assertNotIn('class="headline"', page)
+        self.assertNotIn('class="cal"', page)
+        self.assertEqual(page.count("Nada registrado nesta janela."), 3)
 
     def test_stale_banner(self):
         _, fresh = build_html()
         self.assertNotIn('class="stale"', fresh)
         _, stale = build_html(FakeConn(last_sync=NOW - timedelta(days=3)))
         self.assertIn('class="stale"', stale)
+
+
+def calendar(page):
+    return page.split('<section id="consistencia">')[1].split("</section>")[0]
+
+
+class CalendarTests(unittest.TestCase):
+    WEDNESDAY = date(2026, 4, 1)
+
+    def test_twelve_closed_weeks_and_the_current_one_partial(self):
+        data, page = build_html(today=self.WEDNESDAY)
+        weeks = data["calendar_weeks"]
+        self.assertEqual(len(weeks), painel.CALENDAR_WEEKS + 1)
+        self.assertEqual(weeks[-1], date(2026, 3, 30))
+        self.assertEqual(weeks[0], date(2026, 1, 5))
+        self.assertTrue(all(w.weekday() == 0 for w in weeks))
+        cal = calendar(page)
+        self.assertEqual(cal.count("<tr"), painel.CALENDAR_WEEKS + 2)
+        self.assertIn('<tr class="partial"><th scope="row">30/03<small>parcial</small>'
+                      '<span class="sr">semana atual</span></th>', cal)
+        self.assertIn("quarta, 01/04: hoje", cal)
+        self.assertIn("quinta, 02/04: ainda não chegou", cal)
+        self.assertEqual(cal.count('class="fut"'), 4)
+
+    def test_headline_counts_distinct_days_and_leaves_the_current_week_out(self):
+        strength = [date(2026, 3, 9), date(2026, 3, 10), date(2026, 3, 10),  # 2 dias
+                    date(2026, 3, 16),                                         # 1 dia
+                    date(2026, 3, 23), date(2026, 3, 29),                      # 2 dias
+                    date(2026, 3, 30), date(2026, 3, 31), date(2026, 4, 1)]    # atual
+        _, page = build_html(FakeConn(strength=strength), today=self.WEDNESDAY)
+        cal = calendar(page)
+        self.assertIn('<p class="headline"><strong>2 de 12</strong> semanas com 2+ treinos de '
+                      'força</p>', cal)
+        self.assertIn("A semana atual, parcial, fica fora da conta.", cal)
+        self.assertNotIn("mesociclo", page)
+        self.assertIn('<td class="n">3</td></tr></tbody>', cal)
+
+    def test_cell_text_names_strength_and_each_sport(self):
+        cardio = [(date(2026, 3, 24), "Run", 1, Decimal(30), Decimal(5)),
+                  (date(2026, 3, 24), "Ride", 1, Decimal(60), Decimal(20)),
+                  (date(2026, 3, 25), "Kitesurf", 1, Decimal(40), Decimal(9))]
+        _, page = build_html(FakeConn(cardio=cardio))
+        cal = calendar(page)
+        self.assertIn('<td class="f"><span class="sr">terça, 24/03: força, Corrida, Pedal</span>'
+                      '<span class="dots" aria-hidden="true"><i class="dot c-run"></i>'
+                      '<i class="dot c-ride"></i></span></td>', cal)
+        self.assertIn("quarta, 25/03: Kitesurf", cal)
+        self.assertIn('<i class="dot c-other"></i>', cal)
+        self.assertIn("domingo, 22/03: sem treino", cal)
+        self.assertIn("Força</li>", cal)
+
+    def test_today_follows_sao_paulo_from_the_same_clock(self):
+        # Segunda 01:30 em UTC ainda é domingo à noite em São Paulo.
+        now = datetime(2026, 3, 30, 1, 30, tzinfo=timezone.utc)
+        folder = Path(tempfile.mkdtemp(prefix="painel-test-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        data = painel.build(folder, connect=FakeConn, now=now)
+        self.assertEqual(data["today"], date(2026, 3, 29))
+        self.assertEqual(data["calendar_weeks"][-1], date(2026, 3, 23))
+        page = (folder / "index.html").read_text(encoding="utf-8")
+        self.assertIn("domingo, 29/03: hoje", calendar(page))
+        self.assertNotIn("30/03", calendar(page))
+
+    def test_few_data(self):
+        conn = FakeConn(strength=[date(2026, 3, 27)],
+                        cardio=[(date(2026, 3, 28), "Run", 1, Decimal(32), Decimal("5.1"))])
+        _, page = build_html(conn)
+        cal = calendar(page)
+        self.assertIn("<strong>0 de 12</strong>", cal)
+        self.assertEqual(cal.count('<td class="f">'), 1)
+        self.assertEqual(cal.count('<i class="dot c-run">'), 1)
+
+    def test_a_source_without_rows_says_so(self):
+        data, _ = build_html()
+        data["through_cardio"] = None
+        cal = calendar(painel.render(data))
+        self.assertIn("Força: dados até 29/03/2026 · Cardio: ainda sem dados", cal)
+        self.assertNotIn("sem dados</p>", cal.replace("ainda sem dados", ""))
+
+    def test_no_headline_while_the_target_is_unset(self):
+        with patch.object(painel, "WEEK_TARGET_SESSIONS", None):
+            _, page = build_html()
+        self.assertNotIn('class="headline"', page)
+        self.assertIn('class="cal"', page)
+
+    def test_target_is_two_days(self):
+        self.assertEqual(painel.WEEK_TARGET_SESSIONS, 2)
+        self.assertEqual(painel.weeks_meeting_target(
+            {date(2026, 3, 2), date(2026, 3, 8), date(2026, 3, 9)},
+            [date(2026, 3, 2), date(2026, 3, 9)], 2), 1)
 
 
 class FreshnessTests(unittest.TestCase):
