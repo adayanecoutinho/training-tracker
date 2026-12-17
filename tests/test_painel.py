@@ -187,7 +187,7 @@ class HtmlTests(unittest.TestCase):
         self.assertIn("20 km · 1 sessão</strong>", page)
         self.assertIn("95 min · 12,5 km · 4 sessões</strong>", page)
         self.assertNotIn("1 sessões", page)
-        self.assertIn("<span>Quadríceps</span><strong>22 séries</strong>", page)
+        self.assertIn('<th scope="row">Quadríceps</th>', page)
         self.assertIn("Costas (parte alta)", page)
         self.assertNotIn("upper_back", page)
         self.assertEqual(painel.plural(Decimal("4.5"), "série", "séries"), "4,5 séries")
@@ -201,6 +201,43 @@ class HtmlTests(unittest.TestCase):
         self.assertNotIn("<svg", cardio)
         self.assertEqual(painel.sport_color("Run"), painel.sport_color("TrailRun"))
         self.assertEqual(painel.sport_color("Kitesurf"), "other")
+
+    def test_sections_follow_the_order_of_the_questions(self):
+        _, page = build_html()
+        order = ["consistencia", "progressao", "semanas", "janela", "cardio"]
+        sections = [page.index(f'<section id="{anchor}">') for anchor in order]
+        links = [page.index(f'<a href="#{anchor}">') for anchor in order]
+        self.assertEqual(sections, sorted(sections))
+        self.assertEqual(links, sorted(links))
+        self.assertIn("@media (min-width:64rem)", painel.STYLE)
+        self.assertIn('"cons prog"', painel.STYLE)
+
+    def test_sets_by_muscle_appear_only_in_the_weekly_grid(self):
+        _, page = build_html()
+        window = page.split('<section id="janela">')[1].split("</section>")[0]
+        self.assertNotIn("Quadríceps", window)
+        self.assertNotIn("por músculo", window)
+        self.assertEqual(page.count("Quadríceps"), 1)
+
+    def test_cardio_by_sport_is_collapsed_and_the_calendar_keeps_cardio(self):
+        _, page = build_html()
+        cardio = page.split('<section id="cardio">')[1].split("</section>")[0]
+        self.assertIn("<details><summary>Cardio por esporte, últimos 30 dias</summary>", cardio)
+        self.assertNotIn("<details open", cardio)
+        self.assertLess(cardio.index("<details>"), cardio.index("Corrida"))
+        self.assertIn('<i class="dot c-run"></i>', calendar(page))
+        self.assertIn("min-height:44px;cursor:pointer", painel.STYLE)
+
+    def test_technical_sport_names_are_translated(self):
+        self.assertEqual(painel.sport_label("HighIntensityIntervalTraining"), "HIIT")
+        self.assertEqual(painel.sport_label("WeightTraining"), "Musculação")
+        self.assertEqual(painel.sport_label("VirtualRun"), "Corrida indoor")
+        self.assertEqual(painel.sport_label("BrandNewSport"), "Brand new sport")
+        self.assertEqual(painel.sport_label("Kitesurf"), "Kitesurfe")
+        cardio = [(date(2026, 3, 25), "HighIntensityIntervalTraining", 1, Decimal(25), Decimal(0))]
+        _, page = build_html(FakeConn(cardio=cardio))
+        self.assertIn("quarta, 25/03: HIIT", calendar(page))
+        self.assertNotIn("HighIntensityIntervalTraining", page)
 
     def test_no_text_inside_svg(self):
         _, page = build_html()
@@ -243,6 +280,48 @@ class HtmlTests(unittest.TestCase):
         self.assertNotIn('class="headline"', page)
         self.assertNotIn('class="cal"', page)
         self.assertEqual(page.count("Nada registrado nesta janela."), 3)
+
+    def test_drop_is_marked_in_text_not_only_by_color(self):
+        rows = [(date(2026, 3, 2), "Maquina A", Decimal(60), Decimal(50)),
+                (date(2026, 3, 23), "Maquina A", Decimal(54), Decimal(45)),
+                (date(2026, 3, 2), "Barra B", Decimal(48), Decimal(40)),
+                (date(2026, 3, 23), "Barra B", Decimal(54), Decimal(45))]
+        _, page = build_html(FakeConn(progression=rows))
+        prog = page.split('<section id="progressao">')[1].split("</section>")[0]
+        self.assertIn('<p class="drops"><strong>1 de 2</strong> com queda da primeira à última '
+                      'sessão: Maquina A.</p>', prog)
+        machine = prog.split('<li class="drop"><span class="name">Maquina A')[1].split("</li>")[0]
+        self.assertIn('<span class="tag">queda</span>', machine)
+        self.assertIn("−10%", machine)
+        barbell = prog.split('<span class="name">Barra B')[1].split("</li>")[0]
+        self.assertNotIn("queda", barbell)
+        self.assertNotIn('class="drop"', prog.split("Barra B")[0].split("</li>")[-1])
+        # Descritivo, sem cor de alarme: o destaque usa as cores de texto do tema.
+        self.assertIn(".prog li.drop{box-shadow:inset 4px 0 0 var(--ink2)", painel.STYLE)
+        self.assertEqual(painel.progression_change(50.0, 50.0), (0.0, False))
+
+    def test_late_data_warning_after_three_days_with_the_date(self):
+        def page_with(last):
+            data, _ = build_html()
+            data["through_volume"], data["through_cardio"] = last, None
+            return painel.render(data)
+
+        self.assertNotIn("Dados atrasados", page_with(TODAY - timedelta(days=3)))
+        late = page_with(TODAY - timedelta(days=4))
+        header = late.split("</header>")[0]
+        self.assertIn("<strong>Dados atrasados:</strong> a última sessão registrada é de "
+                      "26/03/2026, há 4 dias.", header)
+        self.assertNotIn("Dados atrasados", page_with(None))
+
+    def test_late_data_uses_the_newest_session_of_either_source(self):
+        data, _ = build_html()
+        data["through_volume"] = TODAY - timedelta(days=10)
+        data["through_cardio"] = TODAY - timedelta(days=1)
+        self.assertNotIn("Dados atrasados", painel.render(data))
+        self.assertEqual(painel.last_session(data), TODAY - timedelta(days=1))
+        self.assertTrue(painel.is_late(TODAY - timedelta(days=4), TODAY))
+        self.assertFalse(painel.is_late(TODAY - timedelta(days=3), TODAY))
+        self.assertFalse(painel.is_late(None, TODAY))
 
     def test_stale_banner(self):
         _, fresh = build_html()
