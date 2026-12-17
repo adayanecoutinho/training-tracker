@@ -186,6 +186,11 @@ def collect_cycle(conn, cycle, today):
     try:
         sessions, through = mcp_data.cycle_sessions(conn, block.start, today)
     except Exception:  # noqa: BLE001 - sem o grant ou com o banco fora, a página sai sem ciclo
+        # Uma consulta negada aborta a transação; desfaz para o commit de saída não falhar.
+        try:
+            getattr(conn, "rollback", lambda: None)()
+        except Exception:  # noqa: BLE001 - a página ainda sai sem o ciclo
+            pass
         return {"status": "unavailable"}
     labeled, unclassified = mcp_cycle.classify_sessions(block, sessions, today)
     letters = defaultdict(list)

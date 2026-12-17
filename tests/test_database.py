@@ -184,6 +184,8 @@ class QuickStartDatabaseTests(unittest.TestCase):
         self.assertNotRegex(page, r"https?:")
         self.assertNotIn("<script", page)
 
+        self.check_dashboard_cycle(args, env, last_day)
+
         stale = subprocess.run([sys.executable, "-m", "treino_evolucao", *args, "--exigir-fresco"],
                                env=self.env(**env), capture_output=True, text=True)
         self.assertEqual(stale.returncode, 3, stale.stderr)
@@ -191,6 +193,41 @@ class QuickStartDatabaseTests(unittest.TestCase):
             conn.execute("INSERT INTO sync_state (key, value) VALUES ('hevy_events_since', %s)",
                          (datetime_now_iso(),))
         self.treino(*args, "--exigir-fresco", **env)
+
+    def check_dashboard_cycle(self, args, env, last_day):
+        """Nota do ciclo fictícia (caminho com espaços): com o grant a página traz o ciclo; sem
+        ele (migration ainda não aplicada à mão), sai mesmo assim, só com os dias."""
+        from datetime import timedelta
+
+        note = self.root / "pasta com espaços" / "Nota do ciclo.md"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        start = (last_day - timedelta(days=21)).isoformat()
+        note.write_text(f"---\nciclo_inicio: {start}\nciclo_semanas: 6\nfila_alternada: [A, B]\n"
+                        "semana_conta_com: [A, B]\nrotina_A: id-ficticio-a\n"
+                        "rotina_B: id-ficticio-b\n---\n", encoding="utf-8")
+        env = {**env, "TREINO_PAINEL_CYCLE_NOTE": str(note)}
+        page = self.root / "data" / "painel" / "index.html"
+        ok = subprocess.run([sys.executable, "-m", "treino_evolucao", *args],
+                            env=self.env(**env), capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertNotIn("estado do ciclo", ok.stderr)
+        self.assertIn("<span>Semana do mesociclo</span>", page.read_text(encoding="utf-8"))
+        grant = "(date, seq, source, routine_id) ON public.v_session_routine"
+        with self.psycopg.connect(self.url, autocommit=True) as conn:
+            conn.execute(f"REVOKE SELECT {grant} FROM treino_painel")
+        try:
+            page.unlink()
+            denied = subprocess.run([sys.executable, "-m", "treino_evolucao", *args],
+                                    env=self.env(**env), capture_output=True, text=True)
+            self.assertEqual(denied.returncode, 0, denied.stderr)
+            self.assertIn("estado do ciclo unavailable", denied.stderr)
+            self.assertNotIn("espaços", denied.stdout + denied.stderr)
+            html = page.read_text(encoding="utf-8")
+            self.assertIn('<table class="cal">', html)
+            self.assertNotIn('class="headline"', html)
+        finally:
+            with self.psycopg.connect(self.url, autocommit=True) as conn:
+                conn.execute(f"GRANT SELECT {grant} TO treino_painel")
 
     def check_mcp_read_only_role(self):
         from psycopg import errors
