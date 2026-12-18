@@ -11,7 +11,7 @@ Short records of the decisions behind the current design. Format: Context / Deci
 | [0005](0005-scheduled-job-external-health-check.md) | Scheduled job monitored by an external health check |
 | [0006](0006-read-only-mcp-server.md) | A read-only MCP server for training data and methodology (partly superseded by 0007; accepted) |
 | [0007](0007-no-coach-prompt.md) | No prompt for a coach: the MCP serves context, not a persona (accepted) |
-| [0008](0008-live-eval-against-production.md) | Live eval uses the subscription client, an MCP oracle, and a number-free scorecard (accepted) |
+| [0008](0008-live-eval-against-production.md) | Live eval uses the subscription client, an MCP oracle, and a number-free scorecard (accepted; amendment 1 proposed: the live eval goes through the gateway with a read-only OAuth client and `training_` tool names) |
 | [0009](0009-training-constraints-and-instructions.md) | Operational restrictions and the current cycle are served as a read-only tool and embedded in server instructions (accepted) |
 | [0010](0010-computed-cycle-state.md) | The next routine and the mesocycle week are computed from Hevy routine ids and a flat block in the current-cycle note (accepted) |
 | [0011](0011-serve-the-whole-training-vault.md) | The MCP server serves every Markdown note of the training vault; only restrictions and RPE ceilings keep the read-before-prescribing rule (accepted) |

@@ -34,3 +34,21 @@ receives it before the cycle note. The rubric says the state wins for the next
 routine and the mesocycle week. Rejudge uses the stored state. A trace without
 it is judged with the note only, and `--diagnose` marks it as `cycle_state
 ausente`. The state stays out of the scorecard and the diagnosis.
+
+## Amendment 1 (2026-12-18): proposed
+
+Status: proposed 2026-12-18. Changes decision 2 (how the server is reached), the tool names in decision 1 and the tools behind three scenarios of decision 3. Decisions 4 and 5 and the revision of 2026-12-08 stay as they are. The code change comes in a later step; until it lands, the runner still reads `TREINO_EVAL_SERVER_CMD`.
+
+**Why.** The old stdio path over SSH is gone from the deployment. The owner's chat reaches the server only through the MCP gateway over HTTP, with `training_`-prefixed tool names and the server instructions the gateway forwards. A live eval over another path measures a server the owner does not use.
+
+**What changes.**
+
+- **The live eval connects to the gateway.** `mcp.json` names the gateway URL (`https://<gateway>/mcp`) instead of `TREINO_EVAL_SERVER_CMD`, so headless Claude Code gets the same tools, the same `training_` prefix and the same server instructions as the owner's chat. The `--allowedTools` pattern of decision 1 matches the prefixed names. The stdio environment list of decision 2 (`PROGRAMDATA`, `SSH_AUTH_SOCK` and the rest) no longer applies to the live path.
+- **An OAuth client of its own.** The eval has its own client at the gateway, with a loopback redirect and the scope `training:read` only. It has no write scope: no agent notes, no Hevy. Without those scopes the server lists neither the note write tools nor the `hevy_*` tools and refuses a call to them. The infrastructure owner creates the client and a read-only profile on the server; neither is part of this repository.
+- **The oracle uses the same client.** The oracle calls the tools over HTTP through the same client and URL, before the model runs, so it sees what the model sees.
+- **The token.** Decision 2 said `mcp.json` holds no secret. Now a token sits next to it. The token is kept outside any git checkout, next to the traces, under the same refusal as `TREINO_EVAL_OUT`. It is never committed and never written to a log, a trace, the scorecard or the `--diagnose` output.
+- **Scenarios follow the tools the owner uses.** Three live scenarios used tools that only the old server exposed: the exercise list that picks the most frequent exercise, the weekly volume by muscle and the weekly cardio. They move to the current tools: session summary, period totals and exercise progression. This amendment records the decision only; the scenario file and the checkers change with the code.
+- **CI does not change.** CI keeps the fake server and the fictional fixtures, with no real data and no gateway.
+- **stdio over SSH is a generic option only.** Anyone who hosts the project may still run `treino mcp` over SSH. It is not the deployment and not the live eval.
+
+**Alternatives considered.** Keeping a second server reachable over SSH for the eval only: rejected, because it is the path that was removed and it does not show the prefixed names or the gateway instructions. Reusing the owner's own client and token: rejected, because that token carries write scopes.
