@@ -33,9 +33,10 @@ flowchart LR
     V --> CHK[verify.py<br/>independent recount]
     V --> R[report.py / load_steps.py<br/>weekly report]
     R --> C[AI chat<br/>reads the report and the<br/>methodology notes read-only]
-    V -->|read-only role| M[treino mcp<br/>MCP server, stdio]
+    V -->|read-only role| M[treino mcp --http<br/>MCP server, internal port]
     N[Training vault notes<br/>read-only] --> M
-    M -->|SSH, no public port| C
+    M -->|signed assertion| G[MCP gateway<br/>OAuth, training_ names]
+    G --> C
     J[job.py<br/>scheduler] -.runs.-> ETL
     J -.runs.-> R
     J -.ping start/success/fail.-> HC[External health check]
@@ -76,7 +77,7 @@ The code lives in the `src/treino_evolucao/` package. During the transition the 
 
 ## Read-only MCP server
 
-`treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. By default it speaks stdio: it opens no port, and a client reaches it by running it over SSH. `treino mcp --http` adds an internal HTTP transport for the gateway only (below). There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
+`treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. By default it speaks stdio and opens no port, for a local client. `treino mcp --http` adds an internal HTTP transport for the MCP gateway only (below); that is the deployed path. There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
 
 - **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises` (with `limit`, like the other tools) and `period_totals`, the totals per exercise, muscle and cardio sport for any window over the daily views ([ADR 0015](docs/adr/0015-painel-de-evolucao.md)). Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text. The `treino_mcp` role has column-level `SELECT` on those same columns only.
 - **Cycle state** ([ADR 0010](docs/adr/0010-computed-cycle-state.md)): `cycle_state`, also returned inside `training_constraints`, computes the last and next routine and the mesocycle week from the Hevy `routine_id` of each workout and a flat front matter block in the current-cycle note. It returns routine letters only; the block is removed from the served note.
@@ -94,22 +95,7 @@ export TREINO_MCP_DATABASE_URL="postgresql://treino_mcp:${TREINO_MCP_PASSWORD}@1
 npx @modelcontextprotocol/inspector treino mcp   # or any MCP client that launches a command
 ```
 
-### Over an SSH tunnel
-
-On the host that runs the database, keep `TREINO_MCP_DATABASE_URL` and `TREINO_NOTES_DIR` (the vault root) in the project's `.env` (never the admin `DATABASE_URL` for this). On the client, the MCP server command is `ssh`, so stdio travels inside the SSH session and nothing listens on a port:
-
-```json
-{
-  "mcpServers": {
-    "training": {
-      "command": "ssh",
-      "args": ["-T", "training-host", "/opt/training-tracker/.venv/bin/treino", "mcp"]
-    }
-  }
-}
-```
-
-`training-host` and `/opt/training-tracker` are placeholders. To limit the key to this one command, prefix it in the host's `authorized_keys` with `command="/opt/training-tracker/.venv/bin/treino mcp",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.
+Self-hosting note: a stdio client can also launch `treino mcp` on another host over SSH, with `TREINO_MCP_DATABASE_URL` and `TREINO_NOTES_DIR` in that host's `.env` (never the admin `DATABASE_URL`). This is a generic option of the project, not the deployment and not the live eval.
 
 ### Behind the gateway (internal HTTP)
 
@@ -146,11 +132,10 @@ python -m eval                         # re-scores eval/fixtures/traces/pass_*.j
 ```bash
 export TREINO_EVAL_ALLOW_LIVE=1
 export TREINO_EVAL_OUT=/path/outside/any/git/checkout
-export TREINO_EVAL_SERVER_CMD='ssh treino-mcp@host'
 python -m eval --live --client claude-code --repetitions 3 --scorecard scorecard.md
 ```
 
-The runner writes `mcp.json` in `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD` (default `treino mcp`). That command must not contain a secret. `--repetitions` must be 3. `--client anthropic` still calls the API (`ANTHROPIC_API_KEY`) against that same command. Live traces never go inside a git checkout. The scorecard is pass or fail only. The file's `env` is the mcp default plus `PROGRAMDATA`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `SystemRoot`, `SSH_AUTH_SOCK` and `PATH` when those are set. Optional `TREINO_EVAL_ROLES` is a JSON role map outside any git checkout. Details: [eval/README.md](eval/README.md).
+The live eval runs against the same path as the owner's chat: the MCP gateway over HTTP (`https://<gateway>/mcp`), with `training_` tool names, through an OAuth client of its own with `training:read` only ([ADR 0008, amendment 1](docs/adr/0008-live-eval-against-production.md)). Its token stays outside any git checkout, next to the traces. The runner change is pending: until it lands, the runner writes `mcp.json` in `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD` (default `treino mcp`, a local server). `--repetitions` must be 3. `--client anthropic` still calls the API (`ANTHROPIC_API_KEY`). Live traces never go inside a git checkout. The scorecard is pass or fail only. Optional `TREINO_EVAL_ROLES` is a JSON role map outside any git checkout. Details: [eval/README.md](eval/README.md).
 
 ## Tests
 
