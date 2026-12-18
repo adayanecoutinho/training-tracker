@@ -4,7 +4,7 @@ description: "The evolution dashboard is one static page built from the SQL view
 
 # 0015. Evolution dashboard
 
-Status: accepted, 2026-12-14; amendment 1 to decision 4 proposed 2026-12-16 (see [Amendment 1](#amendment-1-2026-12-16-proposed)); amendment 2 proposed 2026-12-17 (see [Amendment 2](#amendment-2-2026-12-17-proposed)). Follows [0001](0001-postgres-with-views.md) (metrics live in views) and [0006](0006-read-only-mcp-server.md) §8 (the dashboard comes after the server, the gateway and the Hevy writes, and needs dumbbell loads normalized first). Backlog item: [painel-e-peso-por-haltere.md](../backlog/painel-e-peso-por-haltere.md). The owner's answers are decision 9.
+Status: accepted, 2026-12-14; amendments 1 (to decision 4), 2 and 3 accepted and in production, 2026-12-18 (see [Amendment 1](#amendment-1-2026-12-16-accepted), [Amendment 2](#amendment-2-2026-12-17-accepted) and [Amendment 3](#amendment-3-2026-12-17-accepted)). Follows [0001](0001-postgres-with-views.md) (metrics live in views) and [0006](0006-read-only-mcp-server.md) §8 (the dashboard comes after the server, the gateway and the Hevy writes, and needs dumbbell loads normalized first). Backlog item: [painel-e-peso-por-haltere.md](../backlog/painel-e-peso-por-haltere.md). The owner's answers are decision 9.
 
 ## Context
 
@@ -67,7 +67,7 @@ Whether a Claude artifact can call the MCP connector by itself, without the chat
    - **ACL both ways.** Only the owner's devices reach port 443 of the server. The server carries a tag such as `tag:server` and has no allowed destination, so it cannot reach her phone or laptop.
    - **Neutral machine name.** The Tailscale Serve certificate is logged in the public Certificate Transparency logs, so the machine name says nothing about training or health (no "treino", no "saude").
    - **Test.** From outside the tailnet, the host does not answer. From the server, her devices do not answer.
-4. **Screens.** *(Amendment 1, proposed: a consistency calendar on top and new layouts for the four screens.)* At most four, each tied to one main view, laid out in one column (fictional example values):
+4. **Screens.** *(Amendment 1, accepted: a consistency calendar on top and new layouts for the four screens.)* At most four, each tied to one main view, laid out in one column (fictional example values):
 
    | # | Screen | Main view | Shows |
    |---|---|---|---|
@@ -125,9 +125,9 @@ Whether a Claude artifact can call the MCP connector by itself, without the chat
 - **Residual risk, accepted:** a lost or unlocked phone on the tailnet sees the page; the owner removes the device from the tailnet to revoke it. The page cannot forbid framing (`frame-ancestors` does not work in a meta tag), which matters only inside the tailnet.
 - **Open:** the per-dumbbell normalization, which brings dumbbell exercises back to screen 3.
 
-## Amendment 1 (2026-12-16): proposed
+## Amendment 1 (2026-12-16): accepted
 
-Status: proposed, 2026-12-16. Changes decision 4 (screens) only. Decisions 1 to 3 and 5 to 9 stay as they are.
+Status: proposed 2026-12-16; accepted and in production, 2026-12-18. Changes decision 4 (screens) only. Decisions 1 to 3 and 5 to 9 stay as they are.
 
 **Why.** A design review of the first version, with synthetic data only, found that the page opened on ten equal bars with no summary; that labels inside the SVG were cut and changed size with the screen; that the charts exposed no numbers to a screen reader; that touch targets were 21 to 31 px and tab focus was invisible; that four sport colors were under 3:1 and followed the ranking of the period; that muscles showed the raw Hevy keys; and that the current, partial week looked like missing training. The owner chose the "consistency calendar" direction.
 
@@ -142,9 +142,9 @@ Status: proposed, 2026-12-16. Changes decision 4 (screens) only. Decisions 1 to 
 
 **What stays.** Python stdlib, one static HTML file with inline SVG and CSS, no JavaScript, no external request, the same CSP, the same views and role. Mockups, screenshots and fixtures use synthetic data only. The test that the "N sets · M sessions" text of a frequent exercise does not depend on the cut by sets replaces `test_top_by_sessions_is_not_cut_by_the_top_by_sets`.
 
-## Amendment 2 (2026-12-17): proposed
+## Amendment 2 (2026-12-17): accepted
 
-Status: proposed, 2026-12-17. Changes the headline of amendment 1 and adds the cycle block, a weekly target per muscle and the desktop layout. Decisions 1 to 3 and 5 to 9 stay as they are.
+Status: proposed 2026-12-17; accepted and in production, 2026-12-18. Changes the headline of amendment 1 and adds the cycle block, a weekly target per muscle and the desktop layout. Decisions 1 to 3 and 5 to 9 stay as they are.
 
 **Why.** The screen redesign asks, first, whether the week minimum of the methodology was met: routines A + B, with C and D as extras. Amendment 1 counted 2 or more strength days, which a week with A twice also passes. The page also had no mesocycle week, no next routine and no reference for weekly sets per muscle, and on a computer it was one narrow column.
 
@@ -159,9 +159,9 @@ Status: proposed, 2026-12-17. Changes the headline of amendment 1 and adds the c
 
 **What stays.** Python stdlib, one static HTML file, no JavaScript, no external request, the same CSP, the same views plus `v_session_routine`. Fixtures, routine ids and cycle blocks in tests are invented.
 
-## Amendment 3 (2026-12-17): proposed
+## Amendment 3 (2026-12-17): accepted
 
-Status: proposed, 2026-12-17. Adds the proposal for the next session to the cycle block of amendment 2. Everything else in amendments 1 and 2 stays.
+Status: proposed 2026-12-17; accepted and in production, 2026-12-18. Adds the proposal for the next session to the cycle block of amendment 2. Everything else in amendments 1 and 2 stays.
 
 **Why.** The owner's decision: the cycle block shows the part of the living plan with the proposal for the next session, with the date of its last update. Phase and target RPE stay out.
 
