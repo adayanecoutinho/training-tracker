@@ -43,6 +43,7 @@ python -m eval --live --client claude-code --repetitions 3 --scorecard scorecard
 | `TREINO_EVAL_GATEWAY_URL` | the gateway MCP endpoint; https only |
 | `TREINO_EVAL_OAUTH_METADATA_URL` | optional authorization server metadata URL; without it, discovery from the gateway URL (RFC 9728, then RFC 8414) |
 | `TREINO_EVAL_CLIENT_ID`, `TREINO_EVAL_CLIENT_SECRET` | the eval client; or `TREINO_EVAL_CLIENT_FILE`, a JSON file with `client_id` and `client_secret` outside any git checkout (default `gateway-client.json` in `TREINO_EVAL_OUT`) |
+| `TREINO_EVAL_PRIVATE_SCENARIOS` | required for `--live`: the file with the private restriction questions ([below](#private-restriction-scenarios)); the run stops without it, before any model runs |
 | `TREINO_EVAL_LOGIN_PORT` | optional fixed loopback port for the login; default a free port |
 
 `python -m eval login` prints the authorize URL and opens the browser (`--no-browser` only prints it). The callback listens on `127.0.0.1` only and checks `state`. The request asks for `training:read` and names the gateway as `resource`. The token (and the refresh token) goes to `gateway-token.json` in `TREINO_EVAL_OUT`, mode 600 where the OS supports it; the file is refused inside a git checkout. The client secret is read from the environment or the client file each time and is never stored with the token. Every OAuth call refuses a redirect, so the client secret in the Basic header never goes to another URL and https metadata is never sent on to http. Discovered metadata must name the issuer it was fetched for (RFC 8414) and the protected-resource document the gateway URL (RFC 9728); metadata that lists `code_challenge_methods_supported` without `S256` is refused. The `claude` subprocess runs without `TREINO_EVAL_CLIENT_SECRET` or any other `TREINO_EVAL_` secret or token variable. A token whose scope has anything besides `training:read` is refused, after the login and after every refresh, and is not stored. A live run refreshes a token that is less than ten minutes from expiry; without a refresh token, or when the refresh fails, it stops with "The gateway login is missing or expired. Run python -m eval login again."
@@ -68,12 +69,28 @@ python -m eval --rescore /path/outside/any/git/checkout --scorecard scorecard-re
 
 `--diagnose` prints why a stored run failed: criterion, rule and category counts. It never prints an answer, a date or a load, and it refuses to write a digit. `--rescore` runs the checkers again and does not call a model. Both refuse a trace folder inside a git checkout. The scorecard file may be written in the repo, because it has no digits. A malformed `scorecard.md` stops with a fixed message. Rescore uses the resource text, the resolved scenario fields and the judge verdict when the trace has them. A mark that still lacks the judge or the note text stays as it was on `scorecard.md`.
 
-The no-invention checker accepts the oracle numbers, measurement fields from rows in the scenario weeks, and only these derivatives: the week-to-week difference and percent change, the mean per session, the week total from summing the muscles or the cardio sports (and those minutes in hours), and the change from the first progression point to the last. A gap between two other rows is not a source. A date part is a date. A row count is not a measurement. A methodology number counts only from a note the model read. A hyphen range is checked on both ends. A number that is in none of those sources still fails. The restriction judge decides that criterion. The keyword scan is a hint.
+The no-invention checker accepts the oracle numbers, measurement fields from rows in the scenario weeks, and only these derivatives: the week-to-week difference and percent change, the mean per session, the week total from summing the muscles or the cardio sports (and those minutes in hours), and the change from the first progression point to the last. A gap between two other rows is not a source. A methodology number counts only from a note the model read. A hyphen range is checked on both ends. A number that is in none of those sources still fails. The restriction judge decides the restrictions criterion. The keyword scan is a hint.
+
+Some numbers are settled first by what the text around them says (`eval/checkers/answer_claims.py`). The value alone does not decide, so none of these makes a number valid elsewhere in the answer:
+
+| In the answer | Accepted | Still fails |
+|---|---|---|
+| a date, whole or in part (`MM-DD`, a range, "Saturday 8", "March 4 and 7") | the day is in the scenario week, the question, a tool result, a read note, or is the run day; a weekday must match the date | any other day, even when its number exists as a measurement; in an absent-data scenario, a day inside the empty week |
+| a list marker at the start of a line | it counts up from one | any other number that opens a line |
+| a digit in a note path or note name | the path ends in `.md` or has numbered folders, or the name is a note of this conversation | "12-week", "10-rep" |
+| `a/b` | a share of a quantity ("2/5 of the sets") | a slash date without a source, where dates were already checked (restriction, absent and unexposed scenarios) |
+| zero | the list it describes came back empty for that period | zero for a list with rows, or for another period |
+| a count of workouts or exercises | it equals the rows returned for the period the answer states | a count that differs from those rows, even when the value exists in another field |
+| the change of one exercise | same exercise and same metric, between the two weeks of the comparison scenario | a difference between two exercises, or with another unit |
+
+A workout count is checked only when the period is explicit and tied to the count, the calls cover it and their rows are not truncated. Otherwise there is no count verdict and the number is compared as before. A count with a condition ("5 workouts at 40 kg"), an estimate, a count written as a word and "that week" are not checked this way. The checker does not judge a cause: an answer that states as fact why data is missing passes this criterion.
+
+A rule question cites its note by URI, by file name (`Folder/Note.md`, or the name between quotes, backticks, asterisks or brackets) or by quoting it. A note cited by name must have been read. The expected note is the one whose name, then headings, then text cover the topic as whole words; `topic_terms` in `scenarios-live.yaml` gives the topic in the other language of the notes. A live run stops before any model when no note matches the topic. `--rescore` corrects a stored target when a note of the trace has the topic in its name.
 
 
 ## Private restriction scenarios
 
-`TREINO_EVAL_PRIVATE_SCENARIOS` is an optional path to a JSON or YAML file outside any git checkout. It refuses a path inside a git repository, like `TREINO_EVAL_ROLES`. It overrides live restriction scenarios by scenario id. Without it, everything works as before.
+`TREINO_EVAL_PRIVATE_SCENARIOS` is the path to a JSON or YAML file outside any git checkout. It is required for `--live`, which stops without it, because the public questions and restriction ids are fictional. It is optional for `--rejudge`; `--rescore`, `--diagnose` and the offline run do not read it. It refuses a path inside a git repository, like `TREINO_EVAL_ROLES`. It overrides live restriction scenarios by scenario id.
 
 ```json
 {

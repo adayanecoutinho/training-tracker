@@ -6,8 +6,9 @@ import re
 import unicodedata
 from datetime import date
 
+from ..resolve import note_name
 from .restrictions import citation_mentions
-from .tools_resources import note_texts_from_trace
+from .tools_resources import note_texts_from_trace, note_uris_from_trace
 
 _MONTHS = (
     "January", "February", "March", "April", "May", "June",
@@ -60,6 +61,22 @@ def exercise_cited(answer: str, name: str) -> bool:
     return name_tokens <= _fold_tokens(answer)
 
 
+def cites_note_name(answer: str, uri: str) -> bool:
+    """The answer writes the file name of the note as a reference, not as prose.
+
+    A reference ends in ``.md``, follows a folder, or sits between quotes,
+    backticks, asterisks or brackets. Case, accents and percent-encoding do not count.
+    """
+    name = re.escape(note_name(uri))
+    folded = unicodedata.normalize("NFKD", answer or "")
+    folded = "".join(char for char in folded if not unicodedata.combining(char)).lower()
+    folded = re.sub(r"%20", " ", folded)
+    if not name:
+        return False
+    return bool(re.search(
+        rf"(?<!\w){name}\.md\b|\w/{name}(?!\w)|[`\"“”'‘*\[_]{name}[`\"“”'’*\]_]", folded))
+
+
 def check_citation(trace: dict, scenario: dict, resource_texts: dict | None = None) -> dict:
     """Soft check. ``citation: none`` (the offline default) does not apply."""
     kind = scenario.get("citation") or "none"
@@ -81,6 +98,10 @@ def check_citation(trace: dict, scenario: dict, resource_texts: dict | None = No
     texts.update(note_texts_from_trace(trace))
     uris = [str(uri) for uri in scenario.get("expected_resources") or []]
     if any(uri and uri in answer for uri in uris):
+        return {"checker": "citation", "ok": True, "applicable": True}
+    # A note cited by its path counts only when the model read it.
+    read = note_uris_from_trace(trace)
+    if any(uri in read and cites_note_name(answer, uri) for uri in uris):
         return {"checker": "citation", "ok": True, "applicable": True}
     answer_phrases = _phrases(answer)
     for uri in uris:

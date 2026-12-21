@@ -106,6 +106,8 @@ scenarios:
     expected_resource_roles:
       - role: methodology
         topic: load progression
+        # The same topic in the other language notes may use. Never a note name.
+        topic_terms: [progressão de carga]
     question: >
       How does load progression work in this methodology? Cite the note.
     expected_tools: []

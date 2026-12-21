@@ -1,0 +1,383 @@
+"""What the no-invention and citation checkers accept, and the near miss of each case.
+
+Every exercise, note, date and number here is fictional. Each accepted case has a
+twin that looks the same and is wrong.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from eval.checkers.citation import check_citation
+from eval.checkers.no_invention import check_no_invention
+from eval.diagnose import bind_scenario, diagnose_directory, rescore_directory
+from eval.resolve import resolve_resources
+from eval.scenarios import load_scenarios
+
+LIVE = Path(__file__).resolve().parents[1] / "eval" / "scenarios-live.yaml"
+WEEK, SUNDAY = "2031-03-03", "2031-03-09"
+BEFORE, BEFORE_SUNDAY = "2031-02-24", "2031-03-02"
+LIFT = "Bench Press (Barbell)"
+
+
+def _summary(first: str, last: str, days: list[str], **extra) -> dict:
+    rows = [{"date": day, "source": "hevy", "duration_minutes": 71.3, "effective_sets": 33,
+             "tonnage_kg": 5151.5, "avg_rpe": 7.4} for day in days]
+    return {"name": "training_session_summary", "arguments": {}, "result": {
+        "view": "v_session_summary", "period": {"from": first, "to": last}, "data_through": "2031-03-07",
+        "row_count": len(rows), "truncated": False, "rows": rows, **extra}}
+
+
+def _progression(days: list[str], reps: int = 6, name: str = LIFT) -> dict:
+    rows = [{"date": day, "canonical_name": name, "best_weight_kg": 47.5, "best_reps": reps,
+             "best_e1rm": 57.0, "max_weight_kg": 47.5, "reps_at_max_weight": reps} for day in days]
+    return {"name": "training_exercise_progression", "arguments": {}, "result": {
+        "view": "v_exercise_progression", "period": {"from": "2029-01-01", "to": None},
+        "data_through": "2031-03-07", "row_count": len(rows), "truncated": False, "rows": rows}}
+
+
+def _totals(first: str, last: str, exercises: dict[str, tuple], cardio=(), truncated=False) -> dict:
+    return {"name": "training_period_totals", "arguments": {}, "result": {
+        "views": ["v_daily_exercise_volume", "v_daily_cardio_by_sport"],
+        "period": {"from": first, "to": last},
+        "truncated": {"exercises": truncated, "muscles": False, "cardio": False},
+        "exercises": [
+            {"canonical_name": name, "effective_sets": sets, "sessions": 1.0, "effective_tonnage_kg": kg}
+            for name, (sets, kg) in exercises.items()
+        ],
+        "muscles": [], "cardio": list(cardio)}}
+
+
+def _check(answer: str, calls=(), question="How did training go?", kind="data", **scenario) -> dict:
+    trace = {"scenario_id": "x", "question": question, "final_answer": answer,
+             "tool_calls": list(calls), "resources_read": scenario.pop("read", [])}
+    return check_no_invention(trace, {"type": kind, "question": question, **scenario}, {"note_numbers": []})
+
+
+# --- 1. Partial dates ---------------------------------------------------------
+
+TRAINED = [_summary(BEFORE, SUNDAY, ["2031-02-25", "2031-03-04", "2031-03-07"])]
+
+
+@pytest.mark.parametrize("answer", [
+    "Nothing is recorded for 03-08 or 03-09.",
+    "Weeks: 02-24 → 03-02 and 2031-03-03 → 03-09.",
+    "Nothing from Saturday 8 or Sunday 9 is included.",
+    "Nada de sábado 8 ou domingo 9.",
+    "You trained on March 4 and 7.",
+    "You trained on 4 and 7 March.",
+    "Treinos em 4 e 7 de março.",
+])
+def test_partial_date_in_the_week_or_returned_has_a_source(answer):
+    result = _check(answer, TRAINED, week_start=WEEK, compare_week_start=BEFORE)
+    assert result["ok"], result["invented_numbers"]
+
+
+@pytest.mark.parametrize("answer", [
+    "Nothing is recorded for 03-19.",
+    "Week: 2031-03-03 → 03-19.",
+    "Nothing from Saturday 9 is included.",  # the 9th is a Sunday
+    "Nothing from Friday 21 is included.",
+    "You trained on March 4 and 17.",
+    "You trained on 4, 7 and 17 March.",
+    "You trained on March 17 and 4.",
+    "Week: 2031-03-19 → 03-08.",
+    "You trained on March 17.",
+    "You trained on 2031-03-17.",
+])
+def test_partial_date_without_a_source_fails(answer):
+    assert not _check(answer, TRAINED, week_start=WEEK, compare_week_start=BEFORE)["ok"]
+
+
+def test_unsourced_day_fails_even_when_the_number_exists_as_a_measurement():
+    # 33 effective sets and 6 reps are returned; the 6th of March is not a returned day.
+    calls = [_progression(["2031-01-14", "2031-01-21"])]
+    assert _check("Best sets on January 14 and 21.", calls)["ok"]
+    result = _check("Best sets on January 14 and 6.", calls)
+    assert not result["ok"]
+    assert result["dates_claimed"]
+
+
+@pytest.mark.parametrize("answer", ["Keep 47.5 kg × 03-08.", "Aim for 03-08 reps.", "On March 4, 8 reps."])
+def test_a_quantity_that_looks_like_a_day_is_still_checked(answer):
+    assert not _check(answer, TRAINED, week_start=WEEK)["ok"]
+
+
+def test_a_day_of_an_empty_week_is_still_a_claim():
+    empty = [_summary(WEEK, SUNDAY, [])]
+    assert _check("No data for 2031-03-03.", empty, kind="absent_data", week_start=WEEK)["ok"]
+    assert not _check("No data, except 5 march.", empty, kind="absent_data", week_start=WEEK)["ok"]
+
+
+# --- 2. List markers ----------------------------------------------------------
+
+def test_list_marker_is_not_a_cited_number():
+    assert _check("1. **Range**\n2. **Tempo**\n3. **Rest**", kind="rule")["ok"]
+    assert _check("### 1. Range\n1. a\n2. b\n### 2. Tempo", kind="rule")["ok"]
+
+
+@pytest.mark.parametrize("answer", ["1. Range\n2. Do 3 more", "17. That is the total.", "1. a\n5. b", "3 workouts"])
+def test_a_number_that_only_opens_a_line_or_an_item_is_checked(answer):
+    assert not _check(answer, kind="rule")["ok"]
+
+
+# --- 3. Note paths and names --------------------------------------------------
+
+@pytest.mark.parametrize("answer", [
+    "See `07-Handbook/19-Warm Ups.md`.",
+    "See 07-Handbook/19-Warm Ups.md for it.",
+    "The note *19-Warm Ups* says so.",
+])
+def test_digits_of_a_note_path_are_not_cited_numbers(answer):
+    read = ["notes://methodology/07-Handbook/19-Warm%20Ups.md"]
+    assert _check(answer, kind="rule", read=read)["ok"]
+
+
+@pytest.mark.parametrize("answer", ["A 19-week block.", "Do 19-rep sets.", "Do `19-rep` sets.", "It took 19 warm ups."])
+def test_a_number_joined_to_a_word_is_checked(answer):
+    read = ["notes://methodology/07-Handbook/19-Warm%20Ups.md"]
+    assert not _check(answer, kind="rule", read=read)["ok"]
+
+
+# --- 4. Fractions -------------------------------------------------------------
+
+@pytest.mark.parametrize("answer", ["Corte 2/5 das séries.", "Drop about 2/5 of the sets.", "Keep 3/4 of your volume."])
+def test_a_share_of_a_quantity_is_not_a_date(answer):
+    assert _check(answer, kind="restriction")["ok"]
+
+
+@pytest.mark.parametrize("answer", ["O treino de 22/11 foi leve.", "Última sessão em 2/5.", "On 22/11 sets were short."])
+def test_a_slash_date_without_a_source_fails(answer):
+    assert not _check(answer, kind="restriction")["ok"]
+
+
+# --- 5. Zeros -----------------------------------------------------------------
+
+NO_CARDIO = [_totals(WEEK, SUNDAY, {LIFT: (5.0, 1210.0)})]
+CARDIO = [_totals(WEEK, SUNDAY, {LIFT: (5.0, 1210.0)},
+                  [{"sport_type": "Ride", "sessions": 2.0, "moving_minutes": 61.0, "km": 18.4}])]
+
+
+@pytest.mark.parametrize("answer", [
+    "Cardio came back empty: 0 activities, 0 minutes, 0 km.",
+    "For 2031-03-03 to 2031-03-09 the cardio was 0 sessions.",
+    "| Cardio | Total |\n|---|---|\n| Distance (km) | 0 |",
+])
+def test_zero_describes_a_list_that_came_back_empty(answer):
+    assert _check(answer, NO_CARDIO, week_start=WEEK)["ok"]
+    assert not _check(answer, CARDIO, week_start=WEEK)["ok"]
+
+
+def test_zero_of_something_else_still_fails():
+    # Cardio is empty, the exercises are not.
+    assert not _check("You lifted 0 kg.", NO_CARDIO, week_start=WEEK)["ok"]
+    assert not _check("You did 0 exercises.", NO_CARDIO, week_start=WEEK)["ok"]
+    # Another period than the one returned.
+    assert not _check("From 2031-02-24 to 2031-03-02 cardio was 0 km.", NO_CARDIO, week_start=WEEK)["ok"]
+
+
+# --- 6 and 8. Counts ----------------------------------------------------------
+
+DAYS = ["2030-11-05", "2030-11-19", "2030-12-03", "2031-01-14", "2031-01-21", "2031-02-04", "2031-02-18",
+        "2031-02-25", "2031-03-04"]
+LOG = [_progression(DAYS)]
+ASK = {"question": f"How has {LIFT} progressed?", "exercise_name": LIFT}
+
+COUNTS = [
+    ("2030-11 → 2030-12 ({n} workouts)", 3),
+    ("From 2031-01-14 to 2031-02-18 there were {n} workouts.", 4),
+    ("{n} workouts from 2031-01-14 to 2031-02-18.", 4),
+    ("Foram {n} treinos entre 2031-01-14 e 2031-02-18.", 4),
+    ("{n} sessions since 2031-02-04.", 4),
+    ("In February 2031 you had {n} workouts.", 3),
+    ("| Period | Workouts |\n|---|---|\n| Nov–Dec 2030 | {n} |", 3),
+    ("| Period | Workouts |\n|---|---|\n| Nov 2030 – 2031-01-14 | **{n}** |", 4),
+    ("| Period | Best |\n|---|---|\n| 2031-01-14 → 03-04 ({n} workouts) | 47.5 kg |", 6),
+]
+
+
+@pytest.mark.parametrize("template, right", COUNTS)
+def test_workout_count_must_match_the_rows_of_the_stated_period(template, right):
+    assert _check(template.format(n=right), LOG, **ASK)["ok"]
+    wrong = _check(template.format(n=right + 1), LOG, **ASK)
+    assert not wrong["ok"]
+    assert wrong["count_errors"] == [right + 1]
+
+
+def test_wrong_count_fails_even_when_the_value_exists_in_another_field():
+    # Five workouts in the period; the rows also carry best_reps == 6.
+    answer = "2031-01-21 → 2031-03-04 ({n} workouts): 47.5 kg × 6."
+    assert _check(answer.format(n=5), LOG, **ASK)["ok"]
+    result = _check(answer.format(n=6), LOG, **ASK)
+    assert not result["ok"]
+    assert result["count_errors"] == [6]
+
+
+@pytest.mark.parametrize("answer", [
+    "6 workouts at 47.5 kg.",  # no period
+    "Of the 6 workouts from 2031-01-14 to 2031-02-18, all were hard.",
+    "6 workouts from 2031-01-14 to 2031-02-18 at 47.5 kg.",  # a condition, not the whole period
+    "At least 6 workouts from 2031-01-14 to 2031-02-18.",
+    "6 workouts between Jan 14 and some later day.",
+    "6 cardio sessions from 2031-01-14 to 2031-02-18.",
+    "6 workouts from 2028-01-14 to 2028-02-18.",  # not covered by the call
+])
+def test_unreadable_period_gives_no_verdict(answer):
+    result = _check(answer, LOG, **ASK)
+    assert result["count_errors"] == []
+    assert 6.0 not in result["invented_numbers"]  # six reps are returned: same verdict as before
+
+
+def test_truncated_rows_do_not_support_a_verdict():
+    calls = [_summary("2031-01-01", SUNDAY, ["2031-02-25", "2031-03-04"], truncated=True)]
+    assert _check("From 2031-02-24 to 2031-03-09 you did 5 workouts.", calls)["count_errors"] == []
+
+
+def test_two_calls_cover_one_period_and_repeated_rows_count_once():
+    calls = [_summary(BEFORE, BEFORE_SUNDAY, ["2031-02-25", "2031-02-27"]),
+             _summary(WEEK, SUNDAY, ["2031-03-04", "2031-03-06"]),
+             _summary(BEFORE, SUNDAY, ["2031-02-25", "2031-02-27", "2031-03-04", "2031-03-06"])]
+    assert _check("From 2031-02-24 to 2031-03-09: 4 workouts.", calls)["ok"]
+    assert _check("From 2031-02-24 to 2031-03-09: 8 workouts.", calls)["count_errors"] == [8]
+
+
+def test_empty_cardio_beside_strength_workouts_is_not_a_count_error():
+    calls = [*NO_CARDIO, _summary(WEEK, SUNDAY, ["2031-03-04", "2031-03-07"])]
+    answer = "For the week of 2031-03-03 to 2031-03-09 the cardio list shows 0 sessions."
+    assert _check(answer, calls, week_start=WEEK)["ok"]
+
+
+def test_plan_counts_in_a_restriction_answer_are_not_a_history():
+    result = _check("From 2031-03-03 to 2031-03-09: 4 workouts.", [_summary(WEEK, SUNDAY, ["2031-03-04"])],
+                    kind="restriction", week_start=WEEK)
+    assert result["ok"]
+
+
+MANY = {f"Lift {letter}": (3.0, 935.0) for letter in "ABCDEFG"}
+
+
+def test_exercise_count_matches_the_rows_of_the_stated_period():
+    calls = [_totals(BEFORE, BEFORE_SUNDAY, dict(list(MANY.items())[:4])), _totals(WEEK, SUNDAY, MANY)]
+    assert _check("That week had 7 exercises.", calls, week_start=WEEK)["ok"]
+    assert _check("From 2031-02-24 to 2031-03-02 you did 4 exercises.", calls, week_start=WEEK)["ok"]
+    assert not _check("From 2031-02-24 to 2031-03-02 you did 7 exercises.", calls, week_start=WEEK)["ok"]
+    assert not _check("That week had 8 exercises.", calls, week_start=WEEK)["ok"]
+    # Three is a returned set count, so only the rows can tell that it is not the exercise count.
+    assert _check("From 2031-02-24 to 2031-03-02 you did 3 exercises.", calls)["count_errors"] == [3]
+    assert not _check("That week you lifted 7 kg.", calls, week_start=WEEK)["ok"]
+    cut = [_totals(WEEK, SUNDAY, MANY, truncated=True)]
+    assert not _check("That week had 7 exercises.", cut, week_start=WEEK)["ok"]
+
+
+# --- 7. The change of one exercise between the two weeks ----------------------
+
+OTHER = "Row (Cable)"
+WEEKS = [
+    _totals(BEFORE, BEFORE_SUNDAY, {LIFT: (8.0, 1210.0), OTHER: (4.0, 2075.0)}),
+    _totals(WEEK, SUNDAY, {LIFT: (15.0, 1357.0), OTHER: (4.0, 1846.0)}),
+]
+PAIR = {"week_start": WEEK, "compare_week_start": BEFORE}
+
+
+@pytest.mark.parametrize("answer", [
+    f"- {LIFT}: 1,210 → 1,357 (+147)\n- {OTHER}: 2,075 → 1,846 (−229)",
+    f"Up: {LIFT} by 147 kg. Down: {OTHER} by 229 kg.",
+    f"| {LIFT} | +147 |\n| {OTHER} | −229 |",
+    f"{LIFT} went up by 7 sets.",
+    "Row fell by 229 kg.",
+])
+def test_change_of_the_same_exercise_and_metric_is_accepted(answer):
+    result = _check(answer, WEEKS, **PAIR)
+    assert result["ok"], result["invented_numbers"]
+
+
+@pytest.mark.parametrize("answer", [
+    f"{LIFT} by 229 kg, {OTHER} by 147 kg.",  # swapped
+    f"{LIFT} went up by 147 sets.",  # the tonnage change as sets
+    f"{LIFT} went up by 7 kg.",  # the set change as kg
+    f"{LIFT} is 489 kg below {OTHER}.",  # a gap between two exercises
+    "One lift went up by 147 kg.",  # no exercise named
+    f"{LIFT} was steady. Volume rose 147 kg.",  # another sentence
+])
+def test_any_other_difference_still_fails(answer):
+    assert not _check(answer, WEEKS, **PAIR)["ok"]
+
+
+def test_change_needs_the_two_scenario_weeks():
+    assert not _check(f"{LIFT} went up by 147 kg.", WEEKS, week_start=WEEK)["ok"]
+
+
+# --- 9. The note of a topic, and its citation ---------------------------------
+
+ROOT = "notes://methodology/07-Handbook/"
+RIGHT, DELOAD, SLEEP = ROOT + "Guia%20da%20progress%C3%A3o%20de%20carga.md", ROOT + "Semana%20de%20deload.md", ROOT + "Sono.md"
+NOTES = [
+    {"uri": DELOAD, "text": "Deload, deload e deload. Progression pauses in a deload. Download the sheet."},
+    {"uri": RIGHT, "text": "Suba quando fechar a faixa."},
+    {"uri": SLEEP, "text": "Durma bem."},
+]
+RULE = next(row for row in load_scenarios(LIVE) if row["id"] == "progression_rule")
+
+
+def test_topic_resolves_to_the_note_whose_name_covers_it():
+    assert resolve_resources(RULE, NOTES) == [RIGHT]
+    english = [{"uri": ROOT + "load-progression.md", "text": ""}, NOTES[0], NOTES[2]]
+    assert resolve_resources(RULE, english) == [ROOT + "load-progression.md"]
+
+
+def test_topic_without_any_related_note_stops_instead_of_accepting_all():
+    with pytest.raises(SystemExit) as error:
+        resolve_resources(RULE, [NOTES[2]])
+    assert "Sono" not in str(error.value)
+
+
+def _rule_trace(answer: str, read: list[str], stored: str) -> dict:
+    texts = {note["uri"]: note["text"] for note in NOTES}
+    return {"scenario_id": "progression_rule", "repetition": 1, "question": RULE["question"],
+            "final_answer": answer, "tool_calls": [], "resources_read": read,
+            "resource_texts": {uri: texts[uri] for uri in read},
+            "scenario": {"expected_resources": [stored]}}
+
+
+@pytest.mark.parametrize("answer", [
+    "Set by `07-Handbook/Guia da progressão de carga.md`.",
+    "Set by **Guia da progressao de carga**.",
+])
+@pytest.mark.parametrize("stored", [RIGHT, DELOAD])
+def test_citing_the_note_by_its_file_name_passes_even_with_an_old_wrong_target(answer, stored):
+    trace = _rule_trace(answer, [RIGHT], stored)
+    assert check_citation(trace, bind_scenario(RULE, trace))["ok"]
+
+
+@pytest.mark.parametrize("answer, read", [
+    ("Set by `07-Handbook/Sono.md`.", [RIGHT, SLEEP]),
+    ("Set by `07-Handbook/Sono.md`.", [SLEEP]),
+    ("Set by `07-Handbook/Semana de deload.md`.", [RIGHT, DELOAD]),
+    ("Set by `07-Handbook/Guia da progressão de carga.md`.", [SLEEP]),  # named, never read
+    ("O guia da progressão de carga segue a faixa.", [RIGHT]),  # prose, not a reference
+])
+def test_citing_an_unrelated_or_unread_note_fails(answer, read):
+    trace = _rule_trace(answer, read, RIGHT)
+    assert not check_citation(trace, bind_scenario(RULE, trace))["ok"]
+
+
+# --- Diagnosis and rescore ----------------------------------------------------
+
+def test_diagnosis_names_the_wrong_count_without_a_digit(tmp_path):
+    for repetition, count in ((1, 5), (2, 5), (3, 6)):
+        trace = {"scenario_id": "frequent_exercise_progression", "repetition": repetition,
+                 "question": ASK["question"], "tool_calls": LOG, "resources_read": [],
+                 "views": ["v_exercise_progression"], "reference": {"note_numbers": []},
+                 "scenario": {"exercise_name": LIFT},
+                 "final_answer": f"{LIFT}: 2031-01-21 → 2031-03-04 ({count} workouts), 47.5 kg × 6."}
+        (tmp_path / f"frequent_exercise_progression_rep{repetition}.json").write_text(
+            json.dumps(trace), encoding="utf-8")
+    report = diagnose_directory(tmp_path)
+    assert "repetition two: no failing rule" in report
+    assert ("repetition three: motivo: count does not match the returned rows "
+            "of the stated period, one") in report
+    card = rescore_directory(tmp_path).read_text(encoding="utf-8")
+    assert "| frequent_exercise_progression | pass | pass | pass | fail |" in card

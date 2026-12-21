@@ -35,6 +35,19 @@ routine and the mesocycle week. Rejudge uses the stored state. A trace without
 it is judged with the note only, and `--diagnose` marks it as `cycle_state
 ausente`. The state stays out of the scorecard and the diagnosis.
 
+## Revision 2026-12-21 (checker calibration)
+
+Decision 2 says which numbers the no-invention checker accepts. The set of
+returned values stays, and the text around a number is now read first
+(`eval/checkers/answer_claims.py`): a workout or exercise count is checked
+against the rows of the period the answer states, zero needs an empty list, and
+the change of one exercise between the two weeks is accepted for that exercise
+and metric only. A count that contradicts its rows fails even when the value
+exists in another field. A whole date without a source now fails in data and
+rule scenarios too. In decision 3, a role with a topic picks the note by whole
+words, its name first, and a live run stops when no note matches. The accepted
+forms are in the [eval README](../../eval/README.md).
+
 ## Amendment 1 (2026-12-18): accepted
 
 Status: accepted 2026-12-21. Changes decision 2 (how the server is reached), the tool names in decision 1 and the tools behind three scenarios of decision 3. Decisions 4 and 5 and the revision of 2026-12-08 stay as they are.
