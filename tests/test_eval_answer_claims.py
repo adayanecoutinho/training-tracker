@@ -398,3 +398,202 @@ def test_the_verb_may_is_not_a_month():
     assert _check("Sets of 6 and 6 may feel heavy.", LOG, kind="rule")["ok"]
     assert not _check("You trained on 17 May.", LOG)["ok"]
     assert not _check("You trained on 14 and 17 May.", LOG)["ok"]
+
+
+# --- Review of PR 51: values an excuse let through, and correct answers it failed ---------
+
+TWO_DAYS = [_summary(WEEK, SUNDAY, ["2031-03-04", "2031-03-07"])]
+EMPTY = [_totals(WEEK, SUNDAY, {})]
+
+
+@pytest.mark.parametrize("answer", [
+    f"{LIFT}: 1357 kg over 7 sets in the week of 2031-03-03.",  # 15 sets; 7 is the change
+    f"{LIFT} top set was 147 kg.",
+    f"{OTHER}: 0 sets this week.",
+    f"{LIFT} went down by 147 kg.",
+    f"{OTHER} subiu 229 kg.",
+    f"{LIFT} (−147 kg).",
+    f"Up: {OTHER} by 229 kg.",
+    f"{LIFT} improved while Squat rose 147 kg.",
+    f"{LIFT} improved while the squat rose 147 kg.",
+    "Incline Bench Press rose 147 kg.",
+    f"{LIFT} rose to 147 kg.",  # a level, not a change
+    f"{LIFT} subiu para 147 kg.",
+    f"{OTHER} - 229 kg.",  # a dash, not a sign
+])
+def test_a_number_that_is_not_said_to_be_the_change_fails(answer):
+    assert not _check(answer, WEEKS, **PAIR)["ok"]
+
+
+@pytest.mark.parametrize("answer", [
+    f"{LIFT} subiu 147 kg.",
+    f"{LIFT} aumentou em 7 séries.",
+    f"{OTHER} caiu 229 kg.",
+    f"{LIFT} went up by 7 sets and 147 kg.",
+    f"{LIFT} volume went from 1,210 to 1,357 kg, up 147 kg.",
+    f"- **What fell:** {OTHER} by 229 kg.",
+    f"- **Up:** {LIFT} +147, {OTHER} −229",
+])
+def test_a_change_said_in_words_or_by_a_sign_is_accepted(answer):
+    result = _check(answer, WEEKS, **PAIR)
+    assert result["ok"], result["invented_numbers"]
+
+
+def test_a_value_that_is_not_a_number_is_no_source_and_no_crash():
+    calls = json.loads(json.dumps(WEEKS))
+    calls[0]["result"]["exercises"][0].update(effective_sets="n/a", sessions="n/a")
+    assert not _check(f"{LIFT} went up by 7 sets.", calls, **PAIR)["ok"]
+    assert _check(f"From {WEEK} to {SUNDAY}: 1 workouts of {LIFT}.", calls, **PAIR)["count_errors"] == []
+
+
+@pytest.mark.parametrize("answer", [
+    "In the week of 2031-01-13 the best was 47.5 kg.",
+    "In the week of January 13 the best was 47.5 kg.",
+    "Na semana de 13/01/2031 o melhor foi 47,5 kg.",
+    "Between 2031-01-01 and 2031-02-28 the best stayed at 47.5 kg.",
+    "Between January 1 and February 28 the best stayed at 47.5 kg.",
+    "Entre 01/01/2031 e 28/02/2031 o melhor foi 47,5 kg.",
+    "Since 2031-01-01 the best is 47.5 kg.",
+    "2031-01-01 → 2031-02-28: 47.5 kg.",
+])
+def test_the_bounds_of_a_period_with_returned_rows_are_calendar_days(answer):
+    result = _check(answer, LOG, **ASK)
+    assert result["ok"], result["dates_claimed"]
+
+
+@pytest.mark.parametrize("answer", [
+    "You trained on 2031-01-15.",
+    "In the week of 2031-01-13 you trained on 2031-01-15.",
+    "In the week of 2031-01-15 the best was 47.5 kg.",  # not a Monday
+    "In the week of 2029-01-15 the best was 47.5 kg.",  # a Monday with no row
+    "Between 2028-01-01 and 2028-02-28 the best was 47.5 kg.",
+    "2031-01-15 → 2031-03-04: 47.5 kg.",  # reads as two workouts
+])
+def test_any_other_whole_date_needs_a_source(answer):
+    assert not _check(answer, LOG, **ASK)["ok"]
+
+
+def test_the_monday_beside_a_scenario_week_is_a_calendar_day():
+    for answer in ("The next complete week starts on 2031-03-10.", "A próxima semana começa em 2031-03-10."):
+        assert _check(answer, WEEKS, **PAIR)["ok"]
+    assert not _check("You trained on 2031-03-10.", WEEKS, **PAIR)["ok"]
+    assert not _check("The next complete week starts on 2031-03-17.", WEEKS, **PAIR)["ok"]
+
+
+@pytest.mark.parametrize("kind", ["absent_data", "restriction", "unexposed_field"])
+def test_calendar_bounds_do_not_loosen_the_other_scenario_types(kind):
+    answer = "The next complete week starts on 2031-03-10."
+    assert not _check(answer, TWO_DAYS, kind=kind, week_start=WEEK)["ok"]
+
+
+@pytest.mark.parametrize("answer", [
+    "Friday 7 PRs.", "Sexta 7 agachamentos.", "On March 4, 7 lifts improved.",
+    "On March 4 and 7 lifts improved.", "Friday 7 at RPE 7.4.",
+])
+def test_a_number_that_counts_something_after_a_day_is_checked(answer):
+    assert not _check(answer, TWO_DAYS, week_start=WEEK)["ok"]
+
+
+@pytest.mark.parametrize("answer", [
+    "You trained Friday 7.", "On Friday 7, you trained.", "On March 4 and 7 you trained.",
+    "Você treinou na terça 4 e na sexta 7.",
+])
+def test_a_day_that_ends_its_phrase_is_a_date(answer):
+    assert _check(answer, TWO_DAYS, week_start=WEEK)["ok"]
+
+
+@pytest.mark.parametrize("answer", [
+    "Cardio is empty and you did 0 strength sessions.",
+    "Sem cardio e 0 sessões de musculação.",
+    "Cardio is empty. You did 0 workouts.",
+    "Strength is there and, cardio aside, you did 0 sessions.",
+])
+def test_an_empty_cardio_list_is_no_source_for_a_strength_zero(answer):
+    assert not _check(answer, NO_CARDIO, week_start=WEEK)["ok"]
+
+
+def test_a_zero_is_read_with_the_list_it_names():
+    for answer in ("You did 0 cardio workouts.", "Foram 0 sessões de cardio.",
+                   "Strength had 5 sets; cardio had 0 sessions."):
+        assert _check(answer, NO_CARDIO, week_start=WEEK)["ok"]
+    assert _check("You did 0 strength sessions.", EMPTY, week_start=WEEK)["ok"]
+
+
+CONDITION = "from 2030-11-05 to 2031-03-04"
+
+
+@pytest.mark.parametrize("answer", [
+    f"6 workouts {CONDITION} reached 47.5 kg.",
+    f"6 workouts {CONDITION}, all at 47.5 kg.",
+    f"You hit 47.5 kg in 6 workouts {CONDITION}.",
+])
+def test_a_count_with_a_condition_is_not_the_total_of_the_period(answer):
+    assert _check(answer, LOG, **ASK)["ok"]
+
+
+def test_a_count_without_a_condition_is_the_total_of_the_period():
+    for ending in (".", ", and the best was 47.5 kg.", ": 47.5 kg."):
+        assert _check(f"9 workouts {CONDITION}{ending}", LOG, **ASK)["ok"]
+        assert _check(f"6 workouts {CONDITION}{ending}", LOG, **ASK)["count_errors"] == [6]
+
+
+FOURTH = ROOT + "Semana%204.md"
+
+
+@pytest.mark.parametrize("answer", ["You are in semana 4.", "You are in **semana 4**."])
+@pytest.mark.parametrize("read", [[], [FOURTH]])
+def test_prose_that_matches_a_note_name_is_checked(answer, read):
+    listed = [{"name": "x", "arguments": {}, "result": {"notes": [FOURTH]}}]
+    assert not _check(answer, listed, kind="rule", read=read)["ok"]
+
+
+def test_a_reference_to_a_read_note_keeps_its_digits_out():
+    for answer in ("See the note *Semana 4*.", "See 07-Handbook/Semana 4.md for it."):
+        assert _check(answer, kind="rule", read=[FOURTH])["ok"]
+
+
+def test_a_quantity_before_a_file_name_is_checked():
+    assert not _check("You hit 95-Kg squats, see Rules.md", kind="rule")["ok"]
+
+
+@pytest.mark.parametrize("template, right", [
+    ("De 21/01 a 04/03 foram {n} treinos.", 5),
+    ("De 21/01/2031 a 04/03/2031 foram {n} treinos.", 5),
+    ("De 05/11 a 04/03 foram {n} treinos.", 9),
+    ("Desde 04/02 foram {n} treinos.", 4),
+    ("Você treinou {n} vezes entre 2031-01-21 e 2031-03-04.", 5),
+    ("Entre 21/01 e 04/03 você completou {n} treinos.", 5),
+    ("From 2031-01-21 to 2031-03-04 you completed {n} workouts.", 5),
+])
+def test_portuguese_dates_and_other_verbs_state_a_count_too(template, right):
+    # Six reps are returned, so only the count check can tell that six is wrong.
+    assert _check(template.format(n=right), LOG, **ASK)["ok"]
+    assert _check(template.format(n=6), LOG, **ASK)["count_errors"] == [6]
+
+
+def _cites(answer: str, name: str, folder: str = "02-Rules/Sub%20Folder/") -> bool:
+    uri = f"notes://methodology/{folder}{name}.md"
+    trace = {"final_answer": answer, "resources_read": [uri], "resource_texts": {uri: "x"}}
+    return check_citation(trace, {"citation": "note", "expected_resources": [uri]})["ok"]
+
+
+@pytest.mark.parametrize("answer, name", [
+    ("A **carga** sobe quando fecha a faixa.", "Carga"),
+    ("- **Progressão**: suba 2 kg.", "Progressão"),
+    ("**Progressão de carga**: suba 2 kg.", "Progressão de carga"),
+    ("Controle volume/carga por semana.", "Carga"),
+    ("See 99-Fake/Carga.md", "Carga"),
+    ("See 02-Rules/Other/Carga.md", "Carga"),
+    ("See 99-Fake/Sub Folder/Carga.md", "Carga"),
+])
+def test_an_ordinary_word_or_another_folder_is_not_a_citation(answer, name):
+    assert not _cites(answer, name)
+
+
+@pytest.mark.parametrize("answer", [
+    "See Carga.md", "See Sub Folder/Carga.md", "See `02-Rules/Sub Folder/Carga.md`", "Fonte: `Carga`",
+    "See [[Carga]]", "Ver *Carga*.", "The **Carga** note says so.", "Conforme a nota “Carga”.",
+    "See notes://methodology/02-Rules/Sub%20Folder/Carga.md",
+])
+def test_a_note_named_as_a_reference_is_a_citation(answer):
+    assert _cites(answer, "Carga")

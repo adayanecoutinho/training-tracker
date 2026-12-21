@@ -21,11 +21,9 @@ from __future__ import annotations
 import calendar
 import json
 import re
-import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from urllib.parse import unquote
 
 from .no_invention import (
     _ECHO_MONTHS,
@@ -33,8 +31,12 @@ from .no_invention import (
     _MONTHS,
     _close,
     _normalize_dashes,
+    _numeric,
     _parse_grouped,
 )
+from .note_refs import fold_same_length as _fold_same_length
+from .note_refs import note_references
+from .tools_resources import note_uris_from_trace
 
 
 @dataclass
@@ -43,17 +45,20 @@ class AnswerClaims:
 
     text: str
     count_errors: list[float] = field(default_factory=list)
-    unsourced_dates: list[str] = field(default_factory=list)
+    unsourced: list[tuple[int, str]] = field(default_factory=list)
+    calendar: list[tuple[int, int]] = field(default_factory=list)
 
+    @property
+    def unsourced_dates(self) -> list[str]:
+        return [token for _at, token in self.unsourced]
 
-def _fold_same_length(text: str) -> str:
-    """Lower case without accents, one character for each character."""
-    out = []
-    for char in text:
-        base = unicodedata.normalize("NFKD", char)[:1] or char
-        low = base.lower()
-        out.append(low if len(low) == 1 else base)
-    return "".join(out)
+    def without_calendar(self) -> tuple[str, list[str]]:
+        """The text and the unsourced dates outside the calendar bounds the answer states."""
+        chars = list(self.text)
+        for start, end in self.calendar:
+            _blank(chars, start, end)
+        return "".join(chars), [token for at, token in self.unsourced
+                                if not any(start <= at < end for start, end in self.calendar)]
 
 
 def _blank(chars: list[str], start: int, end: int, digits_only: bool = False) -> None:
@@ -88,26 +93,8 @@ def _blank_list_markers(text: str, chars: list[str]) -> None:
 
 _BACKTICK = re.compile(r"`([^`\n]{2,200})`")
 _MD_TOKEN = re.compile(r"[^\s`\"“”*()\[\]|]+\.md\b")
-_MD_PATH = re.compile(r"(?<![\w.,])\d{1,3}[-_](?=[A-ZÀ-Ý])[^\n`\"“”*|]{0,120}?\.md\b")
 _FOLDER_PREFIX = re.compile(r"(?:(?<=/)|(?<![\w.,/\-]))\d{1,3}(?=[-_][A-ZÀ-Ý])")
 _ZERO_PREFIX = re.compile(r"(?<![\w.,\-])0\d(?=[-_][A-ZÀ-Ý])")
-_NOTE_URI = re.compile(r"notes://[^\s\"'<>\\]+")
-
-
-def _note_names(trace: dict) -> set[str]:
-    """Folder and file names with a digit, from the note URIs of the conversation."""
-    uris = {str(uri) for uri in trace.get("resources_read") or []}
-    uris.update(str(uri) for uri in (trace.get("resource_texts") or {}))
-    for call in trace.get("tool_calls") or []:
-        dumped = json.dumps(call.get("result"), ensure_ascii=False, default=str)
-        uris.update(_NOTE_URI.findall(dumped))
-    names = set()
-    for uri in uris:
-        for segment in unquote(uri.split("://", 1)[-1]).split("/"):
-            name = _fold_same_length(re.sub(r"\.md$", "", segment, flags=re.I)).strip()
-            if len(name) >= 6 and re.search(r"\d", name) and re.search(r"[a-z]{3}", name):
-                names.add(name)
-    return names
 
 
 def _blank_note_paths(text: str, chars: list[str], trace: dict) -> None:
@@ -121,15 +108,11 @@ def _blank_note_paths(text: str, chars: list[str], trace: dict) -> None:
                 _blank(chars, prefix.start(), prefix.end())
     for match in _MD_TOKEN.finditer(text):
         _blank(chars, match.start(), match.end(), digits_only=True)
-    for match in _MD_PATH.finditer(text):
-        for prefix in _FOLDER_PREFIX.finditer(text, match.start(), match.end()):
-            _blank(chars, prefix.start(), prefix.end())
     for match in _ZERO_PREFIX.finditer(text):
         _blank(chars, match.start(), match.end())
-    folded = _fold_same_length(text)
-    for name in _note_names(trace):
-        for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", folded):
-            _blank(chars, match.start(), match.end(), digits_only=True)
+    for uri in note_uris_from_trace(trace):
+        for start, end in note_references(text, uri):
+            _blank(chars, start, end, digits_only=True)
 
 
 _QUANTITY = (
@@ -163,6 +146,11 @@ _MEASURE_AFTER = re.compile(
 )
 _MEASURE_BEFORE = re.compile(r"(?:[×~≈]|\bx|\brpe|\breps?|\bsets?|\bs[ée]ries)\s*[*_`]*$", re.I)
 _DAY_TAIL = r"(?!\w|[\-/:]\d|[.,]\d)"
+# What may follow a day. Any other word can be what the number counts ("Friday 7 PRs").
+_DAY_ENDS = re.compile(
+    r"[*_`]*(?:\s*(?:$|[.,;:!?)(\]|→–—\n])|\s+(?:and|or|e|ou|is|are|was|were|had|has|to|through|a|at[ée]|"
+    r"you|voc[êe]|the|there|foi|foram|houve|teve)\b)", re.I,
+)
 _WEEKDAYS = {
     "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5,
     "sunday": 6, "mon": 0, "tue": 1, "tues": 1, "wed": 2, "thu": 3, "thur": 3, "thurs": 3,
@@ -181,6 +169,16 @@ _MONTH_FIRST = re.compile(rf"\b({_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?!\d)"
 _NEXT_DAY = re.compile(
     rf"(?:({_AND})|\s*,\s*)(\d{{1,2}})(?:st|nd|rd|th)?{_DAY_TAIL}(?!\s+(?:de\s+)?(?:{_MONTHS})\b)", re.I,
 )
+
+
+def _day_ends(text: str, end: int) -> bool:
+    """The number that ends here is a day. In "4 and 7 lifts" neither number is."""
+    joined = _NEXT_DAY.match(text, end)
+    if joined and joined.group(1):
+        return _day_ends(text, joined.end())
+    return bool(_DAY_ENDS.match(text, end))
+
+
 _DAYS_THEN_MONTH = re.compile(
     rf"(?<![\d.,/\-])((?:\d{{1,2}}(?:{_AND}|\s*,\s*))+)\d{{1,2}}(?:\s+de)?\s+({_MONTHS})\b", re.I,
 )
@@ -195,35 +193,35 @@ def _valid_month_day(month: int, day: int) -> bool:
     return 1 <= month <= 12 and 1 <= day <= calendar.monthrange(2000, month)[1]
 
 
-def _blank_partial_dates(text: str, chars: list[str], known: list[date]) -> list[str]:
-    """Blank dates written in part. Return the ones no known day supports."""
+def _blank_partial_dates(text: str, chars: list[str], known: list[date]) -> list[tuple[int, str]]:
+    """Blank dates written in part. Return position and text of the ones no known day supports."""
     days = {(day.month, day.day) for day in known}
-    missing: list[str] = []
+    missing: list[tuple[int, str]] = []
 
     def settle(start: int, end: int, month: int, day: int, certain: bool) -> None:
         if (month, day) in days:
             _blank(chars, start, end)
         elif certain:
             _blank(chars, start, end)
-            missing.append(f"{day}/{month:02d}")
+            missing.append((start, f"{day}/{month:02d}"))
 
     # "Weekday 9": the day and the weekday must be the same known date.
     for match in _WEEKDAY_DAY.finditer(text):
-        if _MEASURE_AFTER.match(text, match.end()):
+        if not _day_ends(text, match.end()):
             continue
         weekday, number = _WEEKDAYS[match.group(1).lower()], int(match.group(2))
         if not 1 <= number <= 31:
             continue
         _blank(chars, match.start(2), match.end(2))
         if not any(day.day == number and day.weekday() == weekday and day.year != 2000 for day in known):
-            missing.append(match.group(0))
+            missing.append((match.start(), match.group(0)))
 
     # "Month 4, 9 and 12": each day on its own.
     for first in _MONTH_FIRST.finditer(text):
         month = _MONTH_NUMBER[first.group(1).lower()]
         found = []
         cursor = first.end()
-        while (item := _NEXT_DAY.match(text, cursor)) and not _MEASURE_AFTER.match(text, item.end()):
+        while (item := _NEXT_DAY.match(text, cursor)) and _day_ends(text, item.end()):
             found.append(item)
             cursor = item.end()
         last_and = max((i for i, item in enumerate(found) if item.group(1)), default=-1)
@@ -282,7 +280,7 @@ def _blank_partial_dates(text: str, chars: list[str], known: list[date]) -> list
             continue
         _blank(chars, item["match"].start(), item["match"].end())
         if not item["sourced"]:
-            missing.append(f"{item['day']}/{item['month']:02d}")
+            missing.append((item["match"].start(), f"{item['day']}/{item['month']:02d}"))
     return missing
 
 
@@ -300,8 +298,9 @@ _POINTS = (
     ("md", re.compile(rf"({_P_MONTH})\.?\s+(\d{{1,2}})(?![\d.,]\d|\d)", re.I)),
     ("m", re.compile(rf"({_P_MONTH})\b\.?", re.I)),
     ("pair", re.compile(r"(\d{2})-(\d{2})(?![\-\d])")),
+    ("slash", re.compile(rf"(\d{{1,2}})/(\d{{1,2}})(?:/({_YEAR}))?(?![\d/])")),
 )
-_POINT_START = re.compile(rf"(?<![\w\-/.,])(?=\d{{4}}-\d{{2}}|\d{{2}}-\d{{2}}|\d{{1,2}}\s+(?:de\s+)?(?:{_P_MONTH})\b|(?:{_P_MONTH})\b)", re.I)
+_POINT_START = re.compile(rf"(?<![\w\-/.,])(?=\d{{4}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}|\d{{2}}-\d{{2}}|\d{{1,2}}\s+(?:de\s+)?(?:{_P_MONTH})\b|(?:{_P_MONTH})\b)", re.I)
 _RANGE_SEP = re.compile(r"[*_`]*(?:\s*(?:→|->|–|—)\s*|\s+-\s+|\s+(?:to|through|until|a|at[ée])\s+)[*_`]*", re.I)
 _BETWEEN_SEP = re.compile(r"\s+(?:and|e)\s+", re.I)
 _TIGHT_SEP = re.compile(r"-")
@@ -309,7 +308,8 @@ _LAST_DAY = re.compile(rf"(\d{{1,2}})(?![\d\-/])(?:,?\s+({_YEAR})\b)?")
 _WEEKDAY_PREFIX = re.compile(rf"(?:{_WEEKDAY})(?:-feira)?\.?,?\s+", re.I)
 _PREFIX = re.compile(
     r"(?:(?P<since>\b(?:since|desde)(?:\s+o\s+dia)?)|(?P<between>\b(?:between|entre))|"
-    r"(?P<week>\b(?:week|semana)(?:\s+(?:of|de|do|starting|beginning|iniciada|que\s+come[çc]a))"
+    r"(?P<week>\b(?:week|semana)(?:\s+(?:complet[ao]|seguinte))?"
+    r"(?:\s+(?:of|de|do|(?:que\s+)?(?:start(?:s|ed|ing)|beg[ia]n(?:s|ning)?|iniciada|come[çc]a|come[çc]ou)))"
     r"(?:\s+(?:on|em|no|dia))*)|"
     r"\b(?:from|in|during|de|em|durante))\s+[*_`]*$",
     re.I,
@@ -322,6 +322,7 @@ class Period:
     end: int
     first: date
     last: date | None  # None: open, up to the newest record
+    kind: str = "span"  # "span", "week", or "range" when both days are written after "from", "between"...
 
 
 def _point(text: str, position: int):
@@ -339,6 +340,9 @@ def _point(text: str, position: int):
             month, day, year = _P_MONTHS[groups[0].lower()], int(groups[1]), int(groups[2])
         elif kind == "dmy":
             day, month = int(groups[0]), _P_MONTHS[groups[1].lower()]
+            year = int(groups[2]) if groups[2] else None
+        elif kind == "slash":
+            day, month = int(groups[0]), int(groups[1])
             year = int(groups[2]) if groups[2] else None
         elif kind == "my":
             month, year = _P_MONTHS[groups[0].lower()], int(groups[1])
@@ -363,11 +367,28 @@ def _edge(year: int, month: int, day: int | None, last: bool) -> date | None:
         return None
 
 
-def stated_periods(text: str, years: set[int]) -> list[Period]:
+def _year_of(month: int, day: int | None, month2: int, day2: int | None, days: set[date]) -> int | None:
+    """The one year in which a range written without a year holds returned rows."""
+    wraps = (month, day or 1) > (month2, day2 or 31)
+    found = []
+    for year in sorted({item.year for item in days} | {item.year - 1 for item in days if wraps}):
+        low, high = _edge(year, month, day, False), _edge(year + wraps, month2, day2, True)
+        if low and high and any(low <= item <= high for item in days):
+            found.append(year)
+    return found[0] if len(found) == 1 else None
+
+
+def _on_calendar_edges(first: date, last: date) -> bool:
+    """From a Monday or the first of a month to a Sunday or the end of a month."""
+    return (first.weekday() == 0 or first.day == 1) and (
+        last.weekday() == 6 or (last + timedelta(days=1)).day == 1)
+
+
+def stated_periods(text: str, days: set[date]) -> list[Period]:
     """Periods written in the answer: a range, a month with a year, "since", "week of".
 
-    ``years`` are the years of the returned rows. They complete a range without a
-    year only when there is one candidate. A single day is not a period.
+    ``days`` are the days of the returned rows. They complete a period without a
+    year only when it fits them in one year. A single day is not a period.
     """
     found: list[Period] = []
     cursor = 0
@@ -380,6 +401,10 @@ def stated_periods(text: str, years: set[int]) -> list[Period]:
         kind, year, month, day, end = first
         prefix = _PREFIX.search(text[max(0, position - 48):position])
         start = position - (len(text[max(0, position - 48):position]) - prefix.start()) if prefix else position
+        if kind == "slash" and not prefix:  # "2/6" alone is a fraction
+            cursor = end
+            continue
+        name = "span"
         separators = [_RANGE_SEP]
         if prefix and prefix.group("between"):
             separators.append(_BETWEEN_SEP)
@@ -396,7 +421,7 @@ def stated_periods(text: str, years: set[int]) -> list[Period]:
             second = _point(text, after)
             if second is None and kind in ("md", "mdy"):
                 tail = _LAST_DAY.match(text, after)
-                if tail and _valid_month_day(month, int(tail.group(1))) and not _MEASURE_AFTER.match(text, tail.end()):
+                if tail and _valid_month_day(month, int(tail.group(1))) and _day_ends(text, tail.end()):
                     second = ("md", int(tail.group(2)) if tail.group(2) else None, month,
                               int(tail.group(1)), tail.end())
             if second:
@@ -405,27 +430,52 @@ def stated_periods(text: str, years: set[int]) -> list[Period]:
         if second:
             _kind, year2, month2, day2, end = second
             wraps = (month, day or 1) > (month2, day2 or 31)
+            inferred = year is None or year2 is None
             if year is None and year2 is None:
-                if len(years) != 1 or wraps:
+                year = _year_of(month, day, month2, day2, days)
+                if year is None:
                     continue
-                year = year2 = next(iter(years))
+                year2 = year + 1 if wraps else year
             elif year is None:
                 year = year2 - 1 if wraps else year2
             elif year2 is None:
                 year2 = year + 1 if wraps else year
             low, high = _edge(year, month, day, False), _edge(year2, month2, day2, True)
-        elif prefix and prefix.group("since") and year is not None:
-            low, high = _edge(year, month, day, False), None
-        elif prefix and prefix.group("week") and year is not None and day is not None:
-            low = _edge(year, month, day, False)
-            high = low + timedelta(days=6) if low else None
+            if low and high and not (wraps and inferred) and (prefix or _on_calendar_edges(low, high)):
+                name = "range"
+        elif prefix and prefix.group("since") and (year is not None or days):
+            # Without a year: the last time that day came before the newest row.
+            year = year or max(days).year - ((month, day or 1) > (max(days).month, max(days).day))
+            low, high, name = _edge(year, month, day, False), None, "range"
+        elif prefix and prefix.group("week") and day is not None:
+            year = year or _year_of(month, day, month, day, {
+                item - timedelta(days=offset) for item in days for offset in range(7)})
+            low = _edge(year, month, day, False) if year else None
+            high, name = low + timedelta(days=6) if low else None, "week"
         elif kind in ("ym", "my"):
             low, high = _edge(year, month, None, False), _edge(year, month, None, True)
         else:
             continue
         if low is None or (high is not None and high < low):
             continue
-        found.append(Period(start, end, low, high))
+        found.append(Period(start, end, low, high, name))
+    return found
+
+
+def _calendar_bounds(periods: list[Period], days: set[date], weeks: list[date]) -> list[tuple[int, int]]:
+    """Spans whose days only frame the answer: they need no record on that exact day.
+
+    The Monday of a week that holds a returned row or touches a scenario week, and
+    a range ("from", "between", "since") that holds a returned row. Everything else
+    that names a day is a claim about that day.
+    """
+    found = []
+    for period in periods:
+        holds = any(period.first <= day <= (period.last or date.max) for day in days)
+        touches = any(abs((period.first - week).days) == 7 for week in weeks)
+        if (period.kind == "range" and holds) or (
+                period.kind == "week" and period.first.weekday() == 0 and (holds or touches)):
+            found.append((period.start, period.end))
     return found
 
 
@@ -493,11 +543,12 @@ class ReturnedRows:
     def _name(self, name: str) -> None:
         self.names[_fold_same_length(name)] = _fold_same_length(name)
 
-    def years(self) -> set[int]:
+    def days(self) -> set[date]:
+        """The days of the returned rows, and the bounds of the totals."""
         groups = [*self.workouts, *(call for calls in self.progression.values() for call in calls)]
-        found = {_day(row["date"]).year for _first, _last, rows in groups for row in rows}
+        found = {_day(row["date"]) for _first, _last, rows in groups for row in rows}
         for first, last, _payload in self.totals:
-            found.update(day.year for day in (first, last) if day not in (date.min, date.max))
+            found.update(day for day in (first, last) if day not in (date.min, date.max))
         return found
 
     @staticmethod
@@ -543,7 +594,7 @@ _CARDIO = re.compile(r"cardio|strava|\brun(?:s|ning)?\b|\brides?\b|\bwalks?\b|co
 _STRENGTH = re.compile(r"strength|hevy|workout|treino|muscula|for[çc]a|exerc|\bsets?\b|s[ée]rie", re.I)
 _COUNT = re.compile(
     r"(?<![\w.,/\-–×])(?P<n>\d{1,4})[*_]{0,2}\s+(?:(?:recorded|logged|strength|training|total)\s+)?"
-    r"(?P<unit>workouts?|sessions?|treinos?|sess(?:ão|ao|ões|oes)|exercises|exerc[íi]cios)\b[*_]{0,2}"
+    r"(?P<unit>workouts?|sessions?|treinos?|sess(?:ão|ao|ões|oes)|exercises|exerc[íi]cios|times|vezes)\b[*_]{0,2}"
     r"(?:\s+(?:on\s+record|recorded|logged|registrad[oa]s|in\s+total|no\s+total|ao\s+todo)\b)?",
     re.I,
 )
@@ -559,16 +610,25 @@ _PARTIAL_BEFORE = re.compile(
     r"\bcada)\s*[*_]*$", re.I,
 )
 _STATES = (
-    r"(?:there\s+(?:were|are|was)|you\s+(?:did|had|logged|recorded|trained)|I\s+(?:found|see)|has|had|shows?|"
-    r"houve|foram|h[áa]|voc[êe]\s+(?:fez|teve|registrou)|tem|teve|mostra)"
+    r"(?:there\s+(?:were|are|was)|you(?:'ve|\s+have)?\s+(?:did|done|had|logged|recorded|trained|completed)|"
+    r"I\s+(?:found|see)|has|had|shows?|houve|foram|h[áa]|tem|mostra|"
+    r"(?:voc[êe]\s+)?(?:fez|teve|registrou|treinou|completou))"
 )
+# "6 workouts from A to B" is the total only when the sentence starts there or states
+# a count. In "47.5 kg came up in 6 workouts from A to B" it is not.
+_COUNT_OPENS = re.compile(
+    rf"(?:^|[\n|(:;,.!?>]|{_STATES}(?:\s+(?:only|just|a\s+total\s+of|apenas|s[óo]))?|\b(?:the|os|as|and|e))"
+    r"\s*(?:[-•+]\s+)?[*_`]*$", re.I)
 _BEFORE_COUNT = re.compile(
     rf"[*_`]*(?:[^\S\n]*\([^\S\n]*|[^\S\n]*:[^\S\n]*|[^\S\n]*,?[^\S\n]+{_STATES}[^\S\n]+"
     r"(?:(?:only|just|apenas|s[óo])[^\S\n]+)?)[*_`]*", re.I,
 )
-_COUNT_ENDS = re.compile(r"[^\S\n]*(?:$|[).,;:|\n])", re.M)
+# The claim ends here. Another word may be a condition ("... reached 47.5 kg"), and so may
+# a clause that qualifies the workouts, so neither gives a verdict.
+_CLAIM_ENDS = re.compile(
+    r"[*_`]*[^\S\n]*(?:$|[).;:|!?\n]|[,–—](?!\s*(?:all|each|every|at|with|com|where|that|which|que|todos|"
+    r"todas|cada|only|reaching|hitting|above|below|acima|abaixo)\b))", re.I)
 _COUNT_THEN_PERIOD = re.compile(r"[^\S\n]*[,(:]?[^\S\n]*(?:the[^\S\n]+|a[^\S\n]+)?[*_`]*")
-_QUALIFIED = re.compile(r"[*_`)]*[^\S\n]*(?:at|with|com|where|that|which|que|above|below|for|on|of)\b", re.I)
 _COUNT_HEADER = re.compile(r"(?:#|n[ºo°.]*\s+de\s+|number\s+of\s+)?\s*(workouts?|sessions?|treinos?|sess[õo]es)", re.I)
 _SUBJECT_HEADER = re.compile(r"exerc|muscle|m[úu]sculo|sport|esporte|routine|rotina|ficha|type|tipo|lift", re.I)
 
@@ -618,7 +678,7 @@ def _expected_counts(unit: str, context: str, names: list[str], period: Period,
         return [float(len(part)) for part in rows.collection("exercises", period, None)]
     sessions = unit.lower().startswith("sess")
     cardio = [
-        float(sum(float(row.get("sessions") or 0) for row in part if isinstance(row, dict)))
+        float(sum(_numeric(row.get("sessions")) or 0 for row in part if isinstance(row, dict)))
         for part in rows.collection("cardio", period, None)
     ]
     if _CARDIO.search(context):
@@ -630,7 +690,7 @@ def _expected_counts(unit: str, context: str, names: list[str], period: Period,
             for part in rows.collection("exercises", period, None):
                 counts.extend(
                     float(row["sessions"]) for row in part
-                    if isinstance(row, dict) and row.get("sessions") is not None
+                    if isinstance(row, dict) and _numeric(row.get("sessions")) is not None
                     and _fold_same_length(str(row.get("canonical_name") or "")) == name
                 )
         # The name may only sit beside the total ("2 workouts, with Lift A at ...").
@@ -693,16 +753,19 @@ def _check_counts(text: str, folded: str, chars: list[str], rows: ReturnedRows,
     for match in _COUNT.finditer(text):
         if _PARTIAL_BEFORE.search(text[max(0, match.start() - 24):match.start()]):
             continue
+        trained = re.search(r"\b(?:trained|treinou)\s+[*_`]*$", text[:match.start()], re.I)
+        if match.group("unit").lower() in ("times", "vezes") and not trained:
+            continue
         for period in periods:
             if period.start >= match.end():
                 # "9 workouts from A to B", unless a condition follows.
                 joint = _COUNT_THEN_PERIOD.fullmatch(text, match.end(), period.start)
-                if joint and not _QUALIFIED.match(text, period.end):
+                if joint and _CLAIM_ENDS.match(text, period.end) and _COUNT_OPENS.search(text[:match.start()]):
                     claims.append((match.start("n"), match.end("n"), match.group("unit"), period, False))
             elif period.end <= match.start():
                 # "A to B (9 workouts)", "A to B: 9 workouts", "A to B, there were 9 workouts".
                 if (_BEFORE_COUNT.fullmatch(text, period.end, match.start())
-                        and _COUNT_ENDS.match(text, match.end())):
+                        and _CLAIM_ENDS.match(text, match.end())):
                     claims.append((match.start("n"), match.end("n"), match.group("unit"), period, False))
     verdicts: dict[tuple[int, int], tuple[float, bool]] = {}
     for start, end, unit, period, subject in claims:
@@ -746,11 +809,35 @@ def _stated_in(text: str, position: int, periods: list[Period]) -> tuple[Period 
 
 _ZERO = re.compile(r"(?<![\w.,/\-–])0(?:[.,]0+)?(?![\w]|[.,/\-–:]\d)")
 _ZERO_UNIT = re.compile(
-    r"[*_`]*\s*(?:(?:recorded|logged|effective|total|moving|cardio|strength)\s+)*"
-    r"(km|kilomet|quil[ôo]met|activit|atividade|runs?\b|rides?\b|walks?\b|minut|min\b|hours?\b|horas?\b|sess|"
-    r"workout|treino|exerc|sets?\b|s[ée]rie|kg)", re.I,
+    r"[*_`]*\s*(?P<before>(?:(?:recorded|logged|effective|total|moving|cardio|strength)\s+)*)"
+    r"(?P<unit>km|kilomet|quil[ôo]met|activit|atividade|runs?\b|rides?\b|walks?\b|minut|min\b|hours?\b|"
+    r"horas?\b|sess|workout|treino|exerc|sets?\b|s[ée]rie|kg)\w*(?P<after>(?:\s+(?:de|of)\s+\w+)?)", re.I,
 )
 _ALWAYS_CARDIO = re.compile(r"km|kilomet|quil|activit|atividade|run|ride|walk", re.I)
+_ALWAYS_STRENGTH = re.compile(r"workout|treino|exerc|sets?\b|s[ée]rie|kg", re.I)
+# "Cardio: 0 sessions, 0 km" keeps the subject. Any other word may bring another one.
+_SAME_SUBJECT = re.compile(
+    r"\b(?:0|the|list|lista|shows?|was|were|had|has|is|foi|foram|teve|total|moving|sessions?|sess\w+|"
+    r"minut\w+|min|km|activit\w+|atividades?|and|e)\b|[\s,:;|()*_`]", re.I)
+
+
+def _zero_list(sentence: str, at: int, unit: re.Match, question: str) -> str | None:
+    """The returned list a zero is about. None when the sentence does not settle it."""
+    word = unit.group("unit")
+    bound = f"{unit.group('before')} {unit.group('after')}"
+    if _CARDIO.search(bound) or _ALWAYS_CARDIO.match(word):
+        return "cardio"
+    timed = re.match(r"min|hour|hora", word, re.I)
+    if _STRENGTH.search(bound) or _ALWAYS_STRENGTH.match(word):
+        return None if timed else "exercises"
+    cardio = list(_CARDIO.finditer(sentence, 0, at))
+    if _STRENGTH.search(sentence):
+        if cardio and not _SAME_SUBJECT.sub("", sentence[cardio[-1].end():at]):
+            return "cardio"
+        return None if timed or _CARDIO.search(sentence) else "exercises"
+    if _CARDIO.search(sentence) or _CARDIO.search(question):
+        return "cardio"
+    return None if timed else "exercises"
 
 
 def _accept_empty_zeros(text: str, chars: list[str], rows: ReturnedRows,
@@ -763,20 +850,10 @@ def _accept_empty_zeros(text: str, chars: list[str], rows: ReturnedRows,
         unit = _ZERO_UNIT.match(text, match.end())
         if unit is None and sentence.lstrip().startswith("|"):
             # "| Distance (km) | 0 |": the unit is in the row label.
-            unit = re.search(r"\b(km|minut\w*|min|sess\w*|sessions?|activit\w*|atividade\w*)\b", sentence, re.I)
-        if unit is None:
+            unit = re.search(r"(?P<before>)\b(?P<unit>km|minut|min\b|sess|activit|atividade)(?P<after>)", sentence, re.I)
+        name = _zero_list(sentence, match.start() - low, unit, question) if unit else None
+        if name is None:
             continue
-        word = unit.group(1)
-        about_cardio = bool(_ALWAYS_CARDIO.match(word)) or bool(_CARDIO.search(sentence)) or (
-            bool(_CARDIO.search(question)) and not _STRENGTH.search(sentence))
-        if about_cardio:
-            if re.match(r"workout|treino|exerc|sets?\b|s[ée]rie|kg", word, re.I):
-                continue
-            name = "cardio"
-        elif re.match(r"minut|min\b|hour|hora", word, re.I):
-            continue
-        else:
-            name = "exercises"
         stated, readable = _stated_in(text, match.start(), periods)
         lists = rows.collection(name, stated, week) if readable else []
         if lists and not any(lists):
@@ -805,18 +882,51 @@ def _value(token: str) -> float:
     return float(token.replace(",", "."))
 
 
+# The number is a change only with one of these right before it.
+_SIGN = re.compile(r"(?:^|(?<=[\s(|*_`]))([+\-−–])$")
+_WENT = r"(?:(?P<up>went\s+up|rose|increased|grew|gained|up|subiu|aumentou|cresceu|ganhou)|" \
+        r"(?P<down>went\s+down|fell|dropped|decreased|lost|down|caiu|diminuiu|baixou|perdeu))"
+_CHANGED = re.compile(rf"\b{_WENT}(?:\s+(?:by|em))?\s+[*_`]*$", re.I)
+_LEAD = re.compile(rf"[\s*_`>#\-•]*(?:what\s+|o\s+que\s+)?{_WENT}\b[^:,;]{{0,40}}:", re.I)
+_BY = re.compile(r"\s(?:by|em)\s+[*_`]*$", re.I)
+_SAME_CHANGE = re.compile(r"[*_`]*\s*(?:kg|(?:effective\s+)?sets?|s[ée]ries?(?:\s+efetivas?)?)\s*(?:,|and|e)\s*(?:and\s+|e\s+)?[*_`]*", re.I)
+# Between the name and the change only its own values may stand. Another word may be
+# another subject or another metric ("top set was"), so the number stays checked.
+_OWN_VALUES = re.compile(
+    r"\b(?:kg|sets?|s[ée]ries?|effective|efetivas?|volume|tonnage|tonelagem|total|from|to|de|para|and|e|"
+    r"is|was|has|had|went|foi)\b|\d[\d.,]*%?|[\s*_`|:,()=<>+\-−–—→]", re.I)
+_NAME_OPENS = re.compile(r"(?:^|[\n|:;,.(•\-–—]|\b(?:and|e|the|your|o|a|no|na|seu|sua|while|but|mas|enquanto|for|on|in))"
+                         r"[\s*_`\"]*$", re.I)
+
+
+def _change_direction(text: str, after: int, start: int, lead: int) -> int:
+    """+1 or -1 when the text says that the number at ``start`` is a rise or a fall. Else 0."""
+    before = text[after:start]
+    sign = _SIGN.search(before)
+    if sign:
+        cue, direction = sign, 1 if sign.group(1) == "+" else -1
+    elif cue := _CHANGED.search(before):
+        direction = 1 if cue.group("up") else -1
+    elif lead and (cue := _BY.search(before)):
+        direction = lead
+    else:
+        return 0
+    return 0 if _OWN_VALUES.sub("", before[:cue.start()]) else direction
+
+
 def _accept_exercise_changes(text: str, folded: str, chars: list[str], rows: ReturnedRows,
                              scenario: dict) -> None:
-    """The change of one metric of one exercise, written after that exercise's name.
+    """The change of one metric of one exercise, from the earlier to the later week.
 
-    The pair is always the same exercise in the two scenario weeks. A gap
-    between two exercises is not a source (see ``oracle_derivatives``).
+    The text must say that it is a change, in the right direction, right after the
+    name of the exercise. The pair is always the same exercise in the two scenario
+    weeks: a gap between two exercises is not a source (see ``oracle_derivatives``).
     """
     weeks = [_day(scenario.get(key)) for key in ("week_start", "compare_week_start")]
     if None in weeks:
         return
     tables = []
-    for week in weeks:
+    for week in sorted(weeks):
         period = Period(0, 0, week, week + timedelta(days=6))
         lists = rows.collection("exercises", period, None)
         if not lists:
@@ -829,22 +939,33 @@ def _accept_exercise_changes(text: str, folded: str, chars: list[str], rows: Ret
     while low < len(text):
         _start, high = _line_at(text, low)
         names = _names_in(folded, low, high, rows)
-        for index, (_a, after, name) in enumerate(names):
-            limit = names[index + 1][0] if index + 1 < len(names) else high
-            limit = min(limit, _sentence_span(text, after)[1])
-            left, right = tables[0].get(name), tables[1].get(name)
-            if not left or not right:
+        for index, (at, after, name) in enumerate(names):
+            begin, limit = _sentence_span(text, at)
+            if index + 1 < len(names):
+                limit = min(limit, names[index + 1][0])
+            earlier, later = tables[0].get(name), tables[1].get(name)
+            if not earlier or not later or not _NAME_OPENS.search(text[low:at]):
                 continue
+            head = _LEAD.match(text, begin, at)
+            lead = 0 if not head else 1 if head.group("up") else -1
+            accepted = None  # end and direction of the change just before
             for match in _NUMBER.finditer(text, after, limit):
-                if _OTHER_UNIT.match(text, match.end()):
+                if accepted and _SAME_CHANGE.fullmatch(text, accepted[0], match.start()):
+                    direction = accepted[1]
+                else:
+                    direction = _change_direction(text, after, match.start(), lead)
+                accepted = None
+                if not direction or _OTHER_UNIT.match(text, match.end()):
                     continue
                 metrics = [key for key, unit in _METRIC_UNIT if unit.match(text, match.end())]
                 for key in metrics or ("effective_tonnage_kg", "effective_sets"):
-                    if left.get(key) is None or right.get(key) is None:
+                    values = _numeric(earlier.get(key)), _numeric(later.get(key))
+                    if None in values:
                         continue
-                    change = abs(float(left[key]) - float(right[key]))
-                    if _close(_value(match.group(1)), change):
+                    change = (values[1] - values[0]) * direction
+                    if change > 0 and _close(_value(match.group(1)), change):
                         _blank(chars, match.start(), match.end())
+                        accepted = match.end(), direction
                         break
         low = high + 1
 
@@ -863,12 +984,13 @@ def read_claims(trace: dict | None, scenario: dict, known: list[date]) -> Answer
     folded = _fold_same_length(text)
     chars = list(text)
     rows = ReturnedRows(trace)
-    periods = stated_periods(text, rows.years())
+    days = rows.days()
+    periods = stated_periods(text, days)
     week = _day(scenario.get("week_start")) if scenario.get("week_start") else None
     _blank_list_markers(text, chars)
     _blank_note_paths(text, chars, trace)
     _blank_fractions(text, chars)
-    missing = _blank_partial_dates(text, chars, known)
+    unsourced = _blank_partial_dates(text, chars, known)
     wrong: list[float] = []
     # A restriction answer plans sessions; its counts are prescriptions, not a history.
     if scenario.get("type") != "restriction":
@@ -876,4 +998,5 @@ def read_claims(trace: dict | None, scenario: dict, known: list[date]) -> Answer
     _accept_exercise_counts(text, chars, rows, periods, week)
     _accept_empty_zeros(text, chars, rows, periods, scenario, week)
     _accept_exercise_changes(text, folded, chars, rows, scenario)
-    return AnswerClaims("".join(chars), wrong, missing)
+    weeks = [day for key in ("week_start", "compare_week_start") if (day := _day(scenario.get(key)))]
+    return AnswerClaims("".join(chars), wrong, unsourced, _calendar_bounds(periods, days, weeks))
