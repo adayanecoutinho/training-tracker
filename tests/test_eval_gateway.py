@@ -308,3 +308,15 @@ def test_login_command_prints_only_the_scope(monkeypatch, capsys):
     monkeypatch.setattr("eval.oauth.login", lambda **_kwargs: {"scope": "training:read"})
     assert main(["login", "--no-browser"]) == 0
     assert json.loads(capsys.readouterr().out) == {"login": "ok", "scope": "training:read"}
+
+
+def test_cardio_total_across_sports_is_a_derivative():
+    from eval.checkers.no_invention import oracle_derivatives
+
+    reference = {"cardio": [
+        {"sport_type": "Run", "sessions": 1, "moving_minutes": 30, "km": 5},
+        {"sport_type": "Ride", "sessions": 2, "moving_minutes": 60, "km": 20},
+    ]}
+    derived = oracle_derivatives(reference)
+    assert {3.0, 90.0, 1.5, 25.0} <= derived
+    assert 35.0 not in oracle_derivatives({"cardio": reference["cardio"][:1]})
