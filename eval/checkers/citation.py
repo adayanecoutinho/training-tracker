@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import date
+from urllib.parse import unquote
 
+from .note_refs import note_references
 from .restrictions import citation_mentions
-from .tools_resources import note_texts_from_trace
+from .tools_resources import note_texts_from_trace, note_uris_from_trace
 
 _MONTHS = (
     "January", "February", "March", "April", "May", "June",
@@ -81,6 +83,10 @@ def check_citation(trace: dict, scenario: dict, resource_texts: dict | None = No
     texts.update(note_texts_from_trace(trace))
     uris = [str(uri) for uri in scenario.get("expected_resources") or []]
     if any(uri and uri in answer for uri in uris):
+        return {"checker": "citation", "ok": True, "applicable": True}
+    # A note cited by its path counts only when the model read it.
+    read = note_uris_from_trace(trace)
+    if any(uri in read and note_references(unquote(answer), uri) for uri in uris):
         return {"checker": "citation", "ok": True, "applicable": True}
     answer_phrases = _phrases(answer)
     for uri in uris:

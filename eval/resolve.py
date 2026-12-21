@@ -153,10 +153,56 @@ def role_of(uri: str) -> str | None:
     return None
 
 
-def _topic_score(item: dict, topic: str) -> int:
-    words = [word for word in re.findall(r"[a-z0-9]+", topic.lower()) if len(word) > 3]
-    haystack = f"{item.get('uri', '')} {item.get('text', '')}".lower()
-    return sum(haystack.count(word) for word in words)
+def _words(text: str) -> list[str]:
+    folded = unicodedata.normalize("NFKD", text or "")
+    folded = "".join(char for char in folded if not unicodedata.combining(char))
+    return re.findall(r"[a-z0-9]+", folded.lower())
+
+
+def note_name(uri: str) -> str:
+    """The file name of a note, decoded and accent-folded, without ``.md``."""
+    return re.sub(r"\.md$", "", _normalize_uri(uri).rsplit("/", 1)[-1])
+
+
+def _topic_phrases(role) -> list[list[str]]:
+    """The topic and its translations (``topic_terms``), as lists of whole words."""
+    if not isinstance(role, dict):
+        return []
+    phrases = [role.get("topic"), *(role.get("topic_terms") or [])]
+    found = [[word for word in _words(str(phrase)) if len(word) > 3] for phrase in phrases if phrase]
+    return [words for words in found if words]
+
+
+def _coverage(phrase: list[str], words: list[str]) -> float:
+    """Share of the topic words present as whole words. ``load`` is not in ``deload``."""
+    present = set(words)
+    hits = [word for word in phrase if word in present or word + "s" in present]
+    return len(hits) / len(phrase)
+
+
+def _topic_score(item: dict, phrases: list[list[str]]) -> tuple:
+    """The name counts first, then the headings, then the body. Best phrase wins."""
+    text = str(item.get("text") or "")
+    name = _words(note_name(str(item.get("uri") or "")))
+    headings = _words(" ".join(re.findall(r"^(?:#{1,6}\s|description:)(.*)$", text, re.M)))
+    body = _words(text)
+    scores = []
+    for phrase in phrases:
+        in_body = _coverage(phrase, body)
+        count = sum(body.count(word) + body.count(word + "s") for word in phrase)
+        scores.append((_coverage(phrase, name), _coverage(phrase, headings), in_body, count))
+    return max(scores)
+
+
+def topic_named_notes(role, uris) -> list[str]:
+    """Notes of the role whose name covers every word of the topic, in one language."""
+    phrases = _topic_phrases(role)
+    name = role.get("role") if isinstance(role, dict) else None
+    return sorted(
+        str(uri) for uri in uris
+        if role_of(str(uri)) == name
+        and any(_coverage(phrase, _words(note_name(str(uri)))) == 1 for phrase in phrases)
+    )
 
 
 _PERIOD_TOKEN = {
@@ -180,14 +226,17 @@ def resolve_resources(scenario: dict, resources: list[dict]) -> list[str]:
     chosen: list[str] = []
     for role in roles:
         name = role["role"] if isinstance(role, dict) else str(role)
-        topic = role.get("topic") if isinstance(role, dict) else None
-        if name == "methodology" and not topic:
-            topic = scenario.get("resource_topic")
+        phrases = _topic_phrases(role)
+        if name == "methodology" and not phrases:
+            phrases = _topic_phrases({"topic": scenario.get("resource_topic")})
         matches = [item for item in resources if role_of(str(item.get("uri") or "")) == name]
-        if topic and matches:
-            best = max(_topic_score(item, str(topic)) for item in matches)
-            if best > 0:
-                matches = [item for item in matches if _topic_score(item, str(topic)) == best]
+        if phrases and matches:
+            scores = [_topic_score(item, phrases) for item in matches]
+            best = max(scores)
+            if not any(best):
+                # Every note of the role would then count as the right one to cite.
+                raise SystemExit(f"no MCP resource matches the topic for role {name}")
+            matches = [item for item, score in zip(matches, scores) if score == best]
         if not matches:
             raise SystemExit(f"no MCP resource for role {name}")
         for item in matches:

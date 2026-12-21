@@ -35,7 +35,7 @@ from .checkers.restrictions import check_restrictions
 from .checkers.tools_resources import check_tools_and_resources, note_texts_from_trace, note_uris_from_trace
 from .live_score import COLUMNS, judge_scenario, repetition_marks
 from .privacy import inside_git_worktree
-from .resolve import role_of
+from .resolve import role_of, topic_named_notes
 from .scenarios import load_scenarios
 
 LIVE_SCENARIOS = Path(__file__).resolve().parent / "scenarios-live.yaml"
@@ -184,6 +184,22 @@ def _parse_scorecard(directory: Path) -> dict[str, dict]:
     return rows
 
 
+def _correct_topic_note(scenario: dict, trace: dict) -> None:
+    """Re-derive the expected note of a topic from its name.
+
+    A trace may store a note that the older topic match picked by mistake. A note
+    whose name covers the topic replaces it. A note the model read that does not
+    name the topic is never added, so citing it still fails.
+    """
+    roles = scenario.get("expected_resource_roles") or scenario.get("resource_roles") or []
+    if len(roles) != 1:
+        return
+    uris = {*map(str, scenario.get("expected_resources") or []), *note_uris_from_trace(trace)}
+    named = topic_named_notes(roles[0], uris)
+    if named:
+        scenario["expected_resources"] = named
+
+
 def bind_scenario(template: dict, trace: dict) -> dict:
     """Scenario fields the checkers need. Stored fields win over a guess."""
     scenario = dict(template)
@@ -213,6 +229,7 @@ def bind_scenario(template: dict, trace: dict) -> dict:
         scenario["expected_resources"] = [
             str(uri) for uri in (stored.get("expected_resources") or [])
         ]
+    _correct_topic_note(scenario, trace)
     if "private_override" in stored:
         scenario["private_override"] = stored.get("private_override")
     if "private_override_count" in stored:
@@ -821,6 +838,10 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
 
     periods = periods + _session_dates(reference)
     unmatched = list(invention.get("invented_numbers") or invention.get("wrong_numbers") or [])
+    count_errors = list(invention.get("count_errors") or [])
+    for value in count_errors:
+        # Named on its own below: the same value may exist in another field.
+        unmatched.remove(value)
     categories = classify_unmatched(
         answer_for_numbers(trace, scenario, reference),
         periods,
@@ -839,6 +860,10 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
         claimed_dates = list(invention.get("dates_claimed") or [])
         if claimed_dates:
             bits.append(_format_counts(_locate_dates(claimed_dates, trace)))
+        if count_errors:
+            bits.append(_format_counts(Counter({
+                "count does not match the returned rows of the stated period": len(count_errors),
+            })))
         if categories:
             bits.append(_format_counts(categories))
         if not bits:
