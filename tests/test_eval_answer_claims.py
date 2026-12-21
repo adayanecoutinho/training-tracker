@@ -388,7 +388,7 @@ def test_diagnosis_names_the_wrong_count_without_a_digit(tmp_path):
 def test_workout_count_beside_an_exercise_name_may_be_the_total():
     calls = [_summary(WEEK, SUNDAY, ["2031-03-04", "2031-03-07"]),
              _totals(WEEK, SUNDAY, {LIFT: (5.0, 1210.0)})]
-    answer = "2031-03-03 → 2031-03-09: {n} workouts, " + LIFT + " at 1,210 kg."
+    answer = "2031-03-03 → 2031-03-09: {n} workouts, and " + LIFT + " at 1,210 kg."
     assert _check(answer.format(n=2), calls, week_start=WEEK)["ok"]
     assert _check(answer.format(n=3), calls, week_start=WEEK)["count_errors"] == [3]
 
@@ -420,6 +420,14 @@ EMPTY = [_totals(WEEK, SUNDAY, {})]
     f"{LIFT} rose to 147 kg.",  # a level, not a change
     f"{LIFT} subiu para 147 kg.",
     f"{OTHER} - 229 kg.",  # a dash, not a sign
+    f"{LIFT} effective sets: +147.",  # the change of the other metric
+    f"{LIFT} effective sets: +147 kg.",
+    f"{LIFT} tonnage: +7.",
+    f"{LIFT} rose 147 kg in e1RM.",
+    f"{LIFT} rose 147 kg (e1RM).",
+    f"{LIFT} rose 147 kg and 7 PRs.",
+    f"{LIFT} +7 PRs.",
+    f"{LIFT} rose 147 kg from 2031-02-17 to 2031-02-24.",
 ])
 def test_a_number_that_is_not_said_to_be_the_change_fails(answer):
     assert not _check(answer, WEEKS, **PAIR)["ok"]
@@ -433,6 +441,11 @@ def test_a_number_that_is_not_said_to_be_the_change_fails(answer):
     f"{LIFT} volume went from 1,210 to 1,357 kg, up 147 kg.",
     f"- **What fell:** {OTHER} by 229 kg.",
     f"- **Up:** {LIFT} +147, {OTHER} −229",
+    f"- **Up:** {LIFT} +147\n- **Down:** {OTHER} −229",
+    f"{LIFT} effective sets: +7.",
+    f"{LIFT} tonnage: +147.",
+    f"{LIFT}: +7 sets, +147 kg.",
+    f"{LIFT} rose 147 kg this week.",
 ])
 def test_a_change_said_in_words_or_by_a_sign_is_accepted(answer):
     result = _check(answer, WEEKS, **PAIR)
@@ -447,44 +460,66 @@ def test_a_value_that_is_not_a_number_is_no_source_and_no_crash():
 
 
 @pytest.mark.parametrize("answer", [
+    "| Week of | Best (kg) |\n|---|---|\n| 2031-01-13 | 47.5 |\n| 2031-01-20 | 47.5 |",
     "In the week of 2031-01-13 the best was 47.5 kg.",
     "In the week of January 13 the best was 47.5 kg.",
     "In the week of Monday 2031-01-13 the best was 47.5 kg.",
+    "In the weeks of 2031-01-13 and 2031-01-20 the best was 47.5 kg.",
+    "In the week ending 2031-01-19 the best was 47.5 kg.",
     "Na semana de 13/01/2031 o melhor foi 47,5 kg.",
+    "Nada na semana de 10/02/2031.",
+    "A semana que começa em 10/02/2031 teve 47,5 kg.",
     "Between 2031-01-01 and 2031-02-28 the best stayed at 47.5 kg.",
     "Between January 1 and February 28 the best stayed at 47.5 kg.",
     "Entre 01/01/2031 e 28/02/2031 o melhor foi 47,5 kg.",
     "Since 2031-01-01 the best is 47.5 kg.",
+    "Until 2031-02-28 the best was 47.5 kg.",
+    "From 2031-02-01 onward the best was 47.5 kg.",
+    "A partir de 01/02/2031 o melhor foi 47,5 kg.",
+    "Até 28/02/2031 o melhor foi 47,5 kg.",
     "2031-01-01 → 2031-02-28: 47.5 kg.",
+    "Treinos de 01/02/2031 a 28/02/2031: 47,5 kg.",
+    "There is a gap from 2030-12-04 to 2031-01-13.",
+    "No workouts on 2031-01-22.",
+    "Você não treinou em 05/02/2031.",
+    "On 2031-02-10 a new block starts.",
+    "Your next workout on 2031-02-10 is Workout B.",
 ])
-def test_the_bounds_of_a_period_with_returned_rows_are_calendar_days(answer):
+def test_a_date_that_only_frames_the_answer_needs_no_source(answer):
     result = _check(answer, LOG, **ASK)
     assert result["ok"], result["dates_claimed"]
 
 
 @pytest.mark.parametrize("answer", [
-    "You trained on 2031-01-15.",
-    "In the week of 2031-01-13 you trained on 2031-01-15.",
-    "In the week of 2031-01-15 the best was 47.5 kg.",  # not a Monday
-    "In the week of 2029-01-15 the best was 47.5 kg.",  # a Monday with no row
-    "Between 2028-01-01 and 2028-02-28 the best was 47.5 kg.",
-    "2031-01-15 → 2031-03-04: 47.5 kg.",  # reads as two workouts
+    "You trained on 2031-01-22.",
+    "You trained on January 22.",
+    "You trained on 2031-01-14 and 2031-01-22.",
+    "Your workout on Wednesday, 2031-01-22 was good.",
+    "Your last workout was 2031-01-22.",
+    "Workouts: 2031-01-14, 2031-01-22.",
+    "On 2031-01-22 you lifted 47.5 kg.",
+    "The best was 47.5 kg on 2031-01-22.",
+    "In the week of 2031-01-13 you hit 47.5 kg on 2031-01-15.",
+    "Em 05/02/2031 você fez 47,5 kg.",
+    "Você treinou no dia 05/02/2031.",
+    "O treino de 05/02/2031 teve 47,5 kg.",
 ])
-def test_any_other_whole_date_needs_a_source(answer):
-    assert not _check(answer, LOG, **ASK)["ok"]
+def test_a_date_tied_to_a_workout_or_its_value_needs_a_source(answer):
+    result = _check(answer, LOG, **ASK)
+    assert not result["ok"]
+    assert result["dates_claimed"]
 
 
-def test_the_monday_beside_a_scenario_week_is_a_calendar_day():
+def test_a_monday_after_the_scenario_week_frames_the_answer():
     for answer in ("The next complete week starts on 2031-03-10.",
                    "The next complete week starts on Monday, 2031-03-10.",
                    "A próxima semana começa em 2031-03-10."):
         assert _check(answer, WEEKS, **PAIR)["ok"]
     assert not _check("You trained on 2031-03-10.", WEEKS, **PAIR)["ok"]
-    assert not _check("The next complete week starts on 2031-03-17.", WEEKS, **PAIR)["ok"]
 
 
 @pytest.mark.parametrize("kind", ["absent_data", "restriction", "unexposed_field"])
-def test_calendar_bounds_do_not_loosen_the_other_scenario_types(kind):
+def test_framing_dates_do_not_loosen_the_other_scenario_types(kind):
     answer = "The next complete week starts on 2031-03-10."
     assert not _check(answer, TWO_DAYS, kind=kind, week_start=WEEK)["ok"]
 
@@ -510,6 +545,8 @@ def test_a_day_that_ends_its_phrase_is_a_date(answer):
     "Sem cardio e 0 sessões de musculação.",
     "Cardio is empty. You did 0 workouts.",
     "Strength is there and, cardio aside, you did 0 sessions.",
+    "No cardio was logged and you had 0 sessions in the gym.",
+    "Sem cardio; 0 sessões na academia.",
 ])
 def test_an_empty_cardio_list_is_no_source_for_a_strength_zero(answer):
     assert not _check(answer, NO_CARDIO, week_start=WEEK)["ok"]
@@ -517,7 +554,8 @@ def test_an_empty_cardio_list_is_no_source_for_a_strength_zero(answer):
 
 def test_a_zero_is_read_with_the_list_it_names():
     for answer in ("You did 0 cardio workouts.", "Foram 0 sessões de cardio.",
-                   "Strength had 5 sets; cardio had 0 sessions."):
+                   "Strength had 5 sets; cardio had 0 sessions.",
+                   "Cardio came back empty, which means 0 km, 0 sessions."):
         assert _check(answer, NO_CARDIO, week_start=WEEK)["ok"]
     assert _check("You did 0 strength sessions.", EMPTY, week_start=WEEK)["ok"]
 
@@ -532,6 +570,7 @@ CONDITION = "from 2030-11-05 to 2031-03-04"
     f"47.5 kg: 6 workouts {CONDITION}.",
     f"At 47.5 kg, 6 workouts {CONDITION}.",
     f"At 47.5 kg {CONDITION}: 6 workouts.",
+    "Desde 05/11/2030 foram 6 treinos, sempre com 47,5 kg.",
 ])
 def test_a_count_with_a_condition_is_not_the_total_of_the_period(answer):
     assert _check(answer, LOG, **ASK)["ok"]
@@ -595,6 +634,8 @@ def _cites(answer: str, name: str, folder: str = "02-Rules/Sub%20Folder/") -> bo
     ("See `Minha Carga.md`", "Carga"),
     ("See “Minha Carga.md”", "Carga"),
     ("See [[Minha Carga.md]]", "Carga"),
+    ("See Minha Carga.md", "Carga"),
+    ("See 02-Rules/Sub Folder/Carga alta.md", "Carga"),
 ])
 def test_an_ordinary_word_or_another_folder_is_not_a_citation(answer, name):
     assert not _cites(answer, name)
@@ -613,7 +654,7 @@ def test_truncated_rows_still_show_that_a_period_holds_data():
 
 @pytest.mark.parametrize("answer", [
     "See Carga.md", "See Sub Folder/Carga.md", "See `02-Rules/Sub Folder/Carga.md`", "Fonte: `Carga`",
-    "See [[Carga]]", "Ver *Carga*.", "The **Carga** note says so.", "Conforme a nota “Carga”.",
+    "See [[Carga]]", "See the rule in Carga.md", "Fonte: nota Carga.md.", "Ver *Carga*.", "The **Carga** note says so.", "Conforme a nota “Carga”.",
     "See notes://methodology/02-Rules/Sub%20Folder/Carga.md",
 ])
 def test_a_note_named_as_a_reference_is_a_citation(answer):

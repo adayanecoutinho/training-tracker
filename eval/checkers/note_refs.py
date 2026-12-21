@@ -11,6 +11,10 @@ _CUE_BEFORE = re.compile(
     r"\b(?:notes?|notas?|source|fonte|see|ver|veja|conforme|according\s+to|set\s+by|defined\s+by|"
     r"per|cite[ds]?|file|arquivo)(?:\s+(?:the|a|o|as?|in|na|no|da|do|notes?|notas?|file|arquivo))*[ \t:(,]*$"
 )
+# Before a bare ``Note.md``. Another word may be the start of a longer title ("My Note.md").
+_BARE_BEFORE = re.compile(
+    r"(?:^|[^\w\s]|\b(?:notes?|notas?|source|fonte|see|ver|veja|conforme|segundo|file|arquivo|cites?|per|by|por|in|"
+    r"of|from|to|the|a|o|and|or|e|ou|em|de|da|do|na|no|use|used|read|is|uses?|li|usei))\s*$")
 _CUE_AFTER = re.compile(r"[*_\"”'’]*\s+(?:note|nota)\b")
 
 
@@ -66,6 +70,12 @@ def note_references(text: str, uri: str) -> list[tuple[int, int]]:
     for match in re.finditer(rf"{re.escape(name)}(\.md\b)?(?!\w)", folded):
         start = _folders_match(folded, match.start(), folders)
         if start is None or (not folded.endswith("notes://", 0, start) and _inside_longer_name(folded, start)):
+            continue
+        if start == match.start() and match.group(1) and not _BARE_BEFORE.search(
+                folded[folded.rfind("\n", 0, start) + 1:start]):
+            continue
+        # "Folder/Note other words.md" is the path of another note.
+        if not match.group(1) and re.match(r"[^\n`\"“”*()\[\],;:|/]*\.md\b", folded[match.end():]):
             continue
         before, after = folded[max(0, start - 1):start], folded[match.end():match.end() + 1]
         linked = before == "`" == after or (folded.endswith("[[", 0, start) and after in ("]", "|", "#"))

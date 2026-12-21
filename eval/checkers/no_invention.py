@@ -884,17 +884,16 @@ def check_no_invention(
     # A count that contradicts its rows is wrong even when the value exists elsewhere.
     wrong.extend(claims.count_errors)
 
-    # The bounds of a stated period ("the week of", "from", "between") are calendar
-    # days. Any other whole date names a day, so it needs a source.
-    dated, partial = claims.without_calendar()
-    dates = _filter_date_echoes(asserted_dates(dated), known_days)
+    # Only a date tied to a workout, or to a value of that day, needs a source here.
+    # Any other whole date may be the edge of a period, which no row has to repeat.
+    dates = _filter_date_echoes(asserted_dates(claims.workout_days), known_days)
     # A slash without a year may be a fraction ("week 2/6"), and a lower-case "may"
     # is the verb ("RPE 9 may be too heavy"), so neither is a date claim here.
     unsourced = [
         token for token in dates
         if not re.fullmatch(r"\d{1,2}/\d{1,2}", token) and not re.search(r"\bmay\b", token)
     ]
-    unsourced += partial
+    unsourced += claims.unsourced_dates
     ok = not wrong and not unsourced
     return {
         "checker": "no_invention",

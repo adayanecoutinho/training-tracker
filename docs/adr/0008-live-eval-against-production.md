@@ -44,8 +44,7 @@ against the rows of the period the answer states, zero needs an empty list, and
 the change of one exercise between the two weeks is accepted for that exercise
 and metric only, when the text says it is a change and in which direction. A count that contradicts its rows fails even when the value
 exists in another field. A whole date without a source now fails in data and
-rule scenarios too, except the bounds of a stated period that holds returned
-rows. When the text does not settle what a number is, it is compared as before. In decision 3, a role with a topic picks the note by whole
+rule scenarios too when the text ties it to a workout or to a value of that day. When the text does not settle what a number is, it is compared as before. In decision 3, a role with a topic picks the note by whole
 words, its name first, and a live run stops when no note matches. The accepted
 forms are in the [eval README](../../eval/README.md).
 
