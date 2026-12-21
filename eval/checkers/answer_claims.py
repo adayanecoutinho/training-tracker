@@ -236,6 +236,8 @@ def _blank_partial_dates(text: str, chars: list[str], known: list[date]) -> list
     for match in _DAYS_THEN_MONTH.finditer(text):
         if _MEASURE_BEFORE.search(text[max(0, match.start() - 12):match.start()]):
             continue
+        if match.group(2) == "may":  # the verb: "sets of 8 and 9 may feel heavy"
+            continue
         month = _MONTH_NUMBER[match.group(2).lower()]
         certain = bool(re.search(_AND, match.group(1), re.I))
         for item in re.finditer(r"\d{1,2}", match.group(1)):
@@ -631,6 +633,8 @@ def _expected_counts(unit: str, context: str, names: list[str], period: Period,
                     if isinstance(row, dict) and row.get("sessions") is not None
                     and _fold_same_length(str(row.get("canonical_name") or "")) == name
                 )
+        # The name may only sit beside the total ("2 workouts, with Lift A at ...").
+        counts.append(rows.count(rows.workouts, period))
         return [float(value) for value in counts if value is not None]
     counts.append(rows.count(rows.workouts, period))
     for name, calls in rows.progression.items():

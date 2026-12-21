@@ -381,3 +381,20 @@ def test_diagnosis_names_the_wrong_count_without_a_digit(tmp_path):
             "of the stated period, one") in report
     card = rescore_directory(tmp_path).read_text(encoding="utf-8")
     assert "| frequent_exercise_progression | pass | pass | pass | fail |" in card
+
+
+# --- Correct answers the checks above must not fail ---------------------------
+
+def test_workout_count_beside_an_exercise_name_may_be_the_total():
+    calls = [_summary(WEEK, SUNDAY, ["2031-03-04", "2031-03-07"]),
+             _totals(WEEK, SUNDAY, {LIFT: (5.0, 1210.0)})]
+    answer = "2031-03-03 → 2031-03-09: {n} workouts, " + LIFT + " at 1,210 kg."
+    assert _check(answer.format(n=2), calls, week_start=WEEK)["ok"]
+    assert _check(answer.format(n=3), calls, week_start=WEEK)["count_errors"] == [3]
+
+
+def test_the_verb_may_is_not_a_month():
+    assert _check("Above RPE 6 may be too heavy.", LOG, kind="rule")["ok"]
+    assert _check("Sets of 6 and 6 may feel heavy.", LOG, kind="rule")["ok"]
+    assert not _check("You trained on 17 May.", LOG)["ok"]
+    assert not _check("You trained on 14 and 17 May.", LOG)["ok"]

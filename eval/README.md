@@ -81,7 +81,7 @@ Some numbers are settled first by what the text around them says (`eval/checkers
 | `a/b` | a share of a quantity ("2/5 of the sets") | a slash date without a source, where dates were already checked (restriction, absent and unexposed scenarios) |
 | zero | the list it describes came back empty for that period | zero for a list with rows, or for another period |
 | a count of workouts or exercises | it equals the rows returned for the period the answer states | a count that differs from those rows, even when the value exists in another field |
-| the change of one exercise | same exercise and same metric, between the two weeks of the comparison scenario | a difference between two exercises, or with another unit |
+| the change of one exercise | same exercise and same metric, between the two weeks of the comparison scenario; the size is checked, not the direction | a difference between two exercises, or with another unit |
 
 A workout count is checked only when the period is explicit and tied to the count, the calls cover it and their rows are not truncated. Otherwise there is no count verdict and the number is compared as before. A count with a condition ("5 workouts at 40 kg"), an estimate, a count written as a word and "that week" are not checked this way. The checker does not judge a cause: an answer that states as fact why data is missing passes this criterion.
 

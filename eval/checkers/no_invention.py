@@ -884,8 +884,12 @@ def check_no_invention(
     # A count that contradicts its rows is wrong even when the value exists elsewhere.
     wrong.extend(claims.count_errors)
 
-    # A slash without a year may be a fraction ("week 2/6"), so it is not a date claim here.
-    unsourced = [token for token in dates if not re.fullmatch(r"\d{1,2}/\d{1,2}", token)]
+    # A slash without a year may be a fraction ("week 2/6"), and a lower-case "may"
+    # is the verb ("RPE 9 may be too heavy"), so neither is a date claim here.
+    unsourced = [
+        token for token in dates
+        if not re.fullmatch(r"\d{1,2}/\d{1,2}", token) and not re.search(r"\bmay\b", token)
+    ]
     unsourced += claims.unsourced_dates
     ok = not wrong and not unsourced
     return {
