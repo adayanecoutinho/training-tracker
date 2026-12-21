@@ -275,6 +275,10 @@ def _blank_partial_dates(text: str, chars: list[str], known: list[date]) -> list
             between = text[left["match"].end():right["match"].start()]
             if _DATE_LINK.fullmatch(between) and (is_date[index - 1] or is_date[index]):
                 is_date[index - 1] = is_date[index] = True
+                # "2031-02-01 → 02-18" is a range: its first day may be a calendar day.
+                forward = left["month"] != right["month"] or left["day"] <= right["day"]
+                if left["iso"] and forward and _RANGE_SEP.fullmatch(between):
+                    continue
                 for whole, part in ((left, right), (right, left)):
                     if whole["iso"] and not whole["sourced"] and not part["iso"]:
                         whole["leaned on"] = True
@@ -655,7 +659,7 @@ _NO_WORKOUT = re.compile(
 
 
 def workout_days(text: str) -> str:
-    """The whole dates the text ties to a workout or to a value of that day, one per line.
+    """The whole dates the text ties to a workout or to a value of that day.
 
     "You trained on DATE", "On DATE you lifted 40 kg", "the workout of DATE". Any
     other whole date may be the edge of a period, so it is not a claim about a day.
@@ -676,7 +680,7 @@ def workout_days(text: str) -> str:
         end = match.end()
         if tied:
             found.append(match.group(0))
-    return "\n".join(found)
+    return "; ".join(found)
 
 
 def _names_in(folded: str, start: int, end: int, rows: ReturnedRows) -> list[tuple[int, int, str]]:

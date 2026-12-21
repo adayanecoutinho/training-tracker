@@ -478,6 +478,8 @@ def test_a_value_that_is_not_a_number_is_no_source_and_no_crash():
     "A partir de 01/02/2031 o melhor foi 47,5 kg.",
     "Até 28/02/2031 o melhor foi 47,5 kg.",
     "2031-01-01 → 2031-02-28: 47.5 kg.",
+    "2031-02-01 → 02-18: 47.5 kg.",
+    "From 2030-11-01 to 03-04 the best was 47.5 kg.",
     "Treinos de 01/02/2031 a 28/02/2031: 47,5 kg.",
     "There is a gap from 2030-12-04 to 2031-01-13.",
     "No workouts on 2031-01-22.",
@@ -508,6 +510,16 @@ def test_a_date_tied_to_a_workout_or_its_value_needs_a_source(answer):
     result = _check(answer, LOG, **ASK)
     assert not result["ok"]
     assert result["dates_claimed"]
+
+
+@pytest.mark.parametrize("answer", [
+    "You trained on February 18 and March {day}.",
+    "You trained on 14 January and {day} February.",
+    "Your workout on 2031-02-18 was good. On March {day} you hit 47.5 kg.",
+])
+def test_two_returned_days_do_not_make_a_third_date(answer):
+    assert _check(answer.format(day=4), LOG, **ASK)["ok"]
+    assert not _check(answer.format(day=5), LOG, **ASK)["ok"]
 
 
 def test_a_monday_after_the_scenario_week_frames_the_answer():
