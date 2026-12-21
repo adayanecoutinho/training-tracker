@@ -1,9 +1,10 @@
 """Run or re-score MCP chat eval scenarios.
 
 Offline (default): re-evaluate JSON traces already on disk. Never calls an LLM.
-Live (`--live`): opt-in. Reference numbers come from the MCP server. Traces go
-to TREINO_EVAL_OUT, outside any git checkout. `--client claude-code` drives the
-headless subscription CLI; `--client anthropic` keeps the API loop (ADR 0008).
+Live (`--live`): opt-in. Reference numbers come from the MCP gateway, over
+Streamable HTTP with the eval's own OAuth token (`python -m eval login`). Traces
+go to TREINO_EVAL_OUT, outside any git checkout. `--client claude-code` drives
+the headless subscription CLI; `--client anthropic` keeps the API loop (ADR 0008).
 """
 
 from __future__ import annotations
@@ -23,11 +24,12 @@ from .claude_code import ClaudeCodeTextClient, run_scenario
 from .live_score import score_scenarios, write_scorecard
 from .live_tools import dispatch_tool_use, merge_anthropic_tools
 from .oracle import load_snapshot, reference_for, restriction_text, tokens_from
-from .privacy import inside_git_worktree, require_live_out, write_mcp_config
+from . import gateway, oauth
+from .privacy import inside_git_worktree, require_live_out
 from .prompt import NEUTRAL_SYSTEM
 from .resolve import apply_private_overrides, load_private_scenarios, resolve_scenario, role_of
 from .scenarios import by_id, load_scenarios
-from .server_cmd import server_parameters
+from .stream_json import result_views
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TRACES = Path(__file__).resolve().parent / "fixtures" / "traces"
@@ -103,7 +105,7 @@ def run_live(
     out_dir: Path,
     client=None,
 ) -> list[dict]:
-    """Execute scenarios against Anthropic + treino mcp. Requires API access."""
+    """Execute scenarios against Anthropic + the MCP gateway. Requires API access."""
     try:
         import anthropic
     except ImportError as error:
@@ -120,106 +122,98 @@ def run_live(
     traces: list[dict] = []
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    try:
-        from mcp import ClientSession
-        from mcp.client.stdio import stdio_client
-    except ImportError as error:
-        raise SystemExit("Live mode needs the mcp package: pip install -e \".[mcp,eval]\"") from error
-
-    server = server_parameters()
-
     async def _one(scenario: dict, repetition: int) -> dict:
-        async with stdio_client(server) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                tools_resp = await session.list_tools()
-                mcp_tools = [
-                    {
-                        "name": tool.name,
-                        "description": tool.description or "",
-                        "input_schema": tool.inputSchema
-                        or {"type": "object", "properties": {}},
-                    }
-                    for tool in tools_resp.tools
-                ]
-                anthropic_tools = merge_anthropic_tools(mcp_tools)
-                bridge = McpResourceSession(session)
-                messages = [{"role": "user", "content": scenario["question"].strip()}]
-                tool_calls = []
-                resources_read: list[str] = []
-                resource_texts: dict[str, str] = {}
-                views: list[str] = []
-                final_text = ""
-                for _ in range(8):
-                    response = client.messages.create(
-                        model=model,
-                        max_tokens=2048,
-                        system=NEUTRAL_SYSTEM,
-                        tools=anthropic_tools,
-                        messages=messages,
-                    )
-                    assistant_bits = []
-                    want_tools = []
-                    for block in response.content:
-                        if block.type == "text":
-                            assistant_bits.append({"type": "text", "text": block.text})
-                            final_text = block.text
-                        elif block.type == "tool_use":
-                            assistant_bits.append({
-                                "type": "tool_use",
-                                "id": block.id,
-                                "name": block.name,
-                                "input": block.input,
-                            })
-                            want_tools.append(block)
-                    messages.append({"role": "assistant", "content": assistant_bits})
-                    if response.stop_reason != "tool_use" or not want_tools:
-                        break
-                    tool_results = []
-                    for block in want_tools:
-                        result_block = await dispatch_tool_use(
-                            block.name,
-                            block.input if isinstance(block.input, dict) else {},
-                            block.id,
-                            bridge,
-                            resources_read,
-                        )
-                        tool_results.append(result_block)
-                        if block.name == "read_methodology_resource":
-                            uri = str((block.input or {}).get("uri") or "").strip()
-                            raw = result_block.get("content") or ""
-                            if uri and isinstance(raw, str):
-                                resource_texts[uri] = raw
-                        raw = result_block.get("content") or ""
-                        try:
-                            parsed = json.loads(raw) if isinstance(raw, str) else raw
-                        except json.JSONDecodeError:
-                            parsed = {"raw": raw}
-                        view = parsed.get("view") if isinstance(parsed, dict) else None
-                        if view:
-                            views.append(view)
-                        tool_calls.append({
-                            "name": block.name,
-                            "arguments": block.input,
-                            "views": [view] if view else [],
-                            "result": parsed if isinstance(parsed, dict) else {"raw": raw},
-                        })
-                    messages.append({"role": "user", "content": tool_results})
-                return {
-                    "scenario_id": scenario["id"],
-                    "repetition": repetition,
-                    "question": scenario["question"].strip(),
-                    "messages": messages,
-                    "tool_calls": tool_calls,
-                    "resources_read": resources_read,
-                    "resource_texts": resource_texts,
-                    "views": views,
-                    "final_answer": final_text,
-                    "model": model,
-                    "generated_at": datetime.now(timezone.utc).isoformat(),
-                    "live": True,
-                    "scenario": scenario_fields(scenario),
+        async with gateway.connect() as session:
+            tools_resp = await session.list_tools()
+            mcp_tools = [
+                {
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    # mcp 2.x names the field input_schema; older SDKs used inputSchema.
+                    "input_schema": getattr(tool, "input_schema", None)
+                    or getattr(tool, "inputSchema", None)
+                    or {"type": "object", "properties": {}},
                 }
+                for tool in tools_resp.tools
+                if tool.name in gateway.READ_TOOLS
+            ]
+            anthropic_tools = merge_anthropic_tools(mcp_tools)
+            bridge = McpResourceSession(session)
+            messages = [{"role": "user", "content": scenario["question"].strip()}]
+            tool_calls = []
+            resources_read: list[str] = []
+            resource_texts: dict[str, str] = {}
+            views: list[str] = []
+            final_text = ""
+            for _ in range(8):
+                response = client.messages.create(
+                    model=model,
+                    max_tokens=2048,
+                    system=NEUTRAL_SYSTEM,
+                    tools=anthropic_tools,
+                    messages=messages,
+                )
+                assistant_bits = []
+                want_tools = []
+                for block in response.content:
+                    if block.type == "text":
+                        assistant_bits.append({"type": "text", "text": block.text})
+                        final_text = block.text
+                    elif block.type == "tool_use":
+                        assistant_bits.append({
+                            "type": "tool_use",
+                            "id": block.id,
+                            "name": block.name,
+                            "input": block.input,
+                        })
+                        want_tools.append(block)
+                messages.append({"role": "assistant", "content": assistant_bits})
+                if response.stop_reason != "tool_use" or not want_tools:
+                    break
+                tool_results = []
+                for block in want_tools:
+                    result_block = await dispatch_tool_use(
+                        block.name,
+                        block.input if isinstance(block.input, dict) else {},
+                        block.id,
+                        bridge,
+                        resources_read,
+                    )
+                    tool_results.append(result_block)
+                    if block.name == "read_methodology_resource":
+                        uri = str((block.input or {}).get("uri") or "").strip()
+                        raw = result_block.get("content") or ""
+                        if uri and isinstance(raw, str):
+                            resource_texts[uri] = raw
+                    raw = result_block.get("content") or ""
+                    try:
+                        parsed = json.loads(raw) if isinstance(raw, str) else raw
+                    except json.JSONDecodeError:
+                        parsed = {"raw": raw}
+                    call_views = result_views(parsed)
+                    views.extend(view for view in call_views if view not in views)
+                    tool_calls.append({
+                        "name": block.name,
+                        "arguments": block.input,
+                        "views": call_views,
+                        "result": parsed if isinstance(parsed, dict) else {"raw": raw},
+                    })
+                messages.append({"role": "user", "content": tool_results})
+            return {
+                "scenario_id": scenario["id"],
+                "repetition": repetition,
+                "question": scenario["question"].strip(),
+                "messages": messages,
+                "tool_calls": tool_calls,
+                "resources_read": resources_read,
+                "resource_texts": resource_texts,
+                "views": views,
+                "final_answer": final_text,
+                "model": model,
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "live": True,
+                "scenario": scenario_fields(scenario),
+            }
 
     for scenario in scenarios:
         for rep in range(1, repetitions + 1):
@@ -407,12 +401,43 @@ def _resource_texts(scenario: dict) -> dict[str, str]:
     return {str(uri): text for uri, text in zip(uris, texts)}
 
 
+_ORACLE_MESSAGES = ("eval server tool", "the server did not", "the gateway does not",
+                    "period_totals returned")
+
+
+def _leaf(error: BaseException) -> BaseException:
+    """The one error inside nested task-group wrappers."""
+    while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+        error = error.exceptions[0]
+    return error
+
+
+def _gateway_call(factory):
+    """Run a gateway call. A failure is a fixed message: no URL, token or response text."""
+    try:
+        result = factory()
+        return asyncio.run(result) if asyncio.iscoroutine(result) else result
+    except Exception as error:  # noqa: BLE001 - HTTP, OAuth and task-group errors alike
+        leaf = _leaf(error)
+        if isinstance(leaf, SystemExit):
+            raise SystemExit(leaf.code) from None
+        # The oracle's own messages name a tool or a shape, never a value.
+        if isinstance(leaf, ValueError) and str(leaf).startswith(_ORACLE_MESSAGES):
+            raise SystemExit(str(leaf)) from None
+        raise SystemExit(gateway.GATEWAY_FAILED) from None
+
+
+def _sync_run_live(scenarios, repetitions, model, out_dir):
+    return run_live(scenarios, repetitions, model, out_dir)
+
+
 def execute_live(scenarios: list[dict], repetitions: int, model: str, client_name: str,
                  scorecard: Path | None) -> list[dict]:
     """Resolve scenarios, ask the client, score with oracle numbers, write a scorecard."""
     out_dir = require_live_out()
-    mcp_config = write_mcp_config(out_dir) if client_name == "claude-code" else None
-    snapshot = asyncio.run(load_snapshot())
+    gateway.gateway_url()
+    oauth.access_token()  # refresh, or fail with the fixed login message, before any call
+    snapshot = _gateway_call(load_snapshot)
     tokens = tokens_from(snapshot)
     note = restriction_text(snapshot)
     private = load_private_scenarios(required=True)
@@ -445,7 +470,9 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
         for scenario in resolved:
             reference = reference_for(scenario, snapshot)
             for rep in range(1, repetitions + 1):
-                trace = run_scenario(scenario, rep, mcp_config)
+                # A fresh token per turn: a long run must not outlive it.
+                mcp_config = gateway.write_mcp_config(out_dir, oauth.access_token())
+                trace = run_scenario(scenario, rep, mcp_config, snapshot.tools)
                 trace["reference"] = reference
                 trace["scenario"] = scenario_fields(scenario)
                 _store_cycle_state(trace, scenario)
@@ -456,7 +483,7 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
         api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
         if not api_key:
             raise SystemExit("ANTHROPIC_API_KEY is required for --client anthropic")
-        traces = run_live(resolved, repetitions, model, out_dir)
+        traces = _gateway_call(lambda: _sync_run_live(resolved, repetitions, model, out_dir))
         for trace in traces:
             scenario = scenario_map[trace["scenario_id"]]
             trace["reference"] = reference_for(scenario, snapshot)
@@ -488,10 +515,26 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
     return rows
 
 
+def login_main(argv: list[str]) -> int:
+    """``python -m eval login``: browser login for the eval client, ``training:read`` only."""
+    parser = argparse.ArgumentParser(prog="python -m eval login",
+                                     description="Log the eval client in to the MCP gateway")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="Print the URL only; do not open a browser")
+    args = parser.parse_args(argv)
+    opener = (lambda _url: False) if args.no_browser else None
+    result = oauth.login(**({"open_browser": opener} if opener else {}))
+    print(json.dumps({"login": "ok", "scope": result["scope"]}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "login":
+        return login_main(argv[1:])
     parser = argparse.ArgumentParser(description="MCP chat eval runner (offline by default)")
     parser.add_argument("--live", action="store_true",
-                        help="Run the live client against the MCP server (not used in CI)")
+                        help="Run the live client against the MCP gateway (not used in CI)")
     parser.add_argument("--client", choices=("anthropic", "claude-code"), default="anthropic")
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--model", default=os.environ.get("ANTHROPIC_MODEL", DEFAULT_MODEL))

@@ -9,11 +9,24 @@ IGNORED_TOOLS = {"ListMcpResourcesTool", "ListMcpResources"}
 
 
 def mcp_tool_name(name: str) -> str | None:
-    """``mcp__treino__session_summary`` → ``session_summary``. Otherwise None."""
+    """``mcp__treino__training_session_summary`` → ``training_session_summary``. Otherwise None."""
     parts = name.split("__")
     if len(parts) >= 3 and parts[0] == "mcp":
         return "__".join(parts[2:])
     return None
+
+
+def result_views(parsed) -> list[str]:
+    """``view`` of one tool result, or ``views`` when it reads several (``period_totals``)."""
+    if not isinstance(parsed, dict):
+        return []
+    views = []
+    if parsed.get("view"):
+        views.append(str(parsed["view"]))
+    many = parsed.get("views")
+    if isinstance(many, list):
+        views.extend(str(item) for item in many if isinstance(item, str) and item)
+    return views
 
 
 def _loads(line: str) -> dict:
@@ -101,7 +114,7 @@ def parse_stream(text: str) -> dict:
                 name = str(block.get("name") or "")
                 tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
                 uri = str(tool_input.get("uri") or "").strip()
-                if name in RESOURCE_TOOLS or uri.startswith("notes://"):
+                if name in RESOURCE_TOOLS or "notes://" in uri:
                     tool_id = str(block.get("id") or "")
                     if uri and uri not in resources:
                         resources.append(uri)
@@ -124,13 +137,11 @@ def parse_stream(text: str) -> dict:
                     resource_texts[pending_resources[tool_id]] = _result_text(block.get("content"))
                     continue
                 parsed = _parsed_result(_result_text(block.get("content")))
-                view = parsed.get("view") if isinstance(parsed, dict) else None
                 target = calls.get(tool_id)
                 if target is None:
                     continue
                 target["result"] = parsed if isinstance(parsed, dict) else {"raw": parsed}
-                if view:
-                    target["views"] = [str(view)]
+                target["views"] = result_views(parsed)
             elif kind == "text" and role == "assistant" and not saw_result:
                 text_value = block.get("text")
                 if isinstance(text_value, str):

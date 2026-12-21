@@ -240,6 +240,8 @@ _EXTRA_NUMBER_KEYS = {
     "sessions", "minutes", "km", "sessions_20min",
     "best_weight_kg", "best_reps", "best_e1rm", "max_weight_kg", "reps_at_max_weight",
     "effective_sets", "tonnage_kg", "avg_rpe", "duration_minutes",
+    # period_totals (through the gateway): tonnage per exercise, moving minutes per sport.
+    "effective_tonnage_kg", "moving_minutes",
 }
 
 
@@ -1246,7 +1248,7 @@ def oracle_derivatives(reference: dict | None) -> set[float]:
     """Only the derivatives a scenario answer is allowed to compute.
 
     The gap and the percent change between the two weeks, the mean per session,
-    the week total from summing the muscles, and the change from the first
+    the week total from summing the muscles or the cardio sports, and the change from the first
     progression point to the last. A gap between any other pair of rows is not
     a source: ten muscle counts can otherwise cover every integer in between.
     """
@@ -1283,6 +1285,13 @@ def oracle_derivatives(reference: dict | None) -> set[float]:
         values = _series(reference, "muscles", key)
         if len(values) >= 2:
             derived.add(sum(values))
+    # period_totals gives cardio per sport: the week total sums the sports.
+    for key in ("sessions", "moving_minutes", "km", "minutes"):
+        values = _series(reference, "cardio", key)
+        if len(values) >= 2:
+            derived.add(sum(values))
+            if key in ("moving_minutes", "minutes"):
+                derived.add(sum(values) / 60.0)
     for key in (
         "best_weight_kg", "best_reps", "best_e1rm",
         "max_weight_kg", "reps_at_max_weight",

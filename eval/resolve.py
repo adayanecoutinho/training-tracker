@@ -33,9 +33,16 @@ def week_before(day: date) -> date:
     return monday(day) - timedelta(days=7)
 
 
+def note_uri(uri: str) -> str:
+    """The ``notes://`` part of a URI. A gateway that prefixes resource URIs is handled."""
+    text = str(uri)
+    index = text.find("notes://")
+    return text[index:] if index > 0 else text
+
+
 def _normalize_uri(uri: str) -> str:
     """Percent-decode, strip accents, and lowercase before a role comparison."""
-    text = unquote(uri).replace("\\", "/")
+    text = unquote(note_uri(uri)).replace("\\", "/")
     text = unicodedata.normalize("NFKD", text)
     text = "".join(char for char in text if not unicodedata.combining(char))
     return text.lower()
@@ -113,6 +120,7 @@ def role_of(uri: str) -> str | None:
     mapped = _role_from_map(uri)
     if mapped is not None:
         return mapped
+    uri = note_uri(uri)
     normalized = _normalize_uri(uri)
     segments = _segments(uri)
     if _segment_is(segments, ("archive", "arquivo")) or "old-cycle" in normalized or "old cycle" in normalized:

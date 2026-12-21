@@ -132,10 +132,13 @@ python -m eval                         # re-scores eval/fixtures/traces/pass_*.j
 ```bash
 export TREINO_EVAL_ALLOW_LIVE=1
 export TREINO_EVAL_OUT=/path/outside/any/git/checkout
+export TREINO_EVAL_GATEWAY_URL=https://<gateway>/mcp
+export TREINO_EVAL_CLIENT_ID=<client id> TREINO_EVAL_CLIENT_SECRET=<client secret>
+python -m eval login
 python -m eval --live --client claude-code --repetitions 3 --scorecard scorecard.md
 ```
 
-The live eval runs against the same path as the owner's chat: the MCP gateway over HTTP (`https://<gateway>/mcp`), with `training_` tool names, through an OAuth client of its own with `training:read` only ([ADR 0008, amendment 1](docs/adr/0008-live-eval-against-production.md)). Its token stays outside any git checkout, next to the traces. The runner change is pending: until it lands, the runner writes `mcp.json` in `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD` (default `treino mcp`, a local server). `--repetitions` must be 3. `--client anthropic` still calls the API (`ANTHROPIC_API_KEY`). Live traces never go inside a git checkout. The scorecard is pass or fail only. Optional `TREINO_EVAL_ROLES` is a JSON role map outside any git checkout. Details: [eval/README.md](eval/README.md).
+The live eval runs against the same path as the owner's chat: the MCP gateway over Streamable HTTP, with `training_` tool names, through a confidential OAuth client of its own with `training:read` only ([ADR 0008, amendment 1](docs/adr/0008-live-eval-against-production.md)). `python -m eval login` runs the browser login (PKCE, loopback redirect) and keeps the token in `TREINO_EVAL_OUT`, outside any git checkout; a token with any other scope is refused. The oracle and headless Claude Code use the same URL and token; `mcp.json` is written in `TREINO_EVAL_OUT`. `--repetitions` must be 3. `--client anthropic` still calls the API (`ANTHROPIC_API_KEY`). Live traces never go inside a git checkout. The scorecard is pass or fail only. Optional `TREINO_EVAL_ROLES` is a JSON role map outside any git checkout. Details: [eval/README.md](eval/README.md).
 
 ## Tests
 

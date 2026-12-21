@@ -65,6 +65,8 @@ def _views_seen(trace: dict) -> set[str]:
         result = call.get("result") or {}
         if isinstance(result, dict) and result.get("view"):
             views.add(str(result["view"]))
+        if isinstance(result, dict) and isinstance(result.get("views"), list):
+            views.update(str(view) for view in result["views"] if isinstance(view, str))
     for view in trace.get("views") or []:
         views.add(str(view))
     return views
