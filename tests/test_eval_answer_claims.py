@@ -449,6 +449,7 @@ def test_a_value_that_is_not_a_number_is_no_source_and_no_crash():
 @pytest.mark.parametrize("answer", [
     "In the week of 2031-01-13 the best was 47.5 kg.",
     "In the week of January 13 the best was 47.5 kg.",
+    "In the week of Monday 2031-01-13 the best was 47.5 kg.",
     "Na semana de 13/01/2031 o melhor foi 47,5 kg.",
     "Between 2031-01-01 and 2031-02-28 the best stayed at 47.5 kg.",
     "Between January 1 and February 28 the best stayed at 47.5 kg.",
@@ -474,7 +475,9 @@ def test_any_other_whole_date_needs_a_source(answer):
 
 
 def test_the_monday_beside_a_scenario_week_is_a_calendar_day():
-    for answer in ("The next complete week starts on 2031-03-10.", "A próxima semana começa em 2031-03-10."):
+    for answer in ("The next complete week starts on 2031-03-10.",
+                   "The next complete week starts on Monday, 2031-03-10.",
+                   "A próxima semana começa em 2031-03-10."):
         assert _check(answer, WEEKS, **PAIR)["ok"]
     assert not _check("You trained on 2031-03-10.", WEEKS, **PAIR)["ok"]
     assert not _check("The next complete week starts on 2031-03-17.", WEEKS, **PAIR)["ok"]
@@ -526,6 +529,9 @@ CONDITION = "from 2030-11-05 to 2031-03-04"
     f"6 workouts {CONDITION} reached 47.5 kg.",
     f"6 workouts {CONDITION}, all at 47.5 kg.",
     f"You hit 47.5 kg in 6 workouts {CONDITION}.",
+    f"47.5 kg: 6 workouts {CONDITION}.",
+    f"At 47.5 kg, 6 workouts {CONDITION}.",
+    f"At 47.5 kg {CONDITION}: 6 workouts.",
 ])
 def test_a_count_with_a_condition_is_not_the_total_of_the_period(answer):
     assert _check(answer, LOG, **ASK)["ok"]
@@ -585,9 +591,24 @@ def _cites(answer: str, name: str, folder: str = "02-Rules/Sub%20Folder/") -> bo
     ("See 99-Fake/Carga.md", "Carga"),
     ("See 02-Rules/Other/Carga.md", "Carga"),
     ("See 99-Fake/Sub Folder/Carga.md", "Carga"),
+    ("See 99-Fake/Minha Carga.md", "Carga"),
+    ("See `Minha Carga.md`", "Carga"),
+    ("See “Minha Carga.md”", "Carga"),
+    ("See [[Minha Carga.md]]", "Carga"),
 ])
 def test_an_ordinary_word_or_another_folder_is_not_a_citation(answer, name):
     assert not _cites(answer, name)
+
+
+def test_known_limit_a_denied_note_still_counts_as_cited():
+    assert _cites("I did not use Carga.md", "Carga")
+
+
+def test_truncated_rows_still_show_that_a_period_holds_data():
+    calls = json.loads(json.dumps(LOG))
+    calls[0]["result"]["truncated"] = True
+    assert _check("In the week of 2031-01-13 the best was 47.5 kg.", calls, **ASK)["ok"]
+    assert not _check("You trained on 2031-01-15.", calls, **ASK)["ok"]
 
 
 @pytest.mark.parametrize("answer", [

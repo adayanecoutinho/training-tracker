@@ -311,7 +311,7 @@ _PREFIX = re.compile(
     r"(?P<week>\b(?:week|semana)(?:\s+(?:complet[ao]|seguinte))?"
     r"(?:\s+(?:of|de|do|(?:que\s+)?(?:start(?:s|ed|ing)|beg[ia]n(?:s|ning)?|iniciada|come[çc]a|come[çc]ou)))"
     r"(?:\s+(?:on|em|no|dia))*)|"
-    r"\b(?:from|in|during|de|em|durante))\s+[*_`]*$",
+    rf"\b(?:from|in|during|de|em|durante))\s+(?:(?:{_WEEKDAY})(?:-feira)?,?\s+)?[*_`]*$",
     re.I,
 )
 
@@ -504,6 +504,7 @@ class ReturnedRows:
         self.progression: dict[str, list[tuple[date, date, list[dict]]]] = {}
         self.totals: list[tuple[date, date, dict]] = []
         self.names: dict[str, str] = {}
+        self.seen: set[date] = set()  # days of every row, also of a truncated list
         for call in trace.get("tool_calls") or []:
             payload = call.get("result")
             if isinstance(payload, dict):
@@ -522,9 +523,10 @@ class ReturnedRows:
         view = payload.get("view")
         rows = payload.get("rows")
         if view in ("v_session_summary", "v_exercise_progression") and isinstance(rows, list):
+            rows = [row for row in rows if isinstance(row, dict) and _day(row.get("date"))]
+            self.seen.update(_day(row["date"]) for row in rows)
             if payload.get("truncated"):
                 return
-            rows = [row for row in rows if isinstance(row, dict) and _day(row.get("date"))]
             # A call up to the newest record covers what comes after it too.
             until = date.max if newest and last >= newest else last
             if view == "v_session_summary":
@@ -545,8 +547,7 @@ class ReturnedRows:
 
     def days(self) -> set[date]:
         """The days of the returned rows, and the bounds of the totals."""
-        groups = [*self.workouts, *(call for calls in self.progression.values() for call in calls)]
-        found = {_day(row["date"]) for _first, _last, rows in groups for row in rows}
+        found = set(self.seen)
         for first, last, _payload in self.totals:
             found.update(day for day in (first, last) if day not in (date.min, date.max))
         return found
@@ -629,6 +630,8 @@ _CLAIM_ENDS = re.compile(
     r"[*_`]*[^\S\n]*(?:$|[).;:|!?\n]|[,–—](?!\s*(?:all|each|every|at|with|com|where|that|which|que|todos|"
     r"todas|cada|only|reaching|hitting|above|below|acima|abaixo)\b))", re.I)
 _COUNT_THEN_PERIOD = re.compile(r"[^\S\n]*[,(:]?[^\S\n]*(?:the[^\S\n]+|a[^\S\n]+)?[*_`]*")
+# A load, a rep count or an RPE said before the claim is a condition too.
+_CONDITION = re.compile(r"\d\s*(?:kg|reps?)\b|\brpe\b", re.I)
 _COUNT_HEADER = re.compile(r"(?:#|n[ºo°.]*\s+de\s+|number\s+of\s+)?\s*(workouts?|sessions?|treinos?|sess[õo]es)", re.I)
 _SUBJECT_HEADER = re.compile(r"exerc|muscle|m[úu]sculo|sport|esporte|routine|rotina|ficha|type|tipo|lift", re.I)
 
@@ -756,7 +759,10 @@ def _check_counts(text: str, folded: str, chars: list[str], rows: ReturnedRows,
         trained = re.search(r"\b(?:trained|treinou)\s+[*_`]*$", text[:match.start()], re.I)
         if match.group("unit").lower() in ("times", "vezes") and not trained:
             continue
+        begin = _sentence_span(text, match.start())[0]
         for period in periods:
+            if _CONDITION.search(text, begin, max(begin, min(period.start, match.start()))):
+                continue
             if period.start >= match.end():
                 # "9 workouts from A to B", unless a condition follows.
                 joint = _COUNT_THEN_PERIOD.fullmatch(text, match.end(), period.start)

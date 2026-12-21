@@ -37,13 +37,25 @@ def _folders_match(folded: str, start: int, folders: list[str]) -> int | None:
     return None if re.search(r"[\w/\-.]$", folded[:start]) else start
 
 
+def _inside_longer_name(folded: str, start: int) -> bool:
+    """The name is the tail of another path or title: ``Other/My Note.md``, ```My Note.md```."""
+    line = folded[folded.rfind("\n", 0, start) + 1:start]
+    if "/" in re.split(r"[`\"“”*()\[\],;:|]", line)[-1]:
+        return True
+    for mark in "`\"":
+        if line.count(mark) % 2 and not line.endswith(mark):
+            return True
+    return any(line.rfind(left) > line.rfind(right) and not line.endswith(left)
+               for left, right in (("“", "”"), ("[[", "]]")))
+
+
 def note_references(text: str, uri: str) -> list[tuple[int, int]]:
     """Spans of ``text`` that name the note at ``uri``.
 
     A reference ends in ``.md``, follows the real folder of the note, or sits in
     backticks or ``[[ ]]``. Between quotes or asterisks the name may be a heading
     or plain emphasis, so it also needs a word such as "see" or "note" beside it.
-    A folder that is not the folder of the note makes it another note.
+    Another folder, or a longer title that ends in the same words, is another note.
     """
     folded = fold_same_length(text)
     parts = fold_same_length(unquote(uri.split("://", 1)[-1])).split("/")
@@ -53,7 +65,7 @@ def note_references(text: str, uri: str) -> list[tuple[int, int]]:
     found = []
     for match in re.finditer(rf"{re.escape(name)}(\.md\b)?(?!\w)", folded):
         start = _folders_match(folded, match.start(), folders)
-        if start is None:
+        if start is None or (not folded.endswith("notes://", 0, start) and _inside_longer_name(folded, start)):
             continue
         before, after = folded[max(0, start - 1):start], folded[match.end():match.end() + 1]
         linked = before == "`" == after or (folded.endswith("[[", 0, start) and after in ("]", "|", "#"))
