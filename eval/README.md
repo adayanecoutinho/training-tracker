@@ -24,15 +24,32 @@ That re-scores `eval/fixtures/traces/pass_*.json`. It is what CI runs.
 
 Do not point this at a real server from CI. Traces go outside any git checkout. The scorecard is the only file that can be committed.
 
+The live eval reaches the training MCP the same way as the owner's chat: the MCP gateway over Streamable HTTP, with the `training_` tool names and the server instructions the gateway forwards ([ADR 0008, amendment 1](../docs/adr/0008-live-eval-against-production.md)). It has its own confidential OAuth client at the gateway (authorization code with PKCE and a client secret, loopback redirect `http://127.0.0.1:<port>/callback`), with `training:read` only, so it never sees a write tool.
+
 ```bash
 export TREINO_EVAL_ALLOW_LIVE=1
 export TREINO_EVAL_OUT=/path/outside/any/git/checkout
+export TREINO_EVAL_GATEWAY_URL=https://<gateway>/mcp
+export TREINO_EVAL_OAUTH_METADATA_URL=https://<gateway>/.well-known/oauth-authorization-server  # optional
+export TREINO_EVAL_CLIENT_ID=<client id>
+export TREINO_EVAL_CLIENT_SECRET=<client secret>
+export TREINO_EVAL_PRIVATE_SCENARIOS=/path/outside/any/git/checkout/private.json
+python -m eval login            # once; again when the run asks for it
 python -m eval --live --client claude-code --repetitions 3 --scorecard scorecard.md
 ```
 
-The live eval targets the same path as the owner's chat: the MCP gateway over HTTP (`https://<gateway>/mcp`), with `training_` tool names and the server instructions the model receives ([ADR 0008, amendment 1](../docs/adr/0008-live-eval-against-production.md)). The eval has its own OAuth client at the gateway, with a loopback redirect and `training:read` only, so it never sees a write tool. The oracle calls the tools through the same client. The token stays outside any git checkout, next to the traces, and is never committed or logged. Three scenarios (exercise list, weekly volume by muscle, weekly cardio) move to session summary, period totals and exercise progression.
+| Variable | What it is |
+|---|---|
+| `TREINO_EVAL_GATEWAY_URL` | the gateway MCP endpoint; https only |
+| `TREINO_EVAL_OAUTH_METADATA_URL` | optional authorization server metadata URL; without it, discovery from the gateway URL (RFC 9728, then RFC 8414) |
+| `TREINO_EVAL_CLIENT_ID`, `TREINO_EVAL_CLIENT_SECRET` | the eval client; or `TREINO_EVAL_CLIENT_FILE`, a JSON file with `client_id` and `client_secret` outside any git checkout (default `gateway-client.json` in `TREINO_EVAL_OUT`) |
+| `TREINO_EVAL_LOGIN_PORT` | optional fixed loopback port for the login; default a free port |
 
-That runner change is pending. Until it lands, the runner writes `mcp.json` inside `TREINO_EVAL_OUT` from `TREINO_EVAL_SERVER_CMD`, with the server named `treino`, and the oracle uses the same command. The default is `treino mcp`, a local stdio server. The command must not contain a secret. Do not put a quote inside a token; quote a whole token only when a path has spaces. The stdio client keeps the mcp default environment plus a short list of system variables, and `mcp.json` repeats that `env`; `TREINO_MCP_DATABASE_URL` and `ANTHROPIC_API_KEY` are not copied. `--repetitions` must be 3. `--client anthropic` still needs `ANTHROPIC_API_KEY`.
+`python -m eval login` prints the authorize URL and opens the browser (`--no-browser` only prints it). The callback listens on `127.0.0.1` only and checks `state`. The request asks for `training:read` and names the gateway as `resource`. The token (and the refresh token) goes to `gateway-token.json` in `TREINO_EVAL_OUT`, mode 600 where the OS supports it; the file is refused inside a git checkout. The client secret is read from the environment or the client file each time and is never stored with the token. A token whose scope has anything besides `training:read` is refused, after the login and after every refresh, and is not stored. A live run refreshes a token that is less than ten minutes from expiry; without a refresh token, or when the refresh fails, it stops with "The gateway login is missing or expired. Run python -m eval login again."
+
+Before any model runs, the oracle calls the tools through the same URL and token with the MCP SDK's Streamable HTTP client: `training_session_summary` in short windows, `training_period_totals` for the last 56 days (the exercise done in the most workouts) and for the last complete week (sets per muscle, cardio per sport), `training_exercise_progression`, `training_cycle_state` when listed, and every note resource. A gateway or HTTP failure stops the run with a fixed message, without the URL, the token or the response text. Then `mcp.json` in `TREINO_EVAL_OUT` declares one HTTP server, `treino`, with the gateway URL and the bearer token in `headers`; it is written again with a fresh token before each turn, mode 600, and refused inside a git checkout. `--allowedTools` names each read tool the gateway listed, one by one (`mcp__treino__training_session_summary` and the rest, no wildcard), plus the two resource tools. Note URIs are matched on their `notes://` part, so a gateway that prefixes resource URIs keeps the roles.
+
+The old stdio path (`TREINO_EVAL_SERVER_CMD`, a local `treino mcp` or SSH) is gone from the live eval: it measured a server the owner's chat does not use. Someone who hosts the project without the gateway can still connect a chat to `treino mcp` over stdio; the live eval needs a Streamable HTTP endpoint with OAuth. `--repetitions` must be 3. `--client anthropic` still needs `ANTHROPIC_API_KEY` and goes through the same gateway client.
 
 `TREINO_EVAL_ROLES` is an optional JSON file outside any git checkout. It may sit in `TREINO_EVAL_OUT`. It maps a role to URIs or globs, for example `{"restrictions": ["notes://methodology/*/Regras/*restri*"], "current_cycle": ["notes://methodology/ciclo/*"]}`. The first matching role wins over built-in tokens. Without a map, URIs are percent-decoded and accent-folded: `restric` is a restriction, `teto` with `rpe` is a restriction, and `ciclo atual`, `ciclo-atual`, `ciclo_atual` or a `ciclo` path segment is the current cycle. Several restriction notes are one role. The note criterion passes if any of them was read. The judge receives the text of each.
 

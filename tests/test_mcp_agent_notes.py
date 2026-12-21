@@ -392,9 +392,10 @@ class ServerTests(Case):
         self.assertIn("Nothing here can be written.", self.server().instructions)
 
     def test_eval_harness_never_sees_the_write_tools(self):
-        from eval.server_cmd import split_server_command
+        from eval import oauth
 
-        self.assertNotIn("--http", split_server_command(None))
+        # The live eval asks the gateway for training:read only (ADR 0008, amendment 1).
+        self.assertEqual(oauth.SCOPE, "training:read")
         with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root)}), \
                 patch.object(MCPServer, "run", autospec=True) as run:
             self.assertEqual(cli.main(["mcp"]), 0)

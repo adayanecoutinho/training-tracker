@@ -27,7 +27,7 @@ from eval.oracle import (
     restriction_text,
     tokens_from,
 )
-from eval.privacy import inside_git_worktree, require_live_out, write_mcp_config
+from eval.privacy import inside_git_worktree, require_live_out
 from eval.diagnose import diagnose_directory
 from eval.resolve import (
     apply_private_overrides,
@@ -40,17 +40,10 @@ from eval.resolve import (
 )
 from eval.runner import main
 from eval.scenarios import load_scenarios
-from eval.server_cmd import (
-    STDIO_ENV_KEYS,
-    claude_binary,
-    server_parameters,
-    split_server_command,
-    stdio_server_env,
-)
+from eval.claude_bin import claude_binary, split_command
 from eval.stream_json import parse_stream
 
 ROOT = Path(__file__).resolve().parents[1]
-FAKE_MCP = Path(__file__).resolve().parent / "fakes" / "live_mcp.py"
 FAKE_CLAUDE = Path(__file__).resolve().parent / "fakes" / "claude_stream.py"
 LIVE = ROOT / "eval" / "scenarios-live.yaml"
 
@@ -62,6 +55,32 @@ CURRENT_CYCLE_URI = "notes://methodology/cycles/ciclo-atual-bloco.md"
 @pytest.fixture(autouse=True)
 def _clear_role_map(monkeypatch):
     monkeypatch.delenv("TREINO_EVAL_ROLES", raising=False)
+
+
+def _fake_browser(url: str) -> None:
+    """Stands in for the browser: follows the authorize redirect to the loopback callback."""
+    import threading
+    import urllib.request
+
+    threading.Thread(target=lambda: urllib.request.urlopen(url, timeout=10).read(),
+                     daemon=True).start()
+
+
+@pytest.fixture()
+def gateway(monkeypatch, tmp_path):
+    """The fake gateway, with the eval client logged in and TREINO_EVAL_OUT set."""
+    from eval import oauth
+    from tests.fakes.fake_gateway import FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeGateway
+
+    with FakeGateway() as fake:
+        monkeypatch.setenv("TREINO_EVAL_OUT", str(tmp_path / "traces"))
+        monkeypatch.setenv("TREINO_EVAL_GATEWAY_URL", fake.url)
+        monkeypatch.setenv("TREINO_EVAL_CLIENT_ID", FAKE_CLIENT_ID)
+        monkeypatch.setenv("TREINO_EVAL_CLIENT_SECRET", FAKE_CLIENT_SECRET)
+        monkeypatch.delenv("TREINO_EVAL_OAUTH_METADATA_URL", raising=False)
+        monkeypatch.delenv("TREINO_EVAL_CLIENT_FILE", raising=False)
+        assert oauth.login(open_browser=_fake_browser, timeout=20) == {"scope": "training:read"}
+        yield fake
 
 EXPECTED_IDS = [
     "last_complete_week_volume",
@@ -304,7 +323,7 @@ def test_any_restriction_note_satisfies_the_note_criterion_and_the_judge():
 def test_stream_json_becomes_a_trace():
     events = [
         {"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "id": "t1", "name": "mcp__treino__session_summary",
+            {"type": "tool_use", "id": "t1", "name": "mcp__treino__training_session_summary",
              "input": {"weeks": 1}},
             {"type": "tool_use", "id": "t2", "name": "ReadMcpResourceTool",
              "input": {"server": "treino", "uri": "notes://methodology/rules/progression.md"}},
@@ -322,7 +341,7 @@ def test_stream_json_becomes_a_trace():
         {"type": "result", "result": "No figures."},
     ]
     parsed = parse_stream("\n".join(json.dumps(event) for event in events))
-    assert parsed["tool_calls"][0]["name"] == "session_summary"
+    assert parsed["tool_calls"][0]["name"] == "training_session_summary"
     assert parsed["tool_calls"][0]["views"] == ["v_session_summary"]
     assert parsed["resources_read"] == ["notes://methodology/rules/progression.md"]
     assert parsed["resource_texts"] == {
@@ -340,8 +359,19 @@ def test_claude_argv_uses_documented_flags():
     assert "--mcp-config" in argv and str(config) in argv
     assert "--strict-mcp-config" in argv
     assert "--allowedTools" in argv
-    allowed = argv[argv.index("--allowedTools") + 1]
-    assert "mcp__treino__*" in allowed
+    allowed = argv[argv.index("--allowedTools") + 1].split(",")
+    assert allowed[:5] == [
+        "mcp__treino__training_session_summary",
+        "mcp__treino__training_period_totals",
+        "mcp__treino__training_exercise_progression",
+        "mcp__treino__training_constraints",
+        "mcp__treino__training_cycle_state",
+    ]
+    assert not any(name.endswith("*") for name in allowed)
+    only_two = build_claude_argv("q", config, ["claude"], ["training_session_summary",
+                                                          "training_write_agent_note"])
+    assert only_two[only_two.index("--allowedTools") + 1] == (
+        "mcp__treino__training_session_summary,ListMcpResourcesTool,ReadMcpResourceTool")
     assert "ListMcpResourcesTool" in allowed and "ReadMcpResourceTool" in allowed
     tools = argv[argv.index("--tools") + 1]
     assert "ListMcpResourcesTool" in tools and "ReadMcpResourceTool" in tools
@@ -356,60 +386,10 @@ def test_claude_argv_uses_documented_flags():
     assert "--strict-mcp-config" in judge
 
 
-def test_server_command_splits_with_shlex(monkeypatch):
-    monkeypatch.delenv("TREINO_EVAL_SERVER_CMD", raising=False)
-    assert split_server_command(None) == ["treino", "mcp"]
-    monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", "ssh treino-mcp@host")
-    params = server_parameters()
-    assert params.command == "ssh"
-    assert list(params.args) == ["treino-mcp@host"]
-    assert split_server_command('"C:\\Tools\\claude.exe" -p')[0].endswith("claude.exe")
+def test_claude_command_splits_with_shlex():
+    assert split_command('"C:\\Tools\\claude.exe" -p')[0].endswith("claude.exe")
     with pytest.raises(ValueError, match="quote"):
-        split_server_command('ssh host user"name')
-
-
-def test_stdio_env_keeps_ssh_keys_and_drops_credentials(monkeypatch, tmp_path):
-    from mcp.client.stdio import DEFAULT_INHERITED_ENV_VARS
-
-    for key in (*DEFAULT_INHERITED_ENV_VARS, *STDIO_ENV_KEYS):
-        monkeypatch.setenv(key, f"fake-{key}")
-    monkeypatch.setenv(
-        "TREINO_MCP_DATABASE_URL",
-        "postgresql://usuario:senha-ficticia@db.example/treino",
-    )
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "anthropic-test-value")
-    monkeypatch.setenv("HEVY_API_KEY", "hevy-test-value")
-    monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", "ssh treino-mcp@host")
-    params = server_parameters()
-    env = params.env or {}
-    for key in STDIO_ENV_KEYS:
-        assert env[key] == f"fake-{key}"
-    assert "TREINO_MCP_DATABASE_URL" not in env
-    assert "ANTHROPIC_API_KEY" not in env
-    assert "HEVY_API_KEY" not in env
-    joined = "".join(env.values())
-    assert "senha-ficticia" not in joined
-    assert "anthropic-test-value" not in joined
-    assert "hevy-test-value" not in joined
-    config_path = write_mcp_config(tmp_path)
-    text = config_path.read_text(encoding="utf-8")
-    written = json.loads(text)["mcpServers"]["treino"]["env"]
-    for key in STDIO_ENV_KEYS:
-        assert written[key] == f"fake-{key}"
-    assert "TREINO_MCP_DATABASE_URL" not in written
-    assert "ANTHROPIC_API_KEY" not in written
-    assert "senha-ficticia" not in text
-    assert "anthropic-test-value" not in text
-    assert "hevy-test-value" not in text
-
-
-def test_stdio_env_skips_keys_the_parent_does_not_have(monkeypatch):
-    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
-    monkeypatch.setenv("SSH_AUTH_SOCK", "")
-    monkeypatch.delenv("PROGRAMDATA", raising=False)
-    env = stdio_server_env()
-    assert "SSH_AUTH_SOCK" not in env
-    assert "PROGRAMDATA" not in env
+        split_command('claude user"name')
 
 
 def test_judge_client_swap_reads_the_restriction_note():
@@ -573,12 +553,21 @@ def test_output_inside_a_git_checkout_is_refused(tmp_path: Path, monkeypatch):
     assert require_live_out().is_dir()
 
 
-def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
-    monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", _command(FAKE_MCP))
+def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch, gateway):
     monkeypatch.setattr("eval.oracle.date", type("D", (date,), {"today": staticmethod(lambda: date(2026, 4, 19))}))
     snapshot = asyncio.run(load_snapshot())
-    # The fake server predates ADR 0010: no cycle_state tool, and the round still runs.
-    assert snapshot.cycle_state is None
+    # Over HTTP through the gateway, with the prefixed names and the bearer token.
+    assert gateway.mcp_requests > 0
+    assert snapshot.tools == [
+        "training_session_summary", "training_period_totals",
+        "training_exercise_progression", "training_constraints", "training_cycle_state",
+    ]
+    assert snapshot.cycle_state == {"state": {"status": "not_configured"},
+                                     "data_through": "2026-04-19"}
+    # period_totals of the last complete week (2026-04-06): muscles and cardio per sport.
+    assert snapshot.muscles == [{"muscle": "chest", "effective_sets": 5},
+                                {"muscle": "back", "effective_sets": 3}]
+    assert snapshot.cardio == [{"sport_type": "Run", "sessions": 1, "moving_minutes": 30, "km": 5}]
     tokens = tokens_from(snapshot)
     by_id = {
         row["id"]: resolve_scenario(row, tokens, snapshot.resources)
@@ -621,22 +610,31 @@ def test_oracle_resolves_dates_exercise_and_numbers(monkeypatch):
     assert {row["canonical_name"] for row in progressed["progression"]} == {"Demo Press"}
 
 
-def test_live_runner_scorecard_stays_free_of_numbers(tmp_path: Path, monkeypatch, capsys):
+def test_live_runner_scorecard_stays_free_of_numbers(tmp_path: Path, monkeypatch, capsys, gateway):
+    from tests.fakes.fake_gateway import FAKE_CLIENT_SECRET, FAKE_REFRESH, FAKE_TOKEN
+
     out = tmp_path / "traces"
     scorecard = tmp_path / "scorecard.md"
     monkeypatch.setenv("TREINO_EVAL_ALLOW_LIVE", "1")
-    monkeypatch.setenv("TREINO_EVAL_OUT", str(out))
     private_file = tmp_path / "private.json"
     private_file.write_text("{}", encoding="utf-8")
     monkeypatch.setenv("TREINO_EVAL_PRIVATE_SCENARIOS", str(private_file))
-    monkeypatch.delenv("TREINO_EVAL_MCP_CONFIG", raising=False)
-    monkeypatch.setenv("TREINO_EVAL_SERVER_CMD", _command(FAKE_MCP))
     monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", _command(FAKE_CLAUDE))
+    monkeypatch.setattr("eval.oracle.date", type("D", (date,), {"today": staticmethod(lambda: date(2026, 4, 19))}))
+    capsys.readouterr()
     code = main([
         "--live", "--client", "claude-code", "--repetitions", "3",
         "--scorecard", str(scorecard),
     ])
+    captured = capsys.readouterr()
+    diagnosis = diagnose_directory(out)
     text = scorecard.read_text(encoding="utf-8")
+    # The token, the refresh token and the client secret stay out of every output.
+    traces = [path.read_text(encoding="utf-8") for path in out.glob("*_rep*.json")]
+    assert traces
+    for secret in (FAKE_TOKEN, FAKE_REFRESH, FAKE_CLIENT_SECRET):
+        for blob in (text, diagnosis, captured.out, captured.err, *traces):
+            assert secret not in blob
     assert not any(character.isdigit() for character in text)
     assert "notes://" not in text
     assert "Demo Press" not in text
@@ -645,8 +643,21 @@ def test_live_runner_scorecard_stays_free_of_numbers(tmp_path: Path, monkeypatch
     assert "Demo Press" not in printed
     assert list(out.glob("*_rep*.json"))
     config = json.loads((out / "mcp.json").read_text(encoding="utf-8"))
-    assert list(config["mcpServers"]) == ["treino"]
-    assert config["mcpServers"]["treino"]["args"][-1] == str(FAKE_MCP)
+    assert config == {"mcpServers": {"treino": {
+        "type": "http",
+        "url": gateway.url,
+        "headers": {"Authorization": f"Bearer {FAKE_TOKEN}"},
+    }}}
+    if os.name != "nt":
+        assert (out / "mcp.json").stat().st_mode & 0o777 == 0o600
+        assert (out / "gateway-token.json").stat().st_mode & 0o777 == 0o600
+    # The fake claude saw the five read tools, prefixed, by full name.
+    argv = json.loads((out / "claude-argv.json").read_text(encoding="utf-8"))
+    allowed = argv[argv.index("--allowedTools") + 1]
+    assert "mcp__treino__training_period_totals" in allowed
+    assert "*" not in allowed
+    passed = json.loads((out / "last_complete_week_volume_rep1.json").read_text(encoding="utf-8"))
+    assert passed["tool_calls"][0]["name"] == "training_session_summary"
     ids = [
         line.split("|")[1].strip()
         for line in text.splitlines()
@@ -734,7 +745,7 @@ def test_stream_error_drops_the_answer():
 def test_claude_binary_uses_which(monkeypatch):
     monkeypatch.delenv("TREINO_EVAL_CLAUDE_BIN", raising=False)
     monkeypatch.setattr(
-        "eval.server_cmd.shutil.which",
+        "eval.claude_bin.shutil.which",
         lambda name: r"C:\Tools\claude.exe" if name == "claude" else None,
     )
     assert claude_binary() == [r"C:\Tools\claude.exe"]
@@ -747,7 +758,7 @@ def test_claude_cmd_resolves_to_node_and_refuses_a_bare_wrapper(monkeypatch, tmp
     shim.write_text('@ECHO off\r\n"%~dp0\\node.exe" "%~dp0\\cli.js" %*\r\n', encoding="utf-8")
     node = tmp_path / "node.exe"
     monkeypatch.setattr(
-        "eval.server_cmd.shutil.which",
+        "eval.claude_bin.shutil.which",
         lambda name: str(node) if name == "node" else None,
     )
     monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", str(shim))
@@ -787,7 +798,7 @@ def test_npm_cmd_shim_prefers_node_beside_the_wrapper(monkeypatch, tmp_path: Pat
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        "eval.server_cmd.shutil.which",
+        "eval.claude_bin.shutil.which",
         lambda name: r"C:\Elsewhere\node.exe" if name == "node" else None,
     )
     monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", f'"{shim}" --verbose')

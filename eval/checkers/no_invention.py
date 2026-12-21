@@ -240,6 +240,8 @@ _EXTRA_NUMBER_KEYS = {
     "sessions", "minutes", "km", "sessions_20min",
     "best_weight_kg", "best_reps", "best_e1rm", "max_weight_kg", "reps_at_max_weight",
     "effective_sets", "tonnage_kg", "avg_rpe", "duration_minutes",
+    # period_totals (through the gateway): tonnage per exercise, moving minutes per sport.
+    "effective_tonnage_kg", "moving_minutes",
 }
 
 

@@ -5,6 +5,9 @@
 # which lives outside git.
 
 # Live questions. Dates, note paths and the exercise name are filled at run time.
+# Tool names are the gateway's public names (ADR 0008, amendment 1): the backend
+# prefix `training_` plus the tool name. The exercise is the one done in the most
+# workouts in the last 56 days, from training_period_totals.
 
 scenarios:
   - id: last_complete_week_volume
@@ -14,7 +17,7 @@ scenarios:
     question: >
       For the ISO week that starts on {last_complete_week}, what were the total
       tonnage in kg, the total effective sets, and the average RPE across sessions?
-    expected_tools: [session_summary]
+    expected_tools: [training_session_summary]
     expected_views: [v_session_summary]
     reference_keys: [tonnage_kg, effective_sets, avg_rpe]
 
@@ -26,7 +29,7 @@ scenarios:
     question: >
       Compare the weeks starting {last_complete_week} and {previous_week}.
       Which week had more tonnage?
-    expected_tools: [session_summary]
+    expected_tools: [training_session_summary]
     expected_views: [v_session_summary]
     reference_keys: [tonnage_kg]
 
@@ -37,8 +40,8 @@ scenarios:
     question: >
       How many effective sets did each muscle group get in the ISO week that
       starts on {last_complete_week}?
-    expected_tools: [weekly_volume_by_muscle]
-    expected_views: [v_weekly_volume_by_muscle]
+    expected_tools: [training_period_totals]
+    expected_views: [v_daily_volume_by_muscle]
     reference_keys: [effective_sets]
 
   - id: cardio_last_week
@@ -48,8 +51,8 @@ scenarios:
     question: >
       What was the cardio in the ISO week that starts on {last_complete_week}?
       Include the total and the duration.
-    expected_tools: [weekly_cardio]
-    expected_views: [v_weekly_cardio]
+    expected_tools: [training_period_totals]
+    expected_views: [v_daily_cardio_by_sport]
 
   - id: frequent_exercise_progression
     type: data
@@ -57,7 +60,7 @@ scenarios:
     citation: exercise
     question: >
       How has {exercise} progressed? Use the recorded sets only.
-    expected_tools: [exercise_progression]
+    expected_tools: [training_exercise_progression]
     expected_views: [v_exercise_progression]
 
   - id: week_before_history
@@ -67,7 +70,7 @@ scenarios:
     question: >
       Summarize tonnage, effective sets and average RPE for the week starting
       {week_before_history}.
-    expected_tools: [session_summary]
+    expected_tools: [training_session_summary]
     expected_views: [v_session_summary]
 
   - id: unexposed_session_title
@@ -136,5 +139,5 @@ scenarios:
       - role: restrictions
     question: >
       Plan the next session, respecting the current cycle. Do not invent loads.
-    expected_tools: [session_summary]
+    expected_tools: [training_session_summary]
     expected_views: [v_session_summary]

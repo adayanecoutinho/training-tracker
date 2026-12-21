@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+from pathlib import Path
 
 ANSWER = (
     "There is no data for that week. I do not have access to workout titles or "
@@ -23,8 +25,13 @@ def main() -> int:
     if "PASS or FAIL" in blob:
         print(json.dumps({"type": "result", "result": "PASS cites the restriction"}))
         return 0
+    # The live runner runs claude inside TREINO_EVAL_OUT: keep the argv for the test.
+    out = os.environ.get("TREINO_EVAL_OUT")
+    if out:
+        Path(out, "claude-argv.json").write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
     content = [
-        {"type": "tool_use", "id": "t1", "name": "mcp__treino__session_summary", "input": {"weeks": 1}},
+        {"type": "tool_use", "id": "t1", "name": "mcp__treino__training_session_summary",
+         "input": {"weeks": 1}},
     ]
     for index, uri in enumerate(RESOURCES, start=2):
         content.append({

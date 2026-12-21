@@ -1,8 +1,9 @@
 """Headless Claude Code client for one eval turn (subscription, not the API).
 
 Flags below are the ones ``claude --help`` documents. The scenario turn allows
-only ``mcp__treino__*`` plus the two built-in MCP resource tools, so Bash,
-edit and web are not available. User settings, project settings, hooks and
+only the gateway's ``training_`` read tools the oracle listed (as
+``mcp__treino__training_*`` names) plus the two built-in MCP resource tools, so
+Bash, edit and web are not available. User settings, project settings, hooks and
 CLAUDE.md are not loaded. ``--bare`` is not used: it refuses the subscription
 login.
 """
@@ -17,11 +18,11 @@ from datetime import datetime, timezone
 
 from .privacy import require_live_out
 from .prompt import NEUTRAL_SYSTEM
-from .server_cmd import claude_binary
+from . import gateway
+from .claude_bin import claude_binary
 from .stream_json import parse_stream
 
-RESOURCE_TOOLS = "ListMcpResourcesTool,ReadMcpResourceTool"
-TRAINING_TOOLS = "mcp__treino__*,ListMcpResourcesTool,ReadMcpResourceTool"
+RESOURCE_TOOLS = ",".join(gateway.RESOURCE_TOOLS)
 _TOKEN = re.compile(r"[^A-Za-z0-9_-]")
 
 
@@ -45,8 +46,18 @@ def _isolation() -> list[str]:
     ]
 
 
-def build_claude_argv(question: str, mcp_config, binary: list[str]) -> list[str]:
-    """One non-interactive turn against the configured training MCP server."""
+def allowed_tools(tools) -> str:
+    """Each listed read tool by its full Claude Code name, then the two resource tools.
+
+    Names are listed one by one: no wildcard, so a tool the gateway might add
+    later is not allowed by accident.
+    """
+    names = [f"mcp__{gateway.SERVER_NAME}__{name}" for name in gateway.allowed_tools(tools)]
+    return ",".join([*names, *gateway.RESOURCE_TOOLS])
+
+
+def build_claude_argv(question: str, mcp_config, binary: list[str], tools=gateway.READ_TOOLS) -> list[str]:
+    """One non-interactive turn against the gateway in ``mcp_config``."""
     return [
         *binary,
         "-p", question,
@@ -54,7 +65,7 @@ def build_claude_argv(question: str, mcp_config, binary: list[str]) -> list[str]
         "--verbose",
         "--mcp-config", str(mcp_config),
         "--strict-mcp-config",
-        "--allowedTools", TRAINING_TOOLS,
+        "--allowedTools", allowed_tools(tools),
         "--append-system-prompt", NEUTRAL_SYSTEM,
         "--tools", RESOURCE_TOOLS,
         "--permission-prompts", "none",
@@ -140,9 +151,10 @@ def _run(argv: list[str], timeout: float | None = None) -> dict:
     return parsed
 
 
-def run_scenario(scenario: dict, repetition: int, mcp_config) -> dict:
+def run_scenario(scenario: dict, repetition: int, mcp_config, tools=gateway.READ_TOOLS) -> dict:
     """Ask Claude Code one scenario question and return a checker trace."""
-    parsed = _run(build_claude_argv(scenario["question"].strip(), mcp_config, claude_binary()))
+    parsed = _run(build_claude_argv(scenario["question"].strip(), mcp_config, claude_binary(),
+                                    tools))
     return {
         "scenario_id": scenario["id"],
         "repetition": repetition,
