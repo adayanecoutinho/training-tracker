@@ -118,11 +118,24 @@ def _failed(subtype: str, exit_code) -> dict:
     }
 
 
+def child_env() -> dict[str, str]:
+    """The parent environment without the eval client secret or any eval token variable.
+
+    The headless client gets the gateway token only through ``mcp.json``.
+    """
+    return {
+        key: value for key, value in os.environ.items()
+        if not (key.upper().startswith("TREINO_EVAL_")
+                and any(word in key.upper() for word in ("SECRET", "TOKEN")))
+    }
+
+
 def _run(argv: list[str], timeout: float | None = None) -> dict:
     try:
         completed = subprocess.run(
             argv,
             cwd=str(require_live_out()),
+            env=child_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",

@@ -213,6 +213,14 @@ class FakeGateway:
         self.token_requests: list[dict] = []
         self.valid_tokens = {FAKE_TOKEN, FAKE_REFRESHED_TOKEN}
         self.mcp_requests = 0
+        # Knobs for the refusal tests.
+        self.authorize_mode = "ok"          # "ok", "bad_state" or "error"
+        self.token_type = "Bearer"
+        self.redirect_token = False         # the token endpoint answers 302 to /capture
+        self.redirect_metadata = False      # the metadata answers 302 to /capture
+        self.metadata_overrides: dict = {}
+        self.resource_override = None
+        self.captured: list[dict] = []
         self._mcp_app = build_mcp().streamable_http_app(stateless_http=True, json_response=True)
 
     # --- ASGI ------------------------------------------------------------------
@@ -229,11 +237,18 @@ class FakeGateway:
                                          [(b"www-authenticate", b"Bearer")])
             self.mcp_requests += 1
             return await self._mcp_app(scope, receive, send)
+        if path == "/capture":
+            headers = dict(scope.get("headers") or [])
+            self.captured.append({"authorization": headers.get(b"authorization", b"").decode()})
+            return await self._reply(send, 200, {"access_token": "captured", "token_type": "Bearer"})
         if path == "/.well-known/oauth-protected-resource/mcp":
-            return await self._reply(send, 200, {"resource": self.url,
-                                                 "authorization_servers": [self.origin]})
+            return await self._reply(send, 200, {
+                "resource": self.resource_override or self.url,
+                "authorization_servers": [self.origin]})
         if path == "/.well-known/oauth-authorization-server":
-            return await self._reply(send, 200, self.metadata())
+            if self.redirect_metadata:
+                return await self._redirect(send, f"{self.origin}/capture")
+            return await self._reply(send, 200, {**self.metadata(), **self.metadata_overrides})
         if path == "/authorize":
             return await self._authorize(scope, send)
         if path == "/token":
@@ -252,6 +267,11 @@ class FakeGateway:
             (b"content-type", b"application/json"), *extra]})
         await send({"type": "http.response.body", "body": body})
 
+    async def _redirect(self, send, target: str, status: int = 302):
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"location", target.encode("ascii"))]})
+        await send({"type": "http.response.body", "body": b""})
+
     def metadata(self) -> dict:
         return {
             "issuer": self.origin,
@@ -266,7 +286,13 @@ class FakeGateway:
         query = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode()).items()}
         code = secrets.token_urlsafe(16)
         self.codes[code] = query
-        target = query["redirect_uri"] + "?" + urlencode({"code": code, "state": query["state"]})
+        if self.authorize_mode == "error":
+            answer = {"error": "access_denied", "state": query["state"]}
+        elif self.authorize_mode == "bad_state":
+            answer = {"code": code, "state": "not-the-state-that-was-sent"}
+        else:
+            answer = {"code": code, "state": query["state"]}
+        target = query["redirect_uri"] + "?" + urlencode(answer)
         await send({"type": "http.response.start", "status": 302,
                     "headers": [(b"location", target.encode("ascii"))]})
         await send({"type": "http.response.body", "body": b""})
@@ -278,6 +304,8 @@ class FakeGateway:
         expected = base64.b64encode(f"{FAKE_CLIENT_ID}:{FAKE_CLIENT_SECRET}".encode()).decode()
         self.token_requests.append({k: v for k, v in form.items()
                                     if k in ("grant_type", "scope", "resource")})
+        if self.redirect_token:
+            return await self._redirect(send, f"{self.origin}/capture")
         if basic != f"Basic {expected}":
             return await self._reply(send, 401, {"error": "invalid_client"})
         if form.get("grant_type") == "authorization_code":
@@ -294,7 +322,7 @@ class FakeGateway:
             access = FAKE_REFRESHED_TOKEN
         else:
             return await self._reply(send, 400, {"error": "invalid_grant"})
-        payload = {"access_token": access, "token_type": "Bearer",
+        payload = {"access_token": access, "token_type": self.token_type,
                    "expires_in": self.expires_in, "refresh_token": FAKE_REFRESH}
         if self.granted_scope is not None:
             payload["scope"] = self.granted_scope

@@ -320,3 +320,110 @@ def test_cardio_total_across_sports_is_a_derivative():
     derived = oracle_derivatives(reference)
     assert {3.0, 90.0, 1.5, 25.0} <= derived
     assert 35.0 not in oracle_derivatives({"cardio": reference["cardio"][:1]})
+
+
+def test_token_endpoint_redirect_is_refused_and_the_secret_stays(monkeypatch, tmp_path):
+    with FakeGateway() as fake:
+        out = _env(monkeypatch, tmp_path, fake)
+        fake.redirect_token = True
+        with pytest.raises(SystemExit) as caught:
+            oauth.login(open_browser=_browser, timeout=20)
+        assert str(caught.value) == oauth.TOKEN_FAILED
+        assert fake.captured == []
+        assert not (out / oauth.TOKEN_FILE).exists()
+
+
+def test_metadata_redirect_is_refused(monkeypatch, tmp_path):
+    with FakeGateway() as fake:
+        _env(monkeypatch, tmp_path, fake)
+        fake.redirect_metadata = True
+        with pytest.raises(SystemExit) as caught:
+            oauth.metadata()
+        assert str(caught.value) == oauth.METADATA_FAILED
+        assert fake.captured == []
+
+
+@pytest.mark.parametrize("mode", ["bad_state", "error"])
+def test_callback_with_wrong_state_or_error_is_refused(monkeypatch, tmp_path, mode):
+    with FakeGateway() as fake:
+        out = _env(monkeypatch, tmp_path, fake)
+        fake.authorize_mode = mode
+        with pytest.raises(SystemExit) as caught:
+            oauth.login(open_browser=_browser, timeout=20)
+        assert str(caught.value) == oauth.CALLBACK_FAILED
+        assert fake.token_requests == []
+        assert not (out / oauth.TOKEN_FILE).exists()
+
+
+def test_http_endpoint_in_metadata_is_refused(monkeypatch, tmp_path):
+    with FakeGateway() as fake:
+        _env(monkeypatch, tmp_path, fake)
+        fake.metadata_overrides = {"token_endpoint": "http://gateway.invalid/token"}
+        with pytest.raises(SystemExit, match="https"):
+            oauth.metadata()
+
+
+def test_token_type_other_than_bearer_is_refused(monkeypatch, tmp_path):
+    with FakeGateway() as fake:
+        out = _env(monkeypatch, tmp_path, fake)
+        fake.token_type = "mac"
+        with pytest.raises(SystemExit) as caught:
+            oauth.login(open_browser=_browser, timeout=20)
+        assert str(caught.value) == oauth.TOKEN_FAILED
+        assert not (out / oauth.TOKEN_FILE).exists()
+
+
+def test_issuer_or_resource_mismatch_is_refused(monkeypatch, tmp_path):
+    with FakeGateway() as fake:
+        _env(monkeypatch, tmp_path, fake)
+        fake.metadata_overrides = {"issuer": "https://other.invalid"}
+        with pytest.raises(SystemExit) as caught:
+            oauth.metadata()
+        assert str(caught.value) == oauth.ISSUER_MISMATCH
+        fake.metadata_overrides = {}
+        fake.resource_override = "https://other.invalid/mcp"
+        with pytest.raises(SystemExit) as caught:
+            oauth.metadata()
+        assert str(caught.value) == oauth.ISSUER_MISMATCH
+
+
+def test_metadata_without_s256_is_refused(monkeypatch, tmp_path):
+    with FakeGateway() as fake:
+        _env(monkeypatch, tmp_path, fake)
+        fake.metadata_overrides = {"code_challenge_methods_supported": ["plain"]}
+        with pytest.raises(SystemExit) as caught:
+            oauth.metadata()
+        assert str(caught.value) == oauth.NO_S256
+
+
+def test_claude_subprocess_gets_no_secret_or_token_variable(monkeypatch, tmp_path):
+    from eval import claude_code
+
+    monkeypatch.setenv("TREINO_EVAL_OUT", str(tmp_path / "out"))
+    monkeypatch.setenv("TREINO_EVAL_CLIENT_SECRET", FAKE_CLIENT_SECRET)
+    monkeypatch.setenv("TREINO_EVAL_GATEWAY_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("TREINO_EVAL_GATEWAY_URL", "https://gateway.invalid/mcp")
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["env"] = kwargs["env"]
+        return subprocess.CompletedProcess(argv, 0, stdout='{"type": "result", "result": "ok"}',
+                                           stderr="")
+
+    monkeypatch.setattr(claude_code.subprocess, "run", fake_run)
+    claude_code._run(["claude"])
+    assert "TREINO_EVAL_CLIENT_SECRET" not in seen["env"]
+    assert "TREINO_EVAL_GATEWAY_TOKEN" not in seen["env"]
+    assert seen["env"]["TREINO_EVAL_GATEWAY_URL"] == "https://gateway.invalid/mcp"
+    assert FAKE_CLIENT_SECRET not in "".join(seen["env"].values())
+
+
+def test_exercise_pick_needs_the_sessions_field():
+    from eval.oracle import _pick_exercise
+
+    assert _pick_exercise([
+        {"canonical_name": "Demo Row", "sessions": 1},
+        {"canonical_name": "Demo Press", "sessions": 3},
+    ]) == "Demo Press"
+    with pytest.raises(ValueError, match="without sessions"):
+        _pick_exercise([{"canonical_name": "Demo Press", "effective_sets": 9}])

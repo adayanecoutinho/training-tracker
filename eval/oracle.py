@@ -101,11 +101,20 @@ async def _cycle_state(client, listed: set[str]) -> dict | None:
 
 
 def _pick_exercise(rows: list[dict]) -> str:
-    """The exercise done in the most workouts of the window; ties by name."""
+    """The exercise done in the most workouts of the window; ties by name.
+
+    ``sessions`` is the workout count of each exercise row in ``period_totals``
+    (``mcp_data._TOTALS_SQL``). A row without it stops the run: an alphabetical
+    pick would not be the most frequent exercise.
+    """
     named = [row for row in rows if str(row.get("canonical_name") or "").strip()]
     if not named:
         raise ValueError("period_totals returned no exercises")
-    named.sort(key=lambda row: (-int(row.get("sessions") or 0), str(row["canonical_name"])))
+    for row in named:
+        count = row.get("sessions")
+        if isinstance(count, bool) or not isinstance(count, (int, float)):
+            raise ValueError("period_totals returned exercise rows without sessions")
+    named.sort(key=lambda row: (-float(row["sessions"]), str(row["canonical_name"])))
     return str(named[0]["canonical_name"])
 
 

@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .gateway import check_url, gateway_url
 from .privacy import inside_git_worktree, require_live_out, write_private_file
@@ -64,6 +64,11 @@ NO_CLIENT = (
     "TREINO_EVAL_CLIENT_SECRET, or put them in TREINO_EVAL_CLIENT_FILE."
 )
 CALLBACK_FAILED = "The login did not come back with a valid code."
+ISSUER_MISMATCH = (
+    "The OAuth metadata names another issuer or another resource than the one it was "
+    "fetched for. The eval refuses it."
+)
+NO_S256 = "The authorization server does not support PKCE with S256. The eval refuses it."
 
 
 class OAuthError(SystemExit):
@@ -125,10 +130,28 @@ def _save_token(payload: dict) -> None:
 # --- HTTP --------------------------------------------------------------------------
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    """Every OAuth call refuses a redirect.
+
+    urllib follows 301/302/303 on a POST and copies the headers, Basic
+    authentication included, to the new location; an https metadata URL could
+    also be sent on to http. A 3xx answer is an error instead.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401, ARG002
+        return None
+
+
+_OPENER = build_opener(_NoRedirect)
+
+
+def _open(request: Request):
+    return _OPENER.open(request, timeout=HTTP_TIMEOUT)
+
+
 def _get_json(url: str) -> dict | None:
     try:
-        with urlopen(Request(url, headers={"Accept": "application/json"}),
-                     timeout=HTTP_TIMEOUT) as response:
+        with _open(Request(url, headers={"Accept": "application/json"})) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except (URLError, OSError, ValueError):
         return None
@@ -149,8 +172,7 @@ def _post_form(url: str, fields: dict, client_id: str, secret: str, method: str)
         body["client_id"] = client_id
     data = urlencode(body).encode("ascii")
     try:
-        with urlopen(Request(url, data=data, headers=headers, method="POST"),
-                     timeout=HTTP_TIMEOUT) as response:
+        with _open(Request(url, data=data, headers=headers, method="POST")) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except (URLError, OSError, ValueError):
         raise OAuthError(TOKEN_FAILED) from None
@@ -170,14 +192,37 @@ def _form(value: str) -> str:
 # --- metadata ----------------------------------------------------------------------
 
 
-def _well_known(url: str, suffix: str) -> list[str]:
-    """RFC 8414 / 9728: the well-known path goes before the resource path."""
+def _well_known(url: str, suffix: str) -> list[tuple[str, str]]:
+    """RFC 8414 / 9728: the well-known path goes before the resource path.
+
+    Each candidate comes with the identifier its document must name: the
+    issuer (RFC 8414 3.3) or the resource (RFC 9728 3.3).
+    """
     parts = urlsplit(url)
     origin = f"{parts.scheme}://{parts.netloc}"
     path = parts.path.rstrip("/")
-    found = [f"{origin}/.well-known/{suffix}{path}"] if path else []
-    found.append(f"{origin}/.well-known/{suffix}")
+    found = [(f"{origin}/.well-known/{suffix}{path}", origin + path)] if path else []
+    found.append((f"{origin}/.well-known/{suffix}", origin))
     return found
+
+
+def _same(left, right: str) -> bool:
+    return isinstance(left, str) and left.rstrip("/") == right.rstrip("/")
+
+
+def _authorization_servers() -> list[str]:
+    """``authorization_servers`` of the gateway, whose ``resource`` must be the gateway URL."""
+    url = gateway_url()
+    for candidate, _identifier in _well_known(url, "oauth-protected-resource"):
+        resource = _get_json(candidate)
+        if resource is None:
+            continue
+        if not _same(resource.get("resource"), url):
+            raise OAuthError(ISSUER_MISMATCH)
+        servers = resource.get("authorization_servers")
+        if isinstance(servers, list) and servers:
+            return [str(item) for item in servers if isinstance(item, str)]
+    return []
 
 
 def metadata() -> dict:
@@ -186,22 +231,24 @@ def metadata() -> dict:
     payload = None
     if explicit:
         payload = _get_json(check_url(explicit, METADATA_VAR))
+        # The owner gives this URL; the document must still name an https issuer.
+        if payload is not None:
+            issuer = payload.get("issuer")
+            if not isinstance(issuer, str) or not issuer:
+                raise OAuthError(ISSUER_MISMATCH)
+            check_url(issuer, "the OAuth issuer")
     else:
-        issuers: list[str] = []
-        for candidate in _well_known(gateway_url(), "oauth-protected-resource"):
-            resource = _get_json(candidate)
-            servers = (resource or {}).get("authorization_servers")
-            if isinstance(servers, list) and servers:
-                issuers = [str(item) for item in servers if isinstance(item, str)]
-                break
-        for issuer in issuers[:1] or [gateway_url()]:
+        for issuer in _authorization_servers()[:1] or [gateway_url()]:
             check_url(issuer, "the authorization server")
             for suffix in ("oauth-authorization-server", "openid-configuration"):
-                for candidate in _well_known(issuer, suffix):
+                for candidate, expected in _well_known(issuer, suffix):
                     payload = _get_json(candidate)
                     if payload and payload.get("token_endpoint"):
+                        if not _same(payload.get("issuer"), expected):
+                            raise OAuthError(ISSUER_MISMATCH)
                         break
-                if payload and payload.get("token_endpoint"):
+                    payload = None
+                if payload:
                     break
     if not payload:
         raise OAuthError(METADATA_FAILED)
@@ -210,6 +257,9 @@ def metadata() -> dict:
         if not isinstance(value, str) or not value:
             raise OAuthError(METADATA_FAILED)
         check_url(value, "the OAuth " + key.replace("_", " "))
+    methods = payload.get("code_challenge_methods_supported")
+    if methods is not None and (not isinstance(methods, list) or "S256" not in methods):
+        raise OAuthError(NO_S256)
     return payload
 
 
