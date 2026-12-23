@@ -10,12 +10,14 @@ description: Como o projeto funciona hoje (fontes, scripts, banco, relatórios e
 ## Visão geral
 
 ```
-Hevy (musculação) ──dump.py / sync.py──┐
-Strava (cardio) ────sync_strava.py─────┼──> Postgres ──report.py──> reports/relatorio-AAAA-MM-DD.md ──> coach (agents/coach.md)
-Logs do Obsidian ───import_obsidian.py─┘        └──load_steps.py──> reports/cargas-*.md
+Hevy (musculação) ──dump.py / sync.py──┐               ┌──report.py──────> reports/relatorio-AAAA-MM-DD.md
+Strava (cardio) ────sync_strava.py─────┼──> Postgres ──┼──load_steps.py──> reports/cargas-*.md
+Logs do Obsidian ───import_obsidian.py─┘               ├──treino painel──> data/painel/index.html
+                                                       └──treino mcp─────> chat de IA, sem persona
 ```
 
 - **Fonte única por tipo:** musculação vem do Hevy; cardio vem do Strava; logs manuais antigos vêm do Obsidian (somente leitura).
+- **Chat:** qualquer chat ligado ao `treino mcp` recebe os números das visões e as notas do cofre; não há prompt de coach ([ADR 0007](adr/0007-no-coach-prompt.md)). Em produção ele chega pelo gateway e só escreve na pasta do agente e nas rotinas do Hevy (ver [Scripts](#scripts)).
 - **Banco:** qualquer Postgres 13+ apontado por `DATABASE_URL` (padrão: Supabase local na porta 58322). Configuração lida do `.env` por `env.py`.
 - **Execução:** manual, ou agendada com `job.py` (ver abaixo). A imagem do `Dockerfile` roda os scripts como tarefas agendadas.
 
