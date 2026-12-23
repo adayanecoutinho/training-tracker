@@ -39,7 +39,7 @@
     <text class="name" x="212" y="127">training-tracker</text>
     <text x="212" y="149">safe to re-run,</text>
     <text x="212" y="166">one name each,</text>
-    <text x="212" y="183">totals recounted</text>
+    <text x="212" y="183">volume recounted</text>
   </g>
   <g id="box-database" class="store">
     <path class="box" d="M304 105V195c0 6.1 24.2 11 54 11s54-4.9 54-11V105"/>
