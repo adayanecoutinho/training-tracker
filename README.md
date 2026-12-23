@@ -1,6 +1,6 @@
 # training-tracker
 
-A small, honest training-data pipeline: strength workouts from **Hevy**, cardio from **Strava** and older hand-written logs from **Obsidian** are merged into **Postgres**, summarized by SQL views into a weekly report, and offered as read-only context to an **AI chat**, without a coach persona.
+A small, honest training-data pipeline: strength workouts from **Hevy**, cardio from **Strava** and older hand-written logs from **Obsidian** are merged into **Postgres**, summarized by SQL views into a weekly report and a private dashboard, and served as context to an **AI chat**, without a coach persona. Training data and the owner's notes are read-only for the chat; it can write only to its own notes folder and to Hevy routines.
 
 > This is the public version of a personal project. Real training data, notes and infrastructure stay private; everything under `examples/` is fictional.
 
@@ -14,12 +14,35 @@ Training history was scattered: months of workouts in a markdown table, newer on
 - **Analytics in SQL views.** Session summary, weekly volume per muscle and per-exercise progression (Epley e1RM) live in versioned SQL views that the report reads and `verify.py` checks against an independent recount.
 - **Human-reviewed exercise names.** The same movement has different names across apps; a reviewed alias CSV maps them to one canonical name and uncertain matches stay unmapped until a person decides.
 - **Descriptive reports, context for any chat.** `report.py` only describes what happened. There is no coach persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)): a chat gets the numbers and the methodology notes read-only, and is expected to cite them and never change a rule without confirmation. `agents/coach.md` is kept as history.
-- **Scheduled and monitored.** `job.py` runs the sync and the weekly report and pings an external health check on start, success and failure.
+- **Two narrow write paths.** The chat can write notes in the agent's own folder ([ADR 0013](docs/adr/0013-agent-writes-notes-in-its-own-folder.md)) and send one routine at a time to Hevy ([ADR 0014](docs/adr/0014-agent-sends-approved-routines-to-hevy.md)). Both exist only on the HTTP transport, each behind its own scope. The owner's yes is required by the tool instructions; the server cannot prove that it was given.
+- **Scheduled and monitored.** `job.py` runs the sync, the dashboard and the weekly report and pings an external health check on start, success and failure.
 
 ## Result
 
 - 152 workouts, 3,031 sets, 488 exercises and 101 cardio sessions migrated with matching counts.
 - Idempotent sync, monitored scheduled job.
+
+### In production
+
+- The MCP server runs behind the [mcp-gateway](https://github.com/adayanecoutinho/mcp-gateway) with OAuth. The owner uses it from the Claude web app and the phone.
+- The chat writes notes in the agent's folder after the owner's explicit yes. It sends a routine to Hevy after a preview of the whole text and an explicit yes.
+- A private evolution dashboard is rebuilt after each sync ([ADR 0015](docs/adr/0015-painel-de-evolucao.md)).
+
+### Live eval, 2026-12-21
+
+**11 of 12 scenarios pass**, in one run with 3 repetitions each. The questions went through the same gateway path as the owner's chat, with a read-only client, so the write tools are not covered. Invented values, absent data, unexposed fields and restrictions must pass in all 3 repetitions; tool use, note reading and citation in at least 2 of 3.
+
+- **What failed:** the progression of the most frequent exercise. The chat got the number of workouts wrong.
+- **Where the number comes from:** the first scoring of these answers gave 5 of 12. The checkers were then calibrated ([PR 51](https://github.com/adayanecoutinho/training-tracker/pull/51)) and the same stored answers were scored again, with no new run. The difference measures the correction of the checkers, not a better model.
+- **What it is not:** a quality rate. It is a single run.
+
+Known limits of the checkers ([details](eval/README.md#diagnose-and-rescore)):
+
+- Some invented dates still pass, such as a period bound that the text does not tie to a workout or a value.
+- A workout count written as a word, or tied only to "that week", is not checked against the returned workouts.
+- A cause stated as fact without a source passes.
+- If the answer names a note it read just to say it did not use it, that still counts as a citation.
+- A change followed by the dates of the two weeks fails even when it is right.
 
 ## Architecture
 
@@ -32,13 +55,16 @@ flowchart LR
     PG --> V[SQL views<br/>session summary, weekly volume,<br/>progression, weekly cardio]
     V --> CHK[verify.py<br/>independent recount]
     V --> R[report.py / load_steps.py<br/>weekly report]
-    R --> C[AI chat<br/>reads the report and the<br/>methodology notes read-only]
+    V -->|read-only role| D[treino painel<br/>private dashboard]
     V -->|read-only role| M[treino mcp --http<br/>MCP server, internal port]
     N[Training vault notes<br/>read-only] --> M
-    M -->|signed assertion| G[MCP gateway<br/>OAuth, training_ names]
-    G --> C
+    M <-->|writes only after the owner's yes| A[Agent folder<br/>living plan and records]
+    M -->|one routine per call,<br/>after preview and the owner's yes| HR[Hevy API<br/>routines]
+    M <-->|signed assertion| G[MCP gateway<br/>OAuth, training_ names]
+    G <--> C[AI chat<br/>web app and phone]
     J[job.py<br/>scheduler] -.runs.-> ETL
     J -.runs.-> R
+    J -.runs after sync.-> D
     J -.ping start/success/fail.-> HC[External health check]
 ```
 
@@ -75,9 +101,9 @@ With real accounts: copy `.env.example` to `.env`, fill `HEVY_API_KEY` (and `STR
 
 The code lives in the `src/treino_evolucao/` package. During the transition the old scripts at the root (`python sync.py`, `python job.py sync`, `python report.py --weeks 8`, ...) are thin wrappers over the same modules and behave exactly as before, so existing schedules keep working without installing the package. `treino --help` lists every subcommand; errors exit with code 1 and a one-line message (`--debug` shows the traceback).
 
-## Read-only MCP server
+## MCP server
 
-`treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. By default it speaks stdio and opens no port, for a local client. `treino mcp --http` adds an internal HTTP transport for the MCP gateway only (below); that is the deployed path. There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
+`treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. By default it speaks stdio, opens no port and is read-only, for a local client. `treino mcp --http` serves an internal HTTP transport for the MCP gateway only (below); that is the deployed path, and the only one that can have write tools. There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
 
 - **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises` (with `limit`, like the other tools) and `period_totals`, the totals per exercise, muscle and cardio sport for any window over the daily views ([ADR 0015](docs/adr/0015-painel-de-evolucao.md)). Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text. The `treino_mcp` role has column-level `SELECT` on those same columns only.
 - **Cycle state** ([ADR 0010](docs/adr/0010-computed-cycle-state.md)): `cycle_state`, also returned inside `training_constraints`, computes the last and next routine and the mesocycle week from the Hevy `routine_id` of each workout and a flat front matter block in the current-cycle note. It returns routine letters only; the block is removed from the served note.
@@ -99,7 +125,7 @@ Self-hosting note: a stdio client can also launch `treino mcp` on another host o
 
 ### Behind the gateway (internal HTTP)
 
-`treino mcp --http` serves the same tools and notes over stateless Streamable HTTP at `/mcp`, for the MCP gateway on an internal network only ([ADR 0012](docs/adr/0012-internal-http-with-gateway-assertion.md)). Every request needs the gateway's signed `X-Gateway-Assertion` header; without the key the server does not start. Never publish this port to the internet.
+`treino mcp --http` serves the same read tools and notes, plus the agent-note and Hevy routine tools below, over stateless Streamable HTTP at `/mcp`, for the MCP gateway on an internal network only ([ADR 0012](docs/adr/0012-internal-http-with-gateway-assertion.md)). Every request needs the gateway's signed `X-Gateway-Assertion` header; without the key the server does not start. Never publish this port to the internet.
 
 ```bash
 export TREINO_GATEWAY_HMAC_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"  # same value in the gateway
@@ -134,6 +160,7 @@ export TREINO_EVAL_ALLOW_LIVE=1
 export TREINO_EVAL_OUT=/path/outside/any/git/checkout
 export TREINO_EVAL_GATEWAY_URL=https://<gateway>/mcp
 export TREINO_EVAL_CLIENT_ID=<client id> TREINO_EVAL_CLIENT_SECRET=<client secret>
+export TREINO_EVAL_PRIVATE_SCENARIOS=/path/outside/any/git/checkout/private.json  # required
 python -m eval login
 python -m eval --live --client claude-code --repetitions 3 --scorecard scorecard.md
 ```

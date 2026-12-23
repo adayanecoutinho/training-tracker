@@ -33,7 +33,7 @@ The owner decides her training by talking to an agent over the MCP server. The d
 - Rule 4 of `AGENTS.md`: prefer the stdlib; the only allowed dependencies are `psycopg[binary]` and, for the MCP server only, `mcp`. A chart library, Metabase, Grafana, Streamlit or Dash needs an amendment to that rule.
 - Real health and training data never become public, and never enter the repository, a pull request or a log. `data/` and `reports/` are ignored by git (`.gitignore:4-5`).
 - Dumbbell loads are mixed (total of both hands until some date, per dumbbell after it), so progression shows false drops (backlog lines 9-17, `docs/next-steps.md:22`).
-- The gateway's authorization server issues tokens bound to the `/mcp` resource, for pre-registered clients whose redirect is fixed to Claude's callback (mcp-gateway ADR 006, amendment). It has no browser session. A web page "behind the gateway's OAuth" is not a reuse: it needs a new client or redirect, a cookie session and an ADR in the gateway repository.
+- The gateway's authorization server issues tokens bound to the `/mcp` resource, for pre-registered clients whose redirect is Claude's callback or, only for a client with that option on, a loopback address on the user's own machine (mcp-gateway ADR 006, amendment, and [ADR 008](https://github.com/adayanecoutinho/mcp-gateway/blob/main/docs/adr/008-per-client-loopback-redirect-uris.md)). It has no browser session. A web page "behind the gateway's OAuth" is not a reuse: it needs a new client or redirect, a cookie session and an ADR in the gateway repository.
 
 **Hosting options compared.**
 

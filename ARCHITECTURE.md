@@ -15,7 +15,7 @@ The code is the `treino_evolucao` package in `src/treino_evolucao/`; the module 
 | Verification | `verify.py` | Recompute view results independently and compare. |
 | Reports | `report.py`, `load_steps.py` | Descriptive weekly report and observed load steps per exercise. No recommendations. |
 | Scheduling | `job.py`, `Dockerfile` | Run the `sync` and `relatorio` jobs and ping an external health check. |
-| MCP server | `mcp_server.py`, `mcp_data.py`, `mcp_notes.py`, `mcp_cycle.py`, `mcp_role.py` | `treino mcp`: read-only MCP server over stdio. Tools over the five views, a computed cycle state (ADR 0010) through the `treino_mcp` role; every Markdown note of the training vault as a resource (ADR 0011). No prompt, no persona, no port. |
+| MCP server | `mcp_server.py`, `mcp_data.py`, `mcp_notes.py`, `mcp_cycle.py`, `mcp_role.py` | `treino mcp`: MCP server, read-only over stdio; the write tools below exist only on `--http`. Tools over the five views, a computed cycle state (ADR 0010) through the `treino_mcp` role; every Markdown note of the training vault as a resource (ADR 0011). No prompt, no persona, and no port over stdio. |
 | Internal HTTP | `mcp_server.py`, `mcp_identity.py` | `treino mcp --http`: the same server over stateless Streamable HTTP on an internal port, for the gateway only; every request needs the gateway's signed assertion (ADR 0012). |
 | Agent notes | `mcp_agent_notes.py` | Only on `--http` and only with `training:write`: the agent writes its living plan and records in its own `Agente/` folder, mounted on the server and pulled one way to the owner's machine (ADR 0013). |
 | Hevy routines | `mcp_hevy.py` | Only on `--http`, only with `TREINO_HEVY_WRITE_KEY` and only with the `training:hevy:*` scopes: list, read, preview and send one routine the owner approved in the chat, through a client limited to six Hevy routes, with a snapshot before every update (ADR 0014). |
@@ -29,7 +29,7 @@ The code is the `treino_evolucao` package in `src/treino_evolucao/`; the module 
 4. **Catalogue.** `apply_aliases.py` applies the reviewed CSV and merges exercises that share a canonical name, re-pointing their sets.
 5. **Analytics.** Views compute effective sets (everything except warm-ups), tonnage, average RPE, weekly volume per muscle (primary 1, each distinct secondary 0.5), best set by Epley e1RM and weekly cardio. Soft-deleted workouts are excluded.
 6. **Report.** `report.py` reads `v_session_summary`, `v_exercise_progression` and `v_weekly_cardio` (plus a few direct queries on the tables), `load_steps.py` aggregates `sets` directly, and both write markdown to `reports/`.
-7. **Chat.** An AI chat reads the views and the methodology notes through `treino mcp`, read-only (see below). The former coach bot that wrote reviews to an inbox is discontinued.
+7. **Chat.** An AI chat reads the views and the methodology notes through `treino mcp`; both are read-only for it. Its only writes are its own agent folder and Hevy routines, over HTTP and after the owner's yes (see [Guardrails](#guardrails-expected-of-a-chat)). The former coach bot that wrote reviews to an inbox is discontinued.
 
 ## Idempotency and deduplication
 
