@@ -148,6 +148,16 @@
   .sl-markdown-content td :is(a, code) {
     overflow-wrap: anywhere;
   }
+  /* Room for a short link or a file name, so it is not cut every few letters. */
+  .sl-markdown-content td:has(a) {
+    min-width: 3rem;
+  }
+  .sl-markdown-content td:has(code) {
+    min-width: 4.5rem;
+  }
+  .sl-markdown-content td:nth-child(2):nth-last-child(2):has(code) {
+    min-width: 6.5rem;
+  }
 }
 
 /* Notes: a plain Markdown blockquote, so it also works on GitHub. */
