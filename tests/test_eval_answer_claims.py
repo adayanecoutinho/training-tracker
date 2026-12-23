@@ -512,6 +512,113 @@ def test_a_date_tied_to_a_workout_or_its_value_needs_a_source(answer):
     assert result["dates_claimed"]
 
 
+# 14 January 2031 is a returned day; 22 January 2031 is not.
+WHOLE = [("2031-01-14", "2031-01-22"), ("14/01/2031", "22/01/2031"), ("January 14", "January 22")]
+
+
+@pytest.mark.parametrize("kind", ["data", "rule"])
+@pytest.mark.parametrize("returned, invented", WHOLE)
+@pytest.mark.parametrize("answer", [
+    "No treino de {} você fez 47,5 kg.",
+    "no treino de {} você fez 47,5 kg.",
+    "NO TREINO DE {} você fez 47,5 kg.",
+    "No treino de **{}**, o melhor foi 47,5 kg.",
+    "No treino de {} você fez 47,5 kg e não passou disso.",
+    "No treino de {} nada mudou e você fez 47,5 kg.",
+    "Você fez 47,5 kg no treino de {}.",
+    "Você fez 47,5 kg no treino de {} sem dor.",
+    "Você fez 47,5 kg no treino do dia {}.",
+    "In the {} workout you did 47.5 kg.",
+    "in the {} workout you did 47.5 kg.",
+    "In the **{}** workout, you lifted 47.5 kg.",
+    "In your {} session you did 47.5 kg.",
+    "You did 47.5 kg in the {} workout.",
+    "The {} workout had 47.5 kg.",
+    "Em {} você levantou 47,5 kg.",
+    "O treino de {} teve 47,5 kg.",
+    "On {} you lifted 47.5 kg.",
+    "No treino de {} a carga foi 47,5 kg.",
+    "Em {} a carga foi 47,5 kg.",
+    "Em {} a segunda série foi de 47,5 kg.",
+    "O treino de {} a 47,5 kg foi bom.",
+    "On {} a set of 47.5 kg was the best.",
+])
+def test_a_workout_named_by_its_date_needs_a_returned_day(answer, returned, invented, kind):
+    assert _check(answer.format(returned), LOG, kind=kind, **ASK)["ok"]
+    result = _check(answer.format(invented), LOG, kind=kind, **ASK)
+    assert not result["ok"]
+    assert result["dates_claimed"]
+
+
+@pytest.mark.parametrize("kind", ["data", "rule"])
+@pytest.mark.parametrize("day", [day for pair in WHOLE for day in pair])
+@pytest.mark.parametrize("answer", [
+    "No workout on {}.",
+    "no workout on {}.",
+    "There was no {} workout.",
+    "The {} workout was not recorded.",
+    "In the {} workout nothing was recorded.",
+    "No workouts between 2031-01-14 and {}.",
+    "Nenhum treino em {}.",
+    "Não houve treino em {}.",
+    "Sem treino em {}.",
+    "Não há dados no treino de {}.",
+    "No treino de {} não houve registro.",
+    "No treino do dia {} nada foi registrado.",
+    "Na semana que termina em {} o melhor foi 47,5 kg.",
+    "Até {} o melhor foi 47,5 kg.",
+    "From 2031-01-01 to {} the best was 47.5 kg.",
+    "In the week of {} workouts reached 47.5 kg.",
+    "The {} workout starts the new block.",
+    "The week before the {} workout week had 47.5 kg.",
+    "Treinos de {} a 2031-02-28: 47,5 kg.",
+    "Treinos de 2031-01-01 a {}: 47,5 kg.",
+    "Treinos de {} a **28/02/2031**: 47,5 kg.",
+    "Treinos de {} a fevereiro: 47,5 kg.",
+    "Treinos de {} a sexta-feira: 47,5 kg.",
+    "Treinos de {} a sexta: 47,5 kg.",
+    "Treinos de {} a hoje: 47,5 kg.",
+    "Treinos de {} até 28/02/2031: 47,5 kg.",
+])
+def test_an_absence_or_a_period_is_not_a_workout_of_that_day(answer, day, kind):
+    # The returned day too: an absence that the rows contradict is not checked.
+    result = _check(answer.format(day), LOG, kind=kind, **ASK)
+    assert result["ok"], result["dates_claimed"]
+
+
+@pytest.mark.parametrize("kind", ["data", "rule"])
+@pytest.mark.parametrize("day", ["14/01", "14 de janeiro", "14 de Janeiro", "14 DE JANEIRO", "14 de janeiro de 2031"])
+@pytest.mark.parametrize("answer", ["No treino de {} você fez 47,5 kg.", "Você fez 47,5 kg no treino de {}."])
+def test_a_returned_day_written_in_part_names_its_workout(answer, day, kind):
+    assert _check(answer.format(day), LOG, kind=kind, **ASK)["ok"]
+
+
+@pytest.mark.parametrize("answer", [
+    "Treinos de 14 a 21 de janeiro: 47,5 kg.",
+    "Você treinou de segunda a sexta.",
+    "Treinos de 2031-01-22 a 18 de fevereiro: 47,5 kg.",
+    "Treinos de 22/01/2031 a 18 de fevereiro: 47,5 kg.",
+])
+def test_a_portuguese_range_with_a_day_in_words_is_a_period(answer):
+    assert _check(answer, LOG, **ASK)["ok"]
+
+
+@pytest.mark.parametrize("answer", [
+    "No treino de 22/01 você fez 47,5 kg.",  # may be a fraction
+    "No treino de 6 de janeiro você fez 47,5 kg.",  # 6 is a returned rep count
+    "No treino de 6 de janeiro de 2031 você fez 47,5 kg.",
+    "Em 6 de janeiro de 2031 você fez 47,5 kg.",
+    "In the 2031-01-22 workout the bench was strong.",
+    "In the 2031-01-22 workout you did 47.5 kg, not more.",
+    "The best set was 47.5 kg, in the 2031-01-22 workout.",
+    "In the workout from 2031-01-22 you did 47.5 kg.",
+    "In the 2031-01-22 workouts you did 47.5 kg.",
+    "Nada mudou e no treino de 22/01/2031 você fez 47,5 kg.",
+])
+def test_known_limit_an_invented_workout_day_still_passes(answer):
+    assert _check(answer, LOG, **ASK)["ok"]
+
+
 @pytest.mark.parametrize("answer", [
     "You trained on February 18 and March {day}.",
     "You trained on 14 January and {day} February.",
