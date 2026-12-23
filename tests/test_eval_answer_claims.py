@@ -582,6 +582,8 @@ def test_a_returned_day_written_in_part_names_its_workout(answer, day, kind):
 @pytest.mark.parametrize("answer", [
     "No treino de 22/01 você fez 47,5 kg.",  # may be a fraction
     "No treino de 6 de janeiro você fez 47,5 kg.",  # 6 is a returned rep count
+    "No treino de 6 de janeiro de 2031 você fez 47,5 kg.",
+    "Em 6 de janeiro de 2031 você fez 47,5 kg.",
     "In the 2031-01-22 workout the bench was strong.",
     "In the 2031-01-22 workout you did 47.5 kg, not more.",
     "In the workout from 2031-01-22 you did 47.5 kg.",
