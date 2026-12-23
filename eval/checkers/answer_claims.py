@@ -642,27 +642,34 @@ def _sentence_span(text: str, position: int) -> tuple[int, int]:
 _WHOLE_DAY = re.compile(
     "|".join(pattern.pattern for pattern in (DATE_RE, DAY_MONTH_RE, MONTH_DAY_RE)) + r"|\b\d{1,2}/\d{1,2}/\d{4}\b", re.I)
 _SESSION = r"(?:workouts?|sessions?|treinos?|sess(?:ão|ões))"
-_TRAINED = re.compile(
-    rf"\b(?:{_SESSION}|train(?:ed)?|lifted|did|hit|reached|treinou|fez|levantou|atingiu|bateu)\b|"
-    r"\d\s*(?:kg|reps?|repeti\w+|sets?|s[ée]ries?)\b", re.I)
+_DID_WORDS = r"train(?:ed)?|lifted|did|hit|reached|treinou|fez|levantou|atingiu|bateu"
+_DAY_VALUE = r"\d\s*(?:kg|reps?|repeti\w+|sets?|s[ée]ries?)\b"
+_DID = re.compile(rf"\b(?:{_DID_WORDS})\b|{_DAY_VALUE}", re.I)
+_TRAINED = re.compile(rf"\b(?:{_SESSION}|{_DID_WORDS})\b|{_DAY_VALUE}", re.I)
 _BEFORE_DAY = rf":?\s+(?:the\s+)?(?:(?:{_WEEKDAY})(?:-feira)?,?\s+)?[*_`(]*$"
 _ON_DAY = re.compile(rf"\b(?:on|em|dia){_BEFORE_DAY}", re.I)
 _SESSION_DAY = re.compile(rf"\b{_SESSION}(?:\s+(?:of|de|do|was|foi))?{_BEFORE_DAY}", re.I)
+# "the DATE workout": the noun comes after the day. A plural may be the workouts of a week.
+_THE_DAY = re.compile(rf"\b(?:the|your)\s+(?:(?:{_WEEKDAY}),?\s+)?[*_`(]*$", re.I)
+_THEN_SESSION = re.compile(r"[*_`)]*\s+(?:workout|session)\b", re.I)
+# Portuguese "no treino de DATE" is "in the workout of DATE", not "no workout".
+_IN_TREINO = re.compile(r"\bno\s+treino\b", re.I)
 _NEXT_WHOLE_DAY = re.compile(
     rf"[*_`]*(?:\s*,\s*|\s*,?\s+)(?:(?:and|or|e|ou)\s+)?(?:(?:on|em)\s+)?(?:(?:{_WEEKDAY})(?:-feira)?,?\s+)?[*_`]*", re.I)
 _RANGE_AFTER = re.compile(
     r"[*_`]*(?:\s*(?:→|->|–|—|-)\s*[*_`]*(?:\d{1,4}[-/]\d|[A-Za-z])|\s+(?:to|through|until|a|at[ée]|onwards?|em\s+diante)\b)", re.I)
 # Not a workout done on that day: nothing happened, it is to come, or something starts, ends or is updated.
 _NO_WORKOUT = re.compile(
-    rf"\b(?:not|never|nothing|none|without|n[ãa]o|nada|nenhum\w*|sem|nunca|next|pr[óo]xim[oa]s?|no\s+(?:{_SESSION}|training|data|records?))\b|n['’]t\b|"
+    r"\b(?:not|never|nothing|none|without|n[ãa]o|nada|nenhum\w*|sem|nunca|next|pr[óo]xim[oa]s?|no\s+(?:workouts?|sessions?|training|data|records?))\b|n['’]t\b|"
     r"\b(?:start|beg[ia]n|end|finish|stop|updat|sync|come[çc]|inici|termin|acab|encerr|atualiz|sincroniz)\w*", re.I)
 
 
 def workout_days(text: str) -> str:
     """The whole dates the text ties to a workout or to a value of that day.
 
-    "You trained on DATE", "On DATE you lifted 40 kg", "the workout of DATE". Any
-    other whole date may be the edge of a period, so it is not a claim about a day.
+    "You trained on DATE", "On DATE you lifted 40 kg", "the workout of DATE", "In the
+    DATE workout you did 40 kg". Any other whole date may be the edge of a period, so
+    it is not a claim about a day.
     """
     found = []
     end, tied = 0, False
@@ -676,7 +683,17 @@ def workout_days(text: str) -> str:
             _TRAINED.search(part) and not _NO_WORKOUT.search(part) for part in (clause, after)
         ) and not _NO_WORKOUT.search(clause)
         named = _SESSION_DAY.search(text, low, match.start()) and not _NO_WORKOUT.search(text, low, match.start())
-        tied = bool(listed or on_day or named) and not _RANGE_AFTER.match(text, match.end())
+        before = text[low:match.start()]
+        if _IN_TREINO.search(before) and _NO_WORKOUT.search(after) and not _DID.search(before + after):
+            on_day = named = None  # "No treino de DATE nada foi registrado" states an absence
+        then = _THEN_SESSION.match(text, match.end(), high)
+        noun_after = False
+        if then and (the_day := _THE_DAY.search(text, low, match.start())):
+            clause = re.split(r"[;:]\s|,\s", text[low:the_day.start()])[-1]
+            rest = after[then.end() - match.end():]
+            noun_after = not _NO_WORKOUT.search(clause) and any(
+                _DID.search(part) and not _NO_WORKOUT.search(part) for part in (clause, rest))
+        tied = bool(listed or on_day or named or noun_after) and not _RANGE_AFTER.match(text, match.end())
         end = match.end()
         if tied:
             found.append(match.group(0))
