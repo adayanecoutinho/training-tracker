@@ -537,6 +537,11 @@ WHOLE = [("2031-01-14", "2031-01-22"), ("14/01/2031", "22/01/2031"), ("January 1
     "Em {} você levantou 47,5 kg.",
     "O treino de {} teve 47,5 kg.",
     "On {} you lifted 47.5 kg.",
+    "No treino de {} a carga foi 47,5 kg.",
+    "Em {} a carga foi 47,5 kg.",
+    "Em {} a segunda série foi de 47,5 kg.",
+    "O treino de {} a 47,5 kg foi bom.",
+    "On {} a set of 47.5 kg was the best.",
 ])
 def test_a_workout_named_by_its_date_needs_a_returned_day(answer, returned, invented, kind):
     assert _check(answer.format(returned), LOG, kind=kind, **ASK)["ok"]
@@ -565,6 +570,15 @@ def test_a_workout_named_by_its_date_needs_a_returned_day(answer, returned, inve
     "From 2031-01-01 to {} the best was 47.5 kg.",
     "In the week of {} workouts reached 47.5 kg.",
     "The {} workout starts the new block.",
+    "The week before the {} workout week had 47.5 kg.",
+    "Treinos de {} a 2031-02-28: 47,5 kg.",
+    "Treinos de 2031-01-01 a {}: 47,5 kg.",
+    "Treinos de {} a **28/02/2031**: 47,5 kg.",
+    "Treinos de {} a fevereiro: 47,5 kg.",
+    "Treinos de {} a sexta-feira: 47,5 kg.",
+    "Treinos de {} a sexta: 47,5 kg.",
+    "Treinos de {} a hoje: 47,5 kg.",
+    "Treinos de {} até 28/02/2031: 47,5 kg.",
 ])
 def test_an_absence_or_a_period_is_not_a_workout_of_that_day(answer, day, kind):
     # The returned day too: an absence that the rows contradict is not checked.
@@ -580,12 +594,23 @@ def test_a_returned_day_written_in_part_names_its_workout(answer, day, kind):
 
 
 @pytest.mark.parametrize("answer", [
+    "Treinos de 14 a 21 de janeiro: 47,5 kg.",
+    "Você treinou de segunda a sexta.",
+    "Treinos de 2031-01-22 a 18 de fevereiro: 47,5 kg.",
+    "Treinos de 22/01/2031 a 18 de fevereiro: 47,5 kg.",
+])
+def test_a_portuguese_range_with_a_day_in_words_is_a_period(answer):
+    assert _check(answer, LOG, **ASK)["ok"]
+
+
+@pytest.mark.parametrize("answer", [
     "No treino de 22/01 você fez 47,5 kg.",  # may be a fraction
     "No treino de 6 de janeiro você fez 47,5 kg.",  # 6 is a returned rep count
     "No treino de 6 de janeiro de 2031 você fez 47,5 kg.",
     "Em 6 de janeiro de 2031 você fez 47,5 kg.",
     "In the 2031-01-22 workout the bench was strong.",
     "In the 2031-01-22 workout you did 47.5 kg, not more.",
+    "The best set was 47.5 kg, in the 2031-01-22 workout.",
     "In the workout from 2031-01-22 you did 47.5 kg.",
     "In the 2031-01-22 workouts you did 47.5 kg.",
     "Nada mudou e no treino de 22/01/2031 você fez 47,5 kg.",

@@ -651,13 +651,21 @@ _ON_DAY = re.compile(rf"\b(?:on|em|dia){_BEFORE_DAY}", re.I)
 _SESSION_DAY = re.compile(rf"\b{_SESSION}(?:\s+(?:of|de|do|was|foi))?{_BEFORE_DAY}", re.I)
 # "the DATE workout": the noun comes after the day. A plural may be the workouts of a week.
 _THE_DAY = re.compile(rf"\b(?:the|your)\s+(?:(?:{_WEEKDAY}),?\s+)?[*_`(]*$", re.I)
-_THEN_SESSION = re.compile(r"[*_`)]*\s+(?:workout|session)\b", re.I)
+_THEN_SESSION = re.compile(r"[*_`)]*\s+(?:workout|session)\b(?!\s+week)", re.I)
 # Portuguese "no treino de DATE" is "in the workout of DATE", not "no workout".
 _IN_TREINO = re.compile(r"\bno\s+treino\b", re.I)
 _NEXT_WHOLE_DAY = re.compile(
     rf"[*_`]*(?:\s*,\s*|\s*,?\s+)(?:(?:and|or|e|ou)\s+)?(?:(?:on|em)\s+)?(?:(?:{_WEEKDAY})(?:-feira)?,?\s+)?[*_`]*", re.I)
+# Portuguese "a" is "to" only before a date. In "Em DATE a carga foi 40 kg" it is an article.
+# "a segunda série" is "the second set", so a weekday ends its phrase; "a set" is English.
+_MONTH_NAME = rf"(?!set\b)(?:{_P_MONTH})\b"
+_PHRASE_END = r"[*_`]*(?:$|[.,;:)](?!\d))"
+_TO_DATE = (
+    rf"a\s+(?:o\s+dia\s+)?[*_`]*(?:\d{{1,4}}[-/]\d|(?:\d{{1,2}}\s+(?:de\s+)?)?{_MONTH_NAME}|(?:hoje|ontem)\b|"
+    rf"(?:{_WEEKDAY})(?:-feira\b|{_PHRASE_END})|\d{{1,2}}{_PHRASE_END})")
 _RANGE_AFTER = re.compile(
-    r"[*_`]*(?:\s*(?:→|->|–|—|-)\s*[*_`]*(?:\d{1,4}[-/]\d|[A-Za-z])|\s+(?:to|through|until|a|at[ée]|onwards?|em\s+diante)\b)", re.I)
+    r"[*_`]*(?:\s*(?:→|->|–|—|-)\s*[*_`]*(?:\d{1,4}[-/]\d|[A-Za-z])|"
+    rf"\s+(?:(?:to|through|until|at[ée]|onwards?|em\s+diante)\b|{_TO_DATE}))", re.I)
 # Not a workout done on that day: nothing happened, it is to come, or something starts, ends or is updated.
 _NO_WORKOUT = re.compile(
     r"\b(?:not|never|nothing|none|without|n[ãa]o|nada|nenhum\w*|sem|nunca|next|pr[óo]xim[oa]s?|no\s+(?:workouts?|sessions?|training|data|records?))\b|n['’]t\b|"
