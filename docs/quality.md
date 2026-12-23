@@ -82,5 +82,5 @@ The [offline evaluation](../eval/README.md) scores 19 stored answers about ficti
 - Response time, and behaviour under load.
 - Availability as a percentage.
 - Test coverage percentage.
-- Quality of a chat's answers.
+- Quality of a chat's answers: the checks on this page do not show it.
 - Whether the training itself improves.
