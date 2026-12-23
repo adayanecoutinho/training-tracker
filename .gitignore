@@ -13,3 +13,10 @@ supabase/.temp/
 supabase/.branches/
 .coach-skill*
 *.egg-info/
+
+# Documentation site (ADR 0016): dependencies, build output and generated pages
+node_modules/
+.astro/
+site/dist/
+site/src/content/docs/
+site/public/assets/
