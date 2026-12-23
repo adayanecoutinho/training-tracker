@@ -1,5 +1,7 @@
-# Image for scheduled jobs and `treino mcp` over docker exec. No published
-# port: the main process only keeps the container alive.
+# Image for the scheduled jobs and for the MCP server. The deployed MCP service
+# overrides the command with `treino mcp --http`, on an internal port for the
+# gateway only. The image publishes no port, and its default command only keeps
+# the container alive for the jobs.
 FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 \
