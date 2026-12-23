@@ -130,12 +130,35 @@
   line-height: 1.5rem;
 }
 
-/* Phones: tables wrap to the screen, so they never become a scroll area
-   that the keyboard cannot reach. */
+/* Tables wrap to the text column, so they never become a scroll area that the
+   keyboard cannot reach. Long names in code and links may break anywhere. */
+.sl-markdown-content table {
+  display: table;
+  width: 100%;
+}
+.sl-markdown-content td :is(a, code) {
+  overflow-wrap: anywhere;
+}
+
+/* Room for a short link or a name in code, so it is not cut every few letters. The second
+   column is the one with file names or scopes; in the last one they come with text. */
+@media (min-width: 641px) {
+  .sl-markdown-content td:has(a) {
+    min-width: 4.5rem;
+  }
+  .sl-markdown-content td:last-child:has(code) {
+    min-width: 12.5rem;
+  }
+  .sl-markdown-content tr:not(:has(td:last-child code)) td:nth-child(2):has(code) {
+    min-width: 12rem;
+  }
+  .sl-markdown-content td:nth-child(2):nth-last-child(2):has(code) {
+    min-width: 15.5rem;
+  }
+}
+
 @media (max-width: 640px) {
   .sl-markdown-content table {
-    display: table;
-    width: 100%;
     font-size: var(--sl-text-sm);
     line-height: 1.5;
   }
@@ -145,10 +168,6 @@
   .sl-markdown-content td code {
     padding-inline: 0.125rem;
   }
-  .sl-markdown-content td :is(a, code) {
-    overflow-wrap: anywhere;
-  }
-  /* Room for a short link or a file name, so it is not cut every few letters. */
   .sl-markdown-content td:has(a) {
     min-width: 3rem;
   }
