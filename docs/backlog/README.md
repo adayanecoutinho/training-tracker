@@ -10,5 +10,5 @@ description: Índice do que ainda vai ser feito no projeto, em ordem de priorida
 | Prioridade | Item | Abra quando |
 |---|---|---|
 | 1 | [Riscos de modelagem](riscos-de-modelagem.md) | for mexer nos importadores |
-| 2 | [Próximos passos do repositório](../next-steps.md) | for o que ainda está aberto depois do MVP (mover rotina para a pasta de arquivo no Hevy, painel, eval do coach) |
+| 2 | [Próximos passos do repositório](../next-steps.md) | for o que ainda está aberto depois do MVP (mover rotina para a pasta de arquivo no Hevy, eval do coach) |
 | 3 | [Peso por haltere](painel-e-peso-por-haltere.md) | for normalizar cargas de halteres na análise e trazê-los de volta ao painel |

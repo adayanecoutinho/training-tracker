@@ -38,7 +38,7 @@ Training history was scattered: months of workouts in a markdown table, newer on
 
 Known limits of the checkers ([details](eval/README.md#diagnose-and-rescore)):
 
-- Some invented dates still pass, such as a period bound that the text does not tie to a workout or a value.
+- In data and rule scenarios, some invented dates still pass: a period bound, a list entry, and even a date tied to a workout and its load in some wordings, such as "In the DATE workout you did 40 kg" or "No treino de DATE você fez 40 kg". Other wordings, such as "On DATE you lifted 40 kg", fail as they should.
 - A workout count written as a word, or tied only to "that week", is not checked against the returned workouts.
 - A cause stated as fact without a source passes.
 - If the answer names a note it read just to say it did not use it, that still counts as a citation.
