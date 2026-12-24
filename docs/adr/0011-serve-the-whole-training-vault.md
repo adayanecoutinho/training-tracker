@@ -29,6 +29,7 @@ The owner already plans and adjusts her training in a chat that reads the whole 
 
 - Positive: the chat sees what the owner already shows it today; nothing new to configure besides the mount.
 - Risk: health data is now served. The server stays private, on the VPS, reached only by the owner over SSH, with no public port. Note content and names never go to logs, PRs or the public repository; startup prints counts only.
+  - Note, 2026-12-23: the access path in this item is superseded by [0012](0012-internal-http-with-gateway-assertion.md). The chat now reaches the server through the MCP gateway, over HTTP on an internal port. The MCP server still has no public port.
 - Risk: a note outside the archive whose name contains `restric`, `teto` with `rpe`, or `ciclo atual` gets that role. The startup line prints how many notes have each role, so a surprise is visible.
 - Risk: the VPS copy may keep notes deleted at the origin if the sync does not delete. Those would now be served.
 - ADR 0009's "what never enters" list and ADR 0006's "rules, restrictions and current cycle" scope are replaced by this ADR. The `notes://methodology/` URI prefix is kept so clients and the eval role map do not break.

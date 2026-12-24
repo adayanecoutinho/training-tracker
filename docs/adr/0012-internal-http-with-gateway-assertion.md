@@ -26,6 +26,7 @@ The phone reaches the training data only through the MCP gateway, a separate ser
    7. no `training:read` in `scopes`: `identity.insufficient_scope` (403).
    The response body is `{"error": "<code>"}`. The last three codes are additions to the four of gateway ADR 005, which does not cover a call mismatch, a replay or the 403. Neither the assertion, the body nor the arguments are logged.
 6. **`training:write` stays reserved.** No write tool exists.
+   - Note, 2026-12-23: superseded by [0013](0013-agent-writes-notes-in-its-own-folder.md), which adds two note tools behind `training:write`, and by [0014](0014-agent-sends-approved-routines-to-hevy.md), which adds the Hevy routine tools behind `training:hevy:read` and `training:hevy:write`.
 
 **Test vector** (fictional key, also in `tests/test_mcp_http.py`): key = ASCII `fictional-test-key-for-adr-0012!` (env value `ZmljdGlvbmFsLXRlc3Qta2V5LWZvci1hZHItMDAxMiE`); payload bytes `{"v":1,"iss":"mcp-gateway","aud":"training","sub":"example-client","scopes":["training:read"],"iat":1800000000,"exp":1800000060,"jti":"example-jti-1","method":"tools/list"}`; signature part `1YjTd0AF3zyWehFI2dcxdNXW41XfWIgkSkWEv6HRcH0`. The same fields with sorted keys, as the gateway serializes them: payload bytes `{"aud":"training","exp":1800000060,"iat":1800000000,"iss":"mcp-gateway","jti":"example-jti-1","method":"tools/list","scopes":["training:read"],"sub":"example-client","v":1}`; signature part `JhwrALVdcf5cO3h7kuEolZNiF1_SGKO8rdsTQtpon-k`.
 

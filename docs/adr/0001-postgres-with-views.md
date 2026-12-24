@@ -1,5 +1,7 @@
 # 0001. Postgres as the single store, with analytics in SQL views
 
+Status: accepted.
+
 ## Context
 
 Data comes from three sources with different shapes (Hevy workouts and sets, Strava activities, markdown log tables). Reports, verification and the coach all need the same numbers: effective sets, tonnage, weekly volume per muscle, best set per exercise.
