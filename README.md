@@ -21,7 +21,7 @@ The documentation site is built from these files:
 
 ## Result
 
-- 152 workouts, 3,031 sets, 488 exercises and 101 cardio sessions migrated with matching counts.
+- When the data moved between databases, per-table counts were compared and all matched.
 - Idempotent sync, monitored scheduled job.
 
 ### In production
