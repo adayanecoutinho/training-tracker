@@ -41,3 +41,7 @@ The MCP server has been in personal use since December 2026. One user. The chat 
 ## Go deeper
 
 [Demo](demo.md) · [Architecture](../ARCHITECTURE.md) · [Decisions](decisions.md) · [Quality](quality.md) · [Code](https://github.com/adayanecoutinho/training-tracker)
+
+## My role
+
+I defined the problem, the safety rules and the acceptance criteria, made and recorded the architecture decisions, and own the system in production. AI coding agents wrote code under my direction and review.
