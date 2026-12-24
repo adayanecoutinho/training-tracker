@@ -1,5 +1,7 @@
 # 0003. Canonical exercise names through a human-reviewed alias file
 
+Status: accepted.
+
 ## Context
 
 The same movement appears under different names: English and Portuguese Hevy titles, custom templates, free text in the logs. Volume and progression per exercise are meaningless if one exercise is split across several names, and wrong if two different exercises are merged.

@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 300" width="720" height="300" role="img" aria-labelledby="title desc">
+  <title id="title">training-tracker overview</title>
+  <desc id="desc">Strength workouts, cardio and old handwritten logs go into training-tracker, which can run again without adding anything twice, gives each exercise one name and recounts the weekly volume. One database then answers the dashboard and the chat with the same numbers. The chat can write two things back, a routine and its own notes, only after I say yes.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 13px; fill: #334155; text-anchor: middle; }
+    .name { font-size: 14px; font-weight: 600; fill: #0f172a; }
+    .box { fill: #f1f5f9; stroke: #64748b; stroke-width: 1.5; }
+    .own .box { fill: #fff5fd; stroke: #af0898; }
+    .core .box { fill: #fee7fb; stroke: #af0898; stroke-width: 2.5; }
+    .own text, .core text { fill: #791365; }
+    .store .box { fill: #e2e8f0; stroke: #334155; }
+    .store text { fill: #0f172a; }
+    .approval .box { fill: #ffffff; stroke: #0f172a; stroke-width: 2; }
+    .go { fill: none; stroke: #475569; stroke-width: 2.5; }
+    .thin { fill: none; stroke: #64748b; stroke-width: 1.5; }
+  </style>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z" fill="#475569"/></marker>
+  </defs>
+  <rect id="background" x="0.5" y="0.5" width="719" height="299" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+
+  <g id="box-strength">
+    <rect class="box" x="16" y="16" width="104" height="68" rx="8"/>
+    <text class="name" x="68" y="44">Strength app</text>
+    <text x="68" y="66">Hevy</text>
+  </g>
+  <g id="box-cardio">
+    <rect class="box" x="16" y="116" width="104" height="68" rx="8"/>
+    <text class="name" x="68" y="144">Cardio app</text>
+    <text x="68" y="166">Strava</text>
+  </g>
+  <g id="box-old-logs">
+    <rect class="box" x="16" y="216" width="104" height="68" rx="8"/>
+    <text class="name" x="68" y="244">Old logs</text>
+    <text x="68" y="266">handwritten</text>
+  </g>
+  <g id="box-training-tracker" class="core">
+    <rect class="box" x="150" y="16" width="124" height="268" rx="8"/>
+    <text class="name" x="212" y="127">training-tracker</text>
+    <text x="212" y="149">safe to re-run,</text>
+    <text x="212" y="166">one name each,</text>
+    <text x="212" y="183">volume recounted</text>
+  </g>
+  <g id="box-database" class="store">
+    <path class="box" d="M304 105V195c0 6.1 24.2 11 54 11s54-4.9 54-11V105"/>
+    <ellipse class="box" cx="358" cy="105" rx="54" ry="11"/>
+    <text class="name" x="358" y="141">One database</text>
+    <text x="358" y="163">same numbers</text>
+    <text x="358" y="180">for everyone</text>
+  </g>
+  <g id="box-dashboard" class="own">
+    <rect class="box" x="442" y="16" width="118" height="60" rx="8"/>
+    <text class="name" x="501" y="40">Dashboard</text>
+    <text x="501" y="62">a private page</text>
+  </g>
+  <g id="box-ai-chat">
+    <rect class="box" x="442" y="108" width="118" height="84" rx="8"/>
+    <text class="name" x="501" y="135.5">AI chat</text>
+    <text x="501" y="157.5">gets numbers</text>
+    <text x="501" y="174.5">with their source</text>
+  </g>
+  <g id="box-i-say-yes" class="approval">
+    <polygon class="box" points="592,150 608,124 676,124 692,150 676,176 608,176"/>
+    <text class="name" x="642" y="155">I say yes</text>
+  </g>
+  <g id="box-two-writes" class="own">
+    <rect class="box" x="580" y="208" width="124" height="76" rx="8"/>
+    <text class="name" x="642" y="231.5">Two writes only</text>
+    <text x="642" y="253.5">a routine in Hevy,</text>
+    <text x="642" y="270.5">its own notes</text>
+  </g>
+  <g id="arrow-strength-tracker">
+    <path class="go" d="M120 50H148" marker-end="url(#head)"/>
+  </g>
+  <g id="arrow-cardio-tracker">
+    <path class="go" d="M120 150H148" marker-end="url(#head)"/>
+  </g>
+  <g id="arrow-old-logs-tracker">
+    <path class="go" d="M120 250H148" marker-end="url(#head)"/>
+  </g>
+  <g id="arrow-tracker-database">
+    <path class="go" d="M274 150H302" marker-end="url(#head)"/>
+  </g>
+  <g id="arrow-database-dashboard">
+    <path class="go" d="M358 94V54Q358 46 366 46H440" marker-end="url(#head)"/>
+  </g>
+  <g id="arrow-database-chat">
+    <path class="go" d="M412 150H440" marker-end="url(#head)"/>
+  </g>
+  <g id="arrow-chat-yes">
+    <path class="thin" d="M560 150H590" marker-end="url(#head)"/>
+  </g>
+  <g id="arrow-yes-writes">
+    <path class="thin" d="M642 176V206" marker-end="url(#head)"/>
+  </g>
+</svg>

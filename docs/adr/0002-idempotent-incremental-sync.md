@@ -1,5 +1,7 @@
 # 0002. Idempotent incremental sync with an event cursor
 
+Status: accepted.
+
 ## Context
 
 The sync runs unattended on a schedule. It can be interrupted, re-run by hand or run twice. Workouts can be edited or deleted in Hevy after they were imported.

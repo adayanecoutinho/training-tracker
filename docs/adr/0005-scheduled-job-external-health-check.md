@@ -1,5 +1,7 @@
 # 0005. Scheduled job monitored by an external health check
 
+Status: accepted.
+
 ## Context
 
 The sync and the weekly report run unattended. A silent failure (expired token, database down, scheduler not firing) would leave the coach reviewing stale data.

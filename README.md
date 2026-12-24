@@ -1,25 +1,27 @@
 # training-tracker
 
-A small, honest training-data pipeline: strength workouts from **Hevy**, cardio from **Strava** and older hand-written logs from **Obsidian** are merged into **Postgres**, summarized by SQL views into a weekly report and a private dashboard, and served as context to an **AI chat**, without a coach persona. Training data and the owner's notes are read-only for the chat; it can write only to its own notes folder and to Hevy routines.
+Strength workouts from **Hevy**, cardio from **Strava** and old handwritten logs from **Obsidian** go into one **Postgres** database. SQL views define each shared metric once, for a private dashboard, a weekly report and an **AI chat**. A sync can run again without adding anything twice, a person reviews exercise names before they are merged, and the chat can write only two things, a routine in Hevy and its own notes, after the owner's yes. That yes is a rule given to the chat: the server cannot prove that it was given.
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/assets/tt-overview-vertical.svg">
+  <img src="docs/assets/tt-overview.svg" width="720" alt="Workouts from the Hevy strength app, cardio from Strava and old handwritten logs go into training-tracker, which is safe to re-run, gives each exercise one name and recounts the weekly volume, then one database gives the same numbers to a private dashboard and to an AI chat, which can write only a routine in Hevy and its own notes, and only after I say yes.">
+</picture>
 
 > This is the public version of a personal project. Real training data, notes and infrastructure stay private; everything under `examples/` is fictional.
 
-## Problem
+The documentation site is built from these files:
 
-Training history was scattered: months of workouts in a markdown table, newer ones in the Hevy app, cardio in Strava. None of it could answer simple questions ("did weekly volume per muscle actually go up?", "which loads have I really used on this machine?") and an AI assistant reading raw exports would guess, double count and invent rules.
-
-## Solution
-
-- **One schema, many sources.** Idempotent importers load each source into the same Postgres tables, with a natural key per record so re-running never duplicates anything.
-- **Analytics in SQL views.** Session summary, weekly volume per muscle and per-exercise progression (Epley e1RM) live in versioned SQL views that the report reads and `verify.py` checks against an independent recount.
-- **Human-reviewed exercise names.** The same movement has different names across apps; a reviewed alias CSV maps them to one canonical name and uncertain matches stay unmapped until a person decides.
-- **Descriptive reports, context for any chat.** `report.py` only describes what happened. There is no coach persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)): a chat gets the numbers and the methodology notes read-only, and is expected to cite them and never change a rule without confirmation. `agents/coach.md` is kept as history.
-- **Two narrow write paths.** The chat can write notes in the agent's own folder ([ADR 0013](docs/adr/0013-agent-writes-notes-in-its-own-folder.md)) and send one routine at a time to Hevy ([ADR 0014](docs/adr/0014-agent-sends-approved-routines-to-hevy.md)). Both exist only on the HTTP transport, each behind its own scope. The owner's yes is required by the tool instructions; the server cannot prove that it was given.
-- **Scheduled and monitored.** `job.py` runs the sync, the dashboard and the weekly report and pings an external health check on start, success and failure.
+| Page | Open when |
+|---|---|
+| [Overview](docs/overview.md) | you want the problem, the solution and the status |
+| [Demo](docs/demo.md) | you want to see it work on your machine, with fictional data |
+| [Architecture](ARCHITECTURE.md) | you want the diagrams, the data flow and what the chat may write |
+| [Key decisions](docs/decisions.md) | you want to know why it is built this way, and what it cost |
+| [Quality](docs/quality.md) | you want the tests, the known limits and what is not measured |
 
 ## Result
 
-- 152 workouts, 3,031 sets, 488 exercises and 101 cardio sessions migrated with matching counts.
+- When the data moved between databases, per-table counts were compared and all matched.
 - Idempotent sync, monitored scheduled job.
 
 ### In production
@@ -44,35 +46,9 @@ Known limits of the checkers ([details](eval/README.md#diagnose-and-rescore)):
 - If the answer names a note it read just to say it did not use it, that still counts as a citation.
 - A change followed by the dates of the two weeks fails even when it is right.
 
-## Architecture
-
-```mermaid
-flowchart LR
-    H[Hevy API<br/>strength] -->|dump.py / sync.py<br/>event cursor| ETL
-    S[Strava API<br/>cardio] -->|sync_strava.py<br/>start-time cursor| ETL
-    O[Obsidian logs<br/>read-only] -->|import_obsidian.py<br/>merge, no duplicates| ETL
-    ETL[Idempotent ETL<br/>upserts + alias review] --> PG[(Postgres<br/>tables)]
-    PG --> V[SQL views<br/>session summary, weekly volume,<br/>progression, weekly cardio]
-    V --> CHK[verify.py<br/>independent recount]
-    V --> R[report.py / load_steps.py<br/>weekly report]
-    V -->|read-only role| D[treino painel<br/>private dashboard]
-    V -->|read-only role| M[treino mcp --http<br/>MCP server, internal port]
-    N[Training vault notes<br/>read-only] --> M
-    M <-->|writes only after the owner's yes| A[Agent folder<br/>living plan and records]
-    M -->|one routine per call,<br/>after preview and the owner's yes| HR[Hevy API<br/>routines]
-    M <-->|signed assertion| G[MCP gateway<br/>OAuth, training_ names]
-    G <--> C[AI chat<br/>web app and phone]
-    J[job.py<br/>scheduler] -.runs.-> ETL
-    J -.runs.-> R
-    J -.runs after sync.-> D
-    J -.ping start/success/fail.-> HC[External health check]
-```
-
-Details: [ARCHITECTURE.md](ARCHITECTURE.md) · decisions: [docs/adr/](docs/adr/README.md) · current behaviour (pt-BR): [docs/como-funciona.md](docs/como-funciona.md).
-
 ## Quick start with the fictional data
 
-Requirements: Python 3.12+ and any Postgres 13+ (local Supabase, or a plain container as below).
+Requirements: Python 3.12+ and any Postgres 13+ (local Supabase, or a plain container as below). The [Demo](docs/demo.md) has the same steps with their output, plus the dashboard and a simulated routine.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
@@ -89,8 +65,8 @@ treino aliases apply                      # reviewed canonical exercise names
 treino import-obsidian                    # fictional Obsidian logs (examples/obsidian)
 treino import-hevy                        # run again: counts do not change
 treino verify                             # views vs. independent recount
-treino report --all                       # reports/relatorio-YYYY-MM-DD.md
-treino load-steps                         # reports/cargas-*.md
+treino report --all                       # optional: reports/relatorio-YYYY-MM-DD.md
+treino load-steps                         # optional: reports/cargas-*.md
 ```
 
 With a local Supabase instead (`npx --yes supabase start`), migrations are applied automatically and the default `DATABASE_URL` (port 58322) already points to it.
@@ -105,7 +81,7 @@ The code lives in the `src/treino_evolucao/` package. During the transition the 
 
 `treino mcp` is an MCP server ([ADR 0006](docs/adr/0006-read-only-mcp-server.md)) built with the official Python SDK. By default it speaks stdio, opens no port and is read-only, for a local client. `treino mcp --http` serves an internal HTTP transport for the MCP gateway only (below); that is the deployed path, and the only one that can have write tools. There is no prompt and no persona ([ADR 0007](docs/adr/0007-no-coach-prompt.md)); any MCP chat gets context:
 
-- **Tools** over the four views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises` (with `limit`, like the other tools) and `period_totals`, the totals per exercise, muscle and cardio sport for any window over the daily views ([ADR 0015](docs/adr/0015-painel-de-evolucao.md)). Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text. The `treino_mcp` role has column-level `SELECT` on those same columns only.
+- **Tools** over the SQL views: `session_summary`, `weekly_volume_by_muscle`, `exercise_progression`, `weekly_cardio`, plus `list_exercises` (with `limit`, like the other tools) and `period_totals`, the totals per exercise, muscle and cardio sport for any window over the daily views ([ADR 0015](docs/adr/0015-painel-de-evolucao.md)). Each description and result says which view it reads, the units, the source and `data_through`, the date of the most recent data. Results carry only numbers, dates, canonical exercise names and states: no workout title, session note or other free text. The `treino_mcp` role has column-level `SELECT` on those same columns only.
 - **Cycle state** ([ADR 0010](docs/adr/0010-computed-cycle-state.md)): `cycle_state`, also returned inside `training_constraints`, computes the last and next routine and the mesocycle week from the Hevy `routine_id` of each workout and a flat front matter block in the current-cycle note. It returns routine letters only; the block is removed from the served note.
 - **Resources:** every Markdown note under `TREINO_NOTES_DIR`, the root of the training vault ([ADR 0011](docs/adr/0011-serve-the-whole-training-vault.md)): methodology, scientific background, archive, logs and inboxes. Hidden folders (`.obsidian`, `.claude`, any `.*`), non-Markdown files, symlinks that leave the root and files over 1 MiB are not served. Only the restriction and current-cycle notes are embedded in the instructions and returned by `training_constraints`. Each note starts with the time it was last updated and its short version. `training_constraints` also returns the agent's living plan and the precedence order (ADR 0013).
 - **No health-profile tool.**
@@ -174,14 +150,26 @@ pip install -e ".[mcp,eval]"
 pytest tests -q
 ```
 
-`tests/test_eval_checkers.py` imports the `eval` package and needs the `[eval]` extra (PyYAML, pytest). The other tests need `pip install -e ".[mcp]"`; without that extra the MCP server tests are skipped. CI installs `.[mcp,eval]`, runs `pytest tests`, then offline `python -m eval.runner`, builds the Docker image and smoke-tests `treino` / `python job.py` / `import mcp` (no secrets), plus a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan on every push. Do not use bare `unittest discover` for the full suite: it still imports `test_eval_checkers.py` and fails if `[eval]` is missing.
-
-The database test (`tests/test_database.py`) runs the fictional quick start (migrations, imports twice with unchanged counts, `verify`, reports) through `treino`, then checks that the `treino_mcp` and `treino_painel` roles can read their view columns and nothing else, that the weekly muscle view returns the same rows before and after it became the sum of the daily view, and calls every MCP tool through `treino mcp` over stdio. It runs only when `TREINO_TEST_DATABASE_URL` points to a Postgres server where the user can create databases: it creates a database with a random name, uses it and drops it, so no existing database is touched. CI runs it against a `postgres:17` service container, and then the same steps with the old script names.
+The database tests are skipped unless `TREINO_TEST_DATABASE_URL` points to a Postgres server where the user can create databases. They create a database with a random name and drop it at the end, so no existing database is touched:
 
 ```bash
 TREINO_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres \
   python -m unittest discover -s tests -p "test_database.py" -v
 ```
+
+Do not use bare `unittest discover` for the full suite: it needs the `[eval]` extra. What the tests cover is in [Quality](docs/quality.md#tests).
+
+## Work on the site
+
+The five pages above are also built as a site with Starlight ([ADR 0016](docs/adr/0016-documentation-site.md)). Edit the Markdown files, not the copies in `site/`. It needs Node.js 24.
+
+```bash
+cd site
+npm ci
+npm run dev
+```
+
+`npm run build` checks every internal link. After a change to a number in the Overview or in Quality, run `python scripts/check_overview_numbers.py`.
 
 ## Docker image
 
@@ -196,7 +184,7 @@ docker run --rm --entrypoint python training-tracker -c "import mcp"
 ## Notes
 
 - Code comments, reports and the historical coach notes (`agents/coach.md`) are in Brazilian Portuguese; the top-level docs are in English.
-- Next steps: [docs/next-steps.md](docs/next-steps.md).
+- Every decision: [docs/adr/](docs/adr/README.md). Current behaviour (pt-BR): [docs/como-funciona.md](docs/como-funciona.md). Next steps: [docs/next-steps.md](docs/next-steps.md).
 
 ## License
 

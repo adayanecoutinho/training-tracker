@@ -16,6 +16,8 @@ docs
 agents
 eval
 examples
+scripts
+site
 tests
 supabase/.temp
 supabase/.branches

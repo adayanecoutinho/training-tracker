@@ -9,6 +9,7 @@ description: Índice da documentação do projeto e ritual obrigatório para man
 | [como-funciona.md](como-funciona.md) | quiser saber o que o sistema faz hoje: fontes, scripts, banco, relatórios, regras de dados |
 | [adr/README.md](adr/README.md) | quiser o porquê das decisões de arquitetura |
 | [backlog/README.md](backlog/README.md) | quiser saber o que falta fazer e em que ordem |
+| [overview.md](overview.md), [demo.md](demo.md), [decisions.md](decisions.md), [quality.md](quality.md) | for mudar uma página do site em inglês ([ADR 0016](adr/0016-documentation-site.md)); a de arquitetura é o [ARCHITECTURE.md](../ARCHITECTURE.md) |
 | [next-steps.md](next-steps.md) | quiser os próximos passos técnicos do repositório público |
 | [entregas.md](entregas.md) | quiser o histórico do que foi entregue |
 | [deploy-escrita-do-agente.md](deploy-escrita-do-agente.md) | for ligar a escrita do agente (ADR 0013): montagem, puxada para a máquina da dona e gateway |
