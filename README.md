@@ -9,7 +9,7 @@ Strength workouts from **Hevy**, cardio from **Strava** and old handwritten logs
 
 > This is the public version of a personal project. Real training data, notes and infrastructure stay private; everything under `examples/` is fictional.
 
-The documentation site is built from these files:
+The site is [adayanecoutinho.github.io/training-tracker](https://adayanecoutinho.github.io/training-tracker/). It is built from these files:
 
 | Page | Open when |
 |---|---|
