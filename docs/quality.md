@@ -57,6 +57,8 @@ All of them have a test in CI.
 
 The [offline evaluation](../eval/README.md) scores 19 stored answers about fictional data, without calling a model. It checks the numbers, the sources and whether a training restriction was respected. It shows that the checkers work. It does not show how a model behaves.
 
+The [live evaluation](../README.md#live-eval-2026-12-21) asks a real chat about the real data. The published result comes from one run, on 21 December 2026, with 3 repetitions of each scenario: 11 of 12 scenarios passed. In the one that failed, about the progression of an exercise, the chat got the number of workouts wrong. The first scoring of the same answers gave 5 of 12. The checkers were then [calibrated](https://github.com/adayanecoutinho/training-tracker/pull/51) and the stored answers were scored again, without a new run, so the difference comes from the checkers and not from a better model. The write tools were not covered. A single run is not a quality rate.
+
 ## Security and privacy
 
 - **Database.** The chat and the dashboard each have a role that can read only selected columns of the views. Neither can read a table, write or create anything.
@@ -82,5 +84,5 @@ The [offline evaluation](../eval/README.md) scores 19 stored answers about ficti
 - Response time, and behaviour under load.
 - Availability as a percentage.
 - Test coverage percentage.
-- Quality of a chat's answers: the checks on this page do not show it.
+- A quality rate for a chat's answers: the published result is a single live run.
 - Whether the training itself improves.

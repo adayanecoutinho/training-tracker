@@ -17,7 +17,7 @@ Strength workouts live in one app, cardio in another and older sessions in handw
 
 **1,204** tests passed in CI · **3** sources in one database · **2** narrow write paths
 
-The [tests](quality.md#tests) use fictional data and a fake Hevy. They show that the rules hold, not how good a chat's answer is: see [what is not measured](quality.md#not-measured).
+The [tests](quality.md#tests) use fictional data and a fake Hevy. They show that the rules hold, not how good a chat's answer is: for that, see [the result of one live run](quality.md#evaluation-of-chat-answers).
 
 ## The solution
 
@@ -32,7 +32,7 @@ A small Python package loads the three sources into Postgres. A private dashboar
 
 ## Privacy
 
-The data is about one person's training. This site and the repository examples use fictional data only. When a chat calls a tool, the answer reaches that chat's model provider.
+The data is about one person's training. The examples on this site and in the repository use fictional data only. The live evaluation reads the real data, and only its result is published. When a chat calls a tool, the answer reaches that chat's model provider.
 
 ## Status
 
