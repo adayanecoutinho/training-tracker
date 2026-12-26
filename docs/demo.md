@@ -10,16 +10,17 @@ The commands print their messages in Portuguese. Each step says what to look for
 
 ## Set up
 
-You need Python 3.12+, Docker and a POSIX shell. On Windows, activate the environment with `.venv\Scripts\Activate.ps1`.
+You need Python 3.12+, Docker and a POSIX shell. On Windows, use Git Bash and activate the environment with `source .venv/Scripts/activate`.
 
 ```sh
 git clone https://github.com/adayanecoutinho/training-tracker
 cd training-tracker
-python -m venv .venv && source .venv/bin/activate
+python -m venv .venv
+source .venv/bin/activate   # Git Bash on Windows: source .venv/Scripts/activate
 pip install -e .
 ```
 
-Start a throwaway Postgres and wait until it answers:
+Start a throwaway Postgres and wait until it answers. If port 5432 is in use, read the note after this block first.
 
 ```sh
 docker run -d --name treino-demo -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17
@@ -29,6 +30,13 @@ treino init-db
 ```
 
 `treino init-db` prints one line for each migration it applies.
+
+If port 5432 is in use, choose a free one before you start the container, or the commands may reach the other Postgres. If `docker run` already failed because of the port, it left a stopped container: remove it with `docker rm -f -v treino-demo`. Change the first number of `-p` and the port in `DATABASE_URL`. The dashboard step has the other address to change. With 5433, these lines become:
+
+```sh
+docker run -d --name treino-demo -e POSTGRES_PASSWORD=postgres -p 5433:5432 postgres:17
+export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/postgres
+```
 
 ## Load two sources into one database
 
@@ -87,6 +95,8 @@ The counts are the same. Nothing was added twice.
 ## Open the dashboard
 
 The dashboard reads the views with its own database role, which cannot read any table. The fictional data is from March and April, so `--hoje` sets the day the page treats as today.
+
+If you chose another port in [Set up](#set-up), first change `5432` in `TREINO_PAINEL_DATABASE_URL` to that port, for example `@127.0.0.1:5433/postgres`.
 
 ```sh
 export TREINO_PAINEL_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
