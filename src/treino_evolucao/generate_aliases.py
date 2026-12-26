@@ -7,14 +7,14 @@ from .obsidian_parser import logs, normalized
 from .canonical_aliases import canonical
 from .import_obsidian import rows_for_session
 from .db import connect
-from .env import ROOT
+from .env import aliases_file
 
-CSV_PATH = ROOT / "exercise_aliases.csv"
 
 def run():
+    csv_path = aliases_file()
     existing = {}
-    if CSV_PATH.exists():
-        with CSV_PATH.open(encoding="utf-8-sig", newline="") as file:
+    if csv_path.exists():
+        with csv_path.open(encoding="utf-8-sig", newline="") as file:
             existing = {(row["source"], row["name"]): row["canonical_name"]
                         for row in csv.DictReader(file)}
     hevy_names = {e["title"].strip() for w in load("workouts")
@@ -39,12 +39,12 @@ def run():
             if not value:
                 value = existing.get(key) or (obs_index.get(normalized(name), "") if source == "hevy" else "")
             rows.append({"source": source, "name": name, "canonical_name": value})
-    with CSV_PATH.open("w", encoding="utf-8-sig", newline="") as file:
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=["source", "name", "canonical_name"])
         writer.writeheader()
         writer.writerows(rows)
     unresolved = [row for row in rows if not row["canonical_name"]]
-    pending_path = CSV_PATH.parent / "reports" / "aliases-pendentes.md"
+    pending_path = csv_path.parent / "reports" / "aliases-pendentes.md"
     pending_path.parent.mkdir(exist_ok=True)
     pending_path.write_text(
         "# Exercícios pendentes de mapeamento\n\n"
@@ -53,7 +53,7 @@ def run():
         "\n".join(f"- {row['source']}: {row['name']}" for row in unresolved) + "\n",
         encoding="utf-8",
     )
-    print(f"CSV: {len(rows)} nomes, {len(unresolved)} sem mapeamento; {CSV_PATH}")
+    print(f"CSV: {len(rows)} nomes, {len(unresolved)} sem mapeamento; {csv_path}")
     for row in unresolved:
         print(f"  {row['source']}: {row['name']}")
 

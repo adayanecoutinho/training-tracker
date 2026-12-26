@@ -7,15 +7,14 @@ from datetime import datetime, time, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
 from .db import connect
-from .env import ROOT
+from .env import ROOT, aliases_file
 from .obsidian_parser import logs, parsed_sets, number
 
 LOCAL_TZ = timezone(timedelta(hours=-3))
-ALIAS_FILE = ROOT / "exercise_aliases.csv"
 
 
 def obsidian_aliases():
-    with ALIAS_FILE.open(encoding="utf-8-sig", newline="") as source:
+    with aliases_file().open(encoding="utf-8-sig", newline="") as source:
         return {row["name"].strip(): row["canonical_name"].strip()
                 for row in csv.DictReader(source) if row["source"] == "obsidian"}
 

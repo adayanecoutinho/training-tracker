@@ -133,7 +133,7 @@ The code is the `treino_evolucao` package in `src/treino_evolucao/`; the module 
 | Source clients | `hevy.py`, `strava_client.py`, `strava_auth.py`, `obsidian_parser.py` | Read-only access to the Hevy API, the Strava API (OAuth on loopback, auto refresh, rate-limit aware) and the Obsidian markdown logs. |
 | Configuration | `env.py`, `db.py`, `history_config.py` | Load `.env` with the stdlib; connect to Postgres through `DATABASE_URL`; define the start of comparable history (`TRAINING_HISTORY_START`). |
 | Importers | `dump.py`, `import_hevy.py`, `sync.py`, `sync_strava.py`, `import_obsidian.py` | Full backup, incremental sync and log import, all idempotent. |
-| Exercise catalogue | `canonical_aliases.py`, `generate_aliases.py`, `exercise_aliases.csv`, `apply_aliases.py` | Map every source name to one canonical exercise after human review. |
+| Exercise catalogue | `canonical_aliases.py`, `generate_aliases.py`, `exercise_aliases.csv`, `apply_aliases.py` | Map every source name to one canonical exercise after human review. The CSV in the repository has only the demo names; `EXERCISE_ALIASES_FILE` points to the reviewed file, outside the repository. |
 | Storage and analytics | `supabase/migrations/*.sql`, `init_db.py` | Tables plus the views `v_session_summary`, `v_weekly_volume_by_muscle`, `v_exercise_progression`, `v_weekly_cardio`, and the daily views of ADR 0015 (`v_daily_volume_by_muscle`, which holds the muscle weighting rule and is summed by the weekly view, `v_daily_exercise_volume`, `v_daily_cardio_by_sport`). |
 | Verification | `verify.py` | Recompute view results independently and compare. |
 | Reports | `report.py`, `load_steps.py` | Descriptive weekly report and observed load steps per exercise. No recommendations. |

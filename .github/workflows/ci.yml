@@ -24,6 +24,20 @@ jobs:
       - name: CLI entry point
         run: treino --help
 
+  tests-python-3-14:
+    # Same suite on the Python version of the Docker image. A separate job, not a
+    # matrix, so the `tests` check keeps its name.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install the package
+        run: pip install -e ".[mcp,eval]"
+      - name: Run unit and eval tests (no network, no database, no live LLM)
+        run: pytest tests -q
+
   database:
     # Quick start with the fictional data against a throwaway Postgres.
     runs-on: ubuntu-latest

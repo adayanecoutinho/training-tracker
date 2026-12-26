@@ -57,6 +57,8 @@ class QuickStartDatabaseTests(unittest.TestCase):
     def env(self, **extra):
         return {**os.environ, "DATABASE_URL": self.url, "TREINO_ROOT": str(self.root),
                 "OBSIDIAN_LOGS_DIR": str(self.root / "examples" / "obsidian"),
+                # OBSIDIAN_LOGS_DIR conta como dado real: o CSV de exemplo vai explícito.
+                "EXERCISE_ALIASES_FILE": str(self.root / "exercise_aliases.csv"),
                 "TREINO_NOTES_DIR": str(self.root / "examples" / "notes"),
                 "PYTHONIOENCODING": "utf-8", **extra}
 
