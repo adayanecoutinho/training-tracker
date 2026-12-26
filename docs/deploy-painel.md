@@ -22,9 +22,9 @@ Handoff to Infra and DevOps and to the gateway repository. The code is `painel.p
 ## Tailnet (Infra)
 
 1. **Join.** Join the server to the tailnet with a neutral machine name: nothing about training or health (no "treino", no "saude"), because the Serve certificate goes to the public Certificate Transparency logs. Disable node key expiry and tag it `tag:server`.
-2. **ACL both ways.** In the policy file, delete the default rule that accepts `*` to `*:*`, declare `tag:server` in `tagOwners` (owner only), and allow only the owner's devices to `tag:server:443`. `tag:server` gets no rule as a source, so the server reaches none of her devices. Add a `tests` block, which Tailscale runs on every save: `{"src": "<owner>", "accept": ["tag:server:443"], "deny": ["tag:server:22", "tag:server:5432", "tag:server:58321", "tag:server:58322"]}` and `{"src": "tag:server", "deny": ["<owner-device>:22", "<owner-device>:443"]}`.
-3. **Serve, never Funnel.** Turn on MagicDNS and HTTPS certificates for the tailnet. `tailscale serve --bg <painel-host-dir>` serves the folder over HTTPS on the tailnet name. Do not give `tag:server` the `funnel` node attribute in `nodeAttrs`, so Funnel is impossible by policy, and `tailscale funnel status` shows nothing. No proxy label, no public DNS name, no public port.
-4. **Phone.** The owner installs the Tailscale app, opens `https://<machine-name>.<tailnet>.ts.net/`, and saves it to the home screen.
+2. **ACL both ways.** In the policy file, delete the default rule that accepts `*` to `*:*`, declare `tag:server` in `tagOwners` (owner only), and allow only the owner's devices to `tag:server:<painel-port>`. `tag:server` gets no rule as a source, so the server reaches none of her devices. Add a `tests` block, which Tailscale runs on every save: `{"src": "<owner>", "accept": ["tag:server:<painel-port>"], "deny": ["tag:server:22", "tag:server:443", "tag:server:5432", "tag:server:58321", "tag:server:58322"]}` and `{"src": "tag:server", "deny": ["<owner-device>:22", "<owner-device>:443"]}`.
+3. **Serve, never Funnel.** Turn on MagicDNS and HTTPS certificates for the tailnet. `tailscale serve --bg --https=<painel-port> <painel-host-dir>` serves the folder over HTTPS on the tailnet name. The command's default port is 443, which a reverse proxy on the same host usually takes; on a port of its own, the dashboard does not compete with the proxy, even when the proxy restarts. If the folder was already served on 443, turn that off with `tailscale serve --https=443 off`: `--bg` keeps it across restarts. Do not give `tag:server` the `funnel` node attribute in `nodeAttrs`, so Funnel is impossible by policy, and `tailscale funnel status` shows nothing. No proxy label, no public DNS name, no public port.
+4. **Phone.** The owner installs the Tailscale app, opens `https://<machine-name>.<tailnet>.ts.net:<painel-port>/`, and saves it to the home screen.
 
 ## Gateway (other repository)
 
@@ -36,9 +36,9 @@ Order: the migration above, then an MCP service image with `period_totals`, then
 
 ## Check after deploy
 
-- From a device outside the tailnet, the machine name does not resolve and the server answers nothing on 443.
+- From a device outside the tailnet, the machine name does not resolve and the server answers nothing on `<painel-port>`.
 - From the server, a TCP connect (`nc -vz -w 3 <owner-device> 22` and `443`) to each of her devices fails. Do not rely on `tailscale ping` alone: it can answer at the Tailscale layer without going through the packet filter.
-- From her phone, over the tailnet name, TCP 22, 5432, 58321, 58322 and 58323 and the gateway's port do not answer; only 443 does.
+- From her phone, over the tailnet name, TCP 22, 443, 5432, 58321, 58322 and 58323 and the gateway's port do not answer; only `<painel-port>` does.
 - From the owner's phone, the page opens, every screen shows "Dados até <date>", and the browser's network log shows no request to any other host.
 - With the Hevy sync stopped for three days, the `painel` check goes to failure; after a good sync and job run, it is green again.
 - With `training:read`, `tools/list` in the chat shows `training_period_totals`, and its totals for the last 30 days match screen 1 of the page.
