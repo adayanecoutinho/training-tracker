@@ -67,3 +67,4 @@ description: Registro do que foi entregue no repositório público (changelog).
 | 2026-12-23 | Resultado publicado do eval ao vivo na página [quality.md](quality.md), com a primeira pontuação, o que reprovou e o limite de ser uma rodada só; [overview.md](overview.md) aponta para ele e diz que o eval lê os dados reais e só o resultado é publicado. |
 | 2026-12-23 | Seção "My role" no fim de [overview.md](overview.md), com o mesmo texto dos sites do personal-brain e do mcp-gateway. |
 | 2026-12-23 | Endereço do site de documentação no README: [adayanecoutinho.github.io/training-tracker](https://adayanecoutinho.github.io/training-tracker/), publicado no GitHub Pages. |
+| 2026-12-26 | Linha de partida do `treino mcp --http` corrigida: dizia `read-only`, embora esse transporte tenha ferramentas de escrita; agora diz que a escrita exige um escopo de escrita. Só o texto mudou. |

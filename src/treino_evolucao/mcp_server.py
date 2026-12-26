@@ -829,8 +829,12 @@ def build_http_app(server, keys, allowed_hosts, audience=mcp_identity.DEFAULT_AU
 
 
 def http_startup_line(notes, port, allowed_hosts):
-    """Linha de início do HTTP: só contagens e a porta; nada de chave, host ou nota."""
-    return (startup_line(notes).replace(": stdio,", ": streamable HTTP (internal),")
+    """Linha de início do HTTP: só contagens e a porta; nada de chave, host ou nota.
+
+    Não diz se a escrita está configurada: a regra do escopo vale com ou sem ela.
+    """
+    return (startup_line(notes).replace(": stdio, read-only,",
+                                        ": streamable HTTP (internal), writes need a write scope,")
             + f"; port {port}, {len(allowed_hosts)} allowed hosts, gateway assertion required")
 
 
