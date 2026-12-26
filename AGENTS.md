@@ -15,13 +15,22 @@ Projeto de acompanhamento de treino de musculação.
 1. **As notas do Obsidian são somente leitura por padrão.** Agentes só escrevem numa pasta de inbox dedicada; o agente do chat escreve também na pasta `Agente/` do servidor, só pelas ferramentas do ADR 0013 e com o sim da dona. Qualquer outra escrita, movimentação ou exclusão exige autorização explícita na conversa, para aquela alteração, e um backup antes. Relatórios vão para `reports/` dentro do projeto. Não mude o formato de `treinos-*-2026.md`: o código lê esses arquivos.
 2. Nunca imprimir, logar ou commitar a API key, tokens ou o `.env`. O `.env` e o `data/` ficam fora do git.
 3. Todo import e sync precisa ser **idempotente**: rodar duas vezes não duplica dados (upsert por chave natural).
-4. Python 3.12+. Prefira a stdlib. Dependências permitidas: `psycopg[binary]`; só para o servidor MCP, o SDK oficial `mcp` (extra `[mcp]`). Declare em `pyproject.toml` e em `requirements.txt`.
+4. Python 3.12+. Prefira a stdlib. Dependências permitidas: `psycopg[binary]`; só para o servidor MCP, o SDK oficial `mcp` (extra `[mcp]`); só para os testes e o eval, `pyyaml`, `pytest` e `anthropic` (extra `[eval]`). Declare em `pyproject.toml` e em `requirements.txt`.
 5. O código mora no pacote `src/treino_evolucao/` e roda com `treino <subcomando>` (`pip install -e .`). Os scripts da raiz (`python <script>.py`) são invólucros finos da transição: não ponha lógica neles.
 6. **Documentação com descoberta progressiva** (vale para `docs/`):
    - Uma ideia por arquivo, de 20 a 60 linhas; um índice por área com "arquivo | quando abrir".
    - Frontmatter com `description:` de uma linha; links com a conclusão ao lado.
    - Uma regra mora em um só lugar. Ao ler, comece pelo índice e abra só o necessário.
 7. **Ritual de entrega:** nenhuma tarefa está pronta sem, no mesmo commit, atualizar `docs/como-funciona.md`, tirar o item de `docs/backlog/` e registrar em `docs/entregas.md` (detalhes em `docs/README.md`).
+
+## Como entregar um PR
+
+1. Crie e ative o ambiente como na [Demo](docs/demo.md#set-up), que cobre o Git Bash do Windows, e instale tudo com `pip install -e ".[mcp,eval]"`.
+2. Ative o hook uma vez por clone: `git config core.hooksPath .githooks`. O que ele cobra está no [ritual de entrega](docs/README.md#ritual-de-entrega-obrigatório).
+3. Antes do commit, rode a suíte, `pytest tests -q`, e o eval offline, `python -m eval`. O projeto não tem lint nem checagem de tipos. Os testes de banco são pulados sem um Postgres descartável ([README](README.md#tests)); no Windows, também os que dependem de Linux, symlink ou permissões POSIX.
+4. Se mudou uma página do site, gere o site também ([README](README.md#work-on-the-site)).
+5. Escreva commits e PRs em inglês. A descrição segue o [modelo de PR](.github/pull_request_template.md) (`.github/pull_request_template.md`); os tipos de título aceitos estão em [pr-format.yml](.github/workflows/pr-format.yml).
+6. A descrição do PR não pode ter "Generated with" nem "Co-Authored-By", mesmo que a sua ferramenta acrescente essas linhas sozinha: a CI recusa.
 
 ## Onde está cada coisa
 

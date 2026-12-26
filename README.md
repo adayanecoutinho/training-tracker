@@ -51,10 +51,11 @@ Known limits of the checkers ([details](eval/README.md#diagnose-and-rescore)):
 Requirements: Python 3.12+ and any Postgres 13+ (local Supabase, or a plain container as below). The [Demo](docs/demo.md) has the same steps with their output, plus the dashboard and a simulated routine.
 
 ```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+python -m venv .venv
+source .venv/bin/activate                            # Git Bash on Windows: source .venv/Scripts/activate
 pip install -e .                                     # installs the `treino` command
 
-# A throwaway Postgres for the demo
+# A throwaway Postgres for the demo (port 5432 in use? See the note below first)
 docker run -d --name treino-demo -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17
 export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
 
@@ -67,6 +68,13 @@ treino import-hevy                        # run again: counts do not change
 treino verify                             # views vs. independent recount
 treino report --all                       # optional: reports/relatorio-YYYY-MM-DD.md
 treino load-steps                         # optional: reports/cargas-*.md
+```
+
+**If port 5432 is in use**, choose a free one before you start the container, or the commands may reach the other Postgres. If `docker run` already failed because of the port, it left a stopped container: remove it with `docker rm -f -v treino-demo`. Change the first number of `-p` and the port in every address on this page. With 5433:
+
+```bash
+docker run -d --name treino-demo -e POSTGRES_PASSWORD=postgres -p 5433:5432 postgres:17
+export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/postgres
 ```
 
 With a local Supabase instead (`npx --yes supabase start`), migrations are applied automatically and the default `DATABASE_URL` (port 58322) already points to it.
