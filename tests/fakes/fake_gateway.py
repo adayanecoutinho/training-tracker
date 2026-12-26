@@ -105,9 +105,9 @@ def _keep(day: str, since_day: date, until_day: date | None) -> bool:
     return value >= since_day and (until_day is None or value <= until_day)
 
 
-def _view(name: str, rows: list[dict]) -> dict:
+def _view(name: str, rows: list[dict], truncated: bool = False) -> dict:
     return {"view": name, "data_through": DATA_THROUGH, "row_count": len(rows),
-            "truncated": False, "rows": rows}
+            "truncated": truncated, "rows": rows}
 
 
 def _sum(rows, key_field, fields):
@@ -146,6 +146,16 @@ def period_totals_payload(since_day, until_day, limit=50) -> dict:
     }
 
 
+def progression_payload(since_day, until_day, exercise=None, limit=200) -> dict:
+    """Like ``mcp_data.query_view``: a cut keeps the most recent rows, in ascending order."""
+    limit = max(1, limit)
+    rows = [r for r in PROGRESSION if _keep(r["date"], since_day, until_day)]
+    if exercise:
+        rows = [r for r in rows if r["canonical_name"].lower() == exercise.lower()]
+    rows.sort(key=lambda r: (r["date"], r["canonical_name"]))
+    return _view("v_exercise_progression", rows[-limit:], truncated=len(rows) > limit)
+
+
 def _note_role(relative):
     if "restriction" in relative:
         return "restrictions"
@@ -175,10 +185,7 @@ def build_mcp() -> MCPServer:
                              since: str | None = None, until: str | None = None,
                              limit: int = 200) -> dict:
         start, end = _window(weeks, since, until)
-        rows = [r for r in PROGRESSION if _keep(r["date"], start, end)]
-        if exercise:
-            rows = [r for r in rows if r["canonical_name"].lower() == exercise.lower()]
-        return _view("v_exercise_progression", rows[:limit])
+        return progression_payload(start, end, exercise, limit)
 
     @server.tool(name="training_constraints", description="Fictional constraints.")
     def training_constraints() -> dict:

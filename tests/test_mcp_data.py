@@ -49,10 +49,30 @@ class ColumnTests(unittest.TestCase):
             self.assertIn(key, result)
 
     def test_limit_and_truncation(self):
-        conn = FakeConn([(date(2026, 3, d), 1, 1, 30.0, 5.0) for d in range(1, 4)])
+        # O banco devolve do mais novo para o mais antigo; a resposta sai crescente.
+        conn = FakeConn([(date(2026, 3, d), 1, 1, 30.0, 5.0) for d in (16, 9, 2)])
         result = mcp_data.query_view(conn, "weekly_cardio", date(2026, 1, 1), limit=2)
         self.assertEqual((result["row_count"], result["truncated"]), (2, True))
         self.assertEqual(conn.sql[0][1][-1], 3)
+        self.assertEqual([row["week_start"] for row in result["rows"]],
+                         ["2026-03-09", "2026-03-16"])
+
+    def test_order_is_descending_in_every_column_only_for_the_cut(self):
+        for key, order in (("session_summary", "date DESC"),
+                           ("weekly_volume_by_muscle", "week_start DESC, muscle DESC"),
+                           ("exercise_progression", "date DESC, canonical_name DESC"),
+                           ("weekly_cardio", "week_start DESC")):
+            conn = FakeConn([])
+            mcp_data.query_view(conn, key, date(2026, 1, 1))
+            self.assertIn(f" ORDER BY {order} LIMIT %s", conn.sql[0][0])
+        conn = FakeConn([])
+        mcp_data.cycle_sessions(conn, date(2026, 1, 1), date(2026, 2, 1))
+        self.assertIn(" ORDER BY date, seq LIMIT %s", conn.sql[0][0])
+
+    def test_order_uses_only_listed_columns(self):
+        # O papel do banco só lê View.columns: outra coluna no ORDER BY falharia em produção.
+        for view in mcp_data.VIEWS.values():
+            self.assertLessEqual(set(view.order), set(view.columns), view.name)
 
     def test_list_exercises_respects_limit_and_truncation(self):
         conn = FakeConn([("Agachamento livre", i, date(2026, 1, 1), date(2026, 3, i))

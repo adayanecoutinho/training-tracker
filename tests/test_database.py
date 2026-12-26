@@ -455,6 +455,161 @@ class WeeklyVolumeRegressionTests(unittest.TestCase):
 
 
 @unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
+class RecentRowsTests(unittest.TestCase):
+    """Corte do query_view: ficam as linhas mais recentes, em ordem crescente (ADR 0006).
+
+    40 treinos fictícios de 6 exercícios em 8 semanas, lidos com o papel treino_mcp.
+    """
+
+    START = date(2026, 1, 5)  # segunda-feira
+    SINCE = date(2026, 1, 1)
+    EXERCISES = tuple(f"Exercicio {letter}" for letter in "ABCDEF")
+    DAYS = tuple(date(2026, 1, 5) + timedelta(weeks=week, days=day)
+                 for week in range(8) for day in range(5))
+    # Limites que cortam no meio de um dia ou de uma semana, onde a visão tem mais de uma linha.
+    CUTS = {"session_summary": 7, "weekly_volume_by_muscle": 15,
+            "exercise_progression": 200, "weekly_cardio": 3}
+    TOTALS = {"session_summary": 40, "weekly_volume_by_muscle": 48,
+              "exercise_progression": 240, "weekly_cardio": 8}
+
+    @classmethod
+    def setUpClass(cls):
+        import psycopg
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+        name = f"treino_test_{uuid.uuid4().hex[:12]}"
+
+        def drop():
+            with psycopg.connect(SERVER_URL, autocommit=True) as conn:
+                conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+        cls.addClassCleanup(drop)
+        with psycopg.connect(SERVER_URL, autocommit=True) as conn:
+            conn.execute(f'CREATE DATABASE "{name}"')
+        url = make_conninfo(**{**conninfo_to_dict(SERVER_URL), "dbname": name})
+        cls.conn = psycopg.connect(url, autocommit=True)
+        cls.addClassCleanup(cls.conn.close)
+        for path in sorted((ROOT / "supabase" / "migrations").glob("*.sql")):
+            cls.conn.execute(path.read_text(encoding="utf-8"), prepare=False)
+        cls.seed()
+        # Só as colunas concedidas ao papel do MCP: uma coluna a mais na consulta falha aqui.
+        cls.conn.execute("SET ROLE treino_mcp")
+
+    @classmethod
+    def seed(cls):
+        ids = [cls.conn.execute(
+            "INSERT INTO exercises (name, canonical_name, primary_muscle) VALUES (%s, %s, %s) "
+            "RETURNING id", (name, name, f"musculo_{name[-1].lower()}")).fetchone()[0]
+            for name in cls.EXERCISES]
+        for index, day in enumerate(cls.DAYS):
+            workout = cls.conn.execute(
+                "INSERT INTO workouts (source, title, start_time, end_time) VALUES "
+                "('hevy', 'Titulo ficticio', %s, %s) RETURNING id",
+                (f"{day} 10:00-03", f"{day} 11:00-03")).fetchone()[0]
+            for order, exercise in enumerate(ids):
+                cls.conn.execute(
+                    "INSERT INTO sets (workout_id, exercise_id, exercise_order, set_index, "
+                    "set_type, weight_kg, reps) VALUES (%s, %s, %s, 0, 'normal', %s, 10)",
+                    (workout, exercise, order, 10 + index))
+            cls.conn.execute(
+                "INSERT INTO cardio_sessions (strava_id, start_time, local_date, sport_type, "
+                "moving_time_s, distance_m) VALUES (%s, %s, %s, 'Run', 1500, 5000)",
+                (index + 1, f"{day} 07:00-03", day))
+
+    def view(self, key, since=SINCE, **options):
+        from treino_evolucao import mcp_data
+
+        return mcp_data.query_view(self.conn, key, since, **options)
+
+    @staticmethod
+    def keys(key, result):
+        """Chave de cada linha pelas colunas da ordenação da visão."""
+        from treino_evolucao import mcp_data
+
+        return [tuple(row[column] for column in mcp_data.VIEWS[key].order)
+                for row in result["rows"]]
+
+    def test_cut_keeps_the_most_recent_rows_in_ascending_order(self):
+        for key, limit in self.CUTS.items():
+            with self.subTest(view=key):
+                full = self.view(key)
+                self.assertEqual((full["row_count"], full["truncated"]), (self.TOTALS[key], False))
+                cut = self.view(key, limit=limit)
+                self.assertEqual((cut["row_count"], cut["truncated"]), (limit, True))
+                self.assertEqual(len(cut["rows"]), limit)
+                everything, kept = self.keys(key, full), self.keys(key, cut)
+                self.assertEqual(kept, sorted(kept))
+                self.assertEqual(kept[-1][0], everything[-1][0])
+                self.assertEqual(kept, everything[-limit:])
+                self.assertLessEqual(max(everything[:-limit]), kept[0])
+
+    def test_oldest_date_of_a_cut_may_be_partial(self):
+        # 200 linhas de 6 por dia: 33 dias inteiros e as 2 últimas linhas do dia anterior.
+        kept = self.keys("exercise_progression", self.view("exercise_progression", limit=200))
+        oldest = [name for day, name in kept if day == kept[0][0]]
+        self.assertEqual(oldest, ["Exercicio E", "Exercicio F"])
+
+    def test_until_in_the_past_keeps_the_rows_closest_to_it(self):
+        until = self.DAYS[19]  # sexta da quarta semana; há mais quatro semanas depois
+        expected = {"session_summary": until, "exercise_progression": until,
+                    "weekly_volume_by_muscle": until - timedelta(days=4),
+                    "weekly_cardio": until - timedelta(days=4)}
+        for key, newest in expected.items():
+            with self.subTest(view=key):
+                limit = min(self.CUTS[key], 20)
+                everything = self.keys(key, self.view(key, until_date=until))
+                cut = self.view(key, until_date=until, limit=limit)
+                self.assertTrue(cut["truncated"])
+                self.assertEqual(self.keys(key, cut), everything[-limit:])
+                self.assertEqual(self.keys(key, cut)[-1][0], newest.isoformat())
+
+    def test_exercise_filter_keeps_its_most_recent_workouts(self):
+        cut = self.view("exercise_progression", exercise="exercicio b", limit=4)
+        self.assertEqual((cut["row_count"], cut["truncated"]), (4, True))
+        self.assertEqual(self.keys("exercise_progression", cut),
+                         [(day.isoformat(), "Exercicio B") for day in self.DAYS[-4:]])
+        self.assertEqual([row["max_weight_kg"] for row in cut["rows"]], [46.0, 47.0, 48.0, 49.0])
+
+    def test_limit_one_returns_a_row_of_the_newest_date(self):
+        for key in self.CUTS:
+            with self.subTest(view=key):
+                newest = self.keys(key, self.view(key))[-1][0]
+                cut = self.view(key, limit=1)
+                self.assertEqual((cut["row_count"], cut["truncated"]), (1, True))
+                self.assertEqual(self.keys(key, cut)[0][0], newest)
+
+    def test_exactly_limit_rows_is_not_a_cut(self):
+        for key, total in self.TOTALS.items():
+            with self.subTest(view=key):
+                result = self.view(key, limit=total)
+                self.assertEqual((result["row_count"], result["truncated"]), (total, False))
+                self.assertEqual(self.keys(key, result), self.keys(key, self.view(key)))
+
+    def test_without_a_cut_fields_and_rows_are_the_ones_of_the_view(self):
+        from treino_evolucao import mcp_data
+
+        for key in self.CUTS:
+            with self.subTest(view=key):
+                view, result = mcp_data.VIEWS[key], self.view(key)
+                self.assertEqual(set(result), {
+                    "view", "source", "units", "period", "data_through", "data_through_meaning",
+                    "row_count", "truncated", "rows"})
+                # Referência independente do query_view, na ordem crescente de antes.
+                rows = self.conn.execute(
+                    f"SELECT {', '.join(view.columns)} FROM {view.name} "
+                    f"ORDER BY {', '.join(view.order)}").fetchall()
+                expected = [dict(zip(view.columns, map(mcp_data._jsonable, row))) for row in rows]
+                self.assertEqual(result["rows"], expected)
+
+    def test_cycle_sessions_stay_ascending(self):
+        from treino_evolucao import mcp_data
+
+        sessions, through = mcp_data.cycle_sessions(self.conn, self.SINCE, self.DAYS[-1])
+        self.assertEqual([day for day, _seq, _routine in sessions], list(self.DAYS))
+        self.assertEqual(through, self.DAYS[-1].isoformat())
+
+
+@unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
 class CanonicalEquipmentTests(unittest.TestCase):
     """ADR 0015, decisão 8: equipamento por nome canônico, com nomes unidos de fora."""
 

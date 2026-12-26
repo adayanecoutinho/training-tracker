@@ -41,3 +41,18 @@ the cycle state, and the tools return the routine letter, never the id
 ## Revision 2026-12-09 (ADR 0011)
 
 The mounted folder is now the whole training vault, not only rules, restrictions and the current cycle. Every Markdown note outside hidden folders is a resource ([0011](0011-serve-the-whole-training-vault.md)).
+
+## Revision 2026-12-26 (rows kept when a result is cut)
+
+This applies to the four tools that read one view for a period: `session_summary`,
+`weekly_volume_by_muscle`, `exercise_progression` and `weekly_cardio`. When the
+row limit cuts the result, the most recent rows of the period are kept and the
+older ones are dropped. Before, the oldest rows were kept.
+
+- Rows still come in ascending order, and `truncated` still says that there was a cut.
+- The oldest date returned may be incomplete, because the cut counts rows, not days
+  or weeks. The tool descriptions say so.
+- Reason: the chat evaluates the current training. A cut that drops the last weeks
+  leads it to judge progress without them.
+
+The response fields, the default limits, the views and the database role do not change.
