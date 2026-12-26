@@ -29,7 +29,8 @@ COMMANDS = {
     "painel": ("painel", "painel de evolução: um index.html estático em data/painel/"),
 }
 ALIASES = {"generate": "generate_aliases", "apply": "apply_aliases"}
-SETUP = {"strava": "strava_auth", "mcp-role": "mcp_role", "painel-role": "painel_role"}
+SETUP = {"strava": "strava_auth", "mcp-role": "mcp_role", "painel-role": "painel_role",
+         "sync-role": "sync_role"}
 
 
 def _module(name):

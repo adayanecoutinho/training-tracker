@@ -7,6 +7,8 @@ Os dados são os fictícios de examples/.
 """
 
 import asyncio
+import contextlib
+import io
 import json
 import os
 import secrets
@@ -16,7 +18,11 @@ import sys
 import tempfile
 import unittest
 import uuid
+from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import patch
+
+from tests.fakes import run_with_fake_sources as fake_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_URL = os.environ.get("TREINO_TEST_DATABASE_URL", "")
@@ -538,6 +544,390 @@ class SupabaseRolesTests(unittest.TestCase):
         self.assertEqual(temp, {"treino_mcp": False, "treino_painel": False, self.OTHER_ROLE: True,
                                 "anon": True, "authenticated": True, "service_role": True})
         self.assertTrue(rolled_back)
+
+
+@unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
+class SyncRoleTests(unittest.TestCase):
+    """Papel treino_sync (ADR 0017): os syncs e o relatório rodam com ele, e nada além.
+
+    Hevy e Strava são falsos (tests/fakes/run_with_fake_sources.py) e os dados,
+    fictícios. O papel de administração só prepara o banco. Um sync que passe a usar
+    outra tabela ou coluna falha aqui por falta de permissão.
+    """
+
+    TABLE_GRANTS = {
+        "exercises": {"SELECT", "INSERT"},
+        "exercise_hevy_templates": {"SELECT", "INSERT", "UPDATE"},
+        "workouts": {"SELECT", "INSERT", "UPDATE"},
+        "sets": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        "cardio_sessions": {"SELECT", "INSERT", "UPDATE"},
+        "sync_state": {"SELECT", "INSERT", "UPDATE"},
+        "v_session_summary": {"SELECT"},
+        "v_weekly_cardio": {"SELECT"},
+        "v_exercise_progression": {"SELECT"},
+    }
+    COLUMN_GRANTS = {("exercises", column, "UPDATE")
+                     for column in ("name", "primary_muscle", "secondary_muscles", "equipment")}
+    DENIED = (
+        "DELETE FROM workouts", "DELETE FROM exercises", "DELETE FROM cardio_sessions",
+        "TRUNCATE sets", "UPDATE exercises SET canonical_name = 'x'",
+        "SELECT * FROM body_metrics", "SELECT * FROM local_schema_migrations",
+        "CREATE TABLE x (id int)", "CREATE TEMP TABLE x (id int)",
+        "CREATE ROLE treino_test_papel_negado",
+    )
+    # Variáveis do projeto que podem existir na máquina de quem roda: nenhuma passa adiante.
+    PROJECT_VARS = ("HEVY_", "STRAVA_", "TREINO_", "HEALTHCHECK_", "PG", "DATABASE_URL",
+                    "OBSIDIAN_LOGS_DIR", "EXERCISE_ALIASES_FILE", "TRAINING_HISTORY_START")
+
+    @classmethod
+    def setUpClass(cls):
+        import psycopg
+
+        cls.psycopg = psycopg
+        cls.today = date.today()
+        cls.root = Path(tempfile.mkdtemp(prefix="treino-root-"))
+        # addClassCleanup, e não tearDownClass: vale também se a preparação falhar no meio.
+        cls.addClassCleanup(shutil.rmtree, cls.root, ignore_errors=True)
+        shutil.copytree(ROOT / "supabase", cls.root / "supabase")
+        cls.admin_url = cls.create_database(cls.addClassCleanup)
+        cls.run_treino("init-db")
+
+        cls.password = secrets.token_urlsafe(24)
+        out = cls.run_treino("setup", "sync-role", TREINO_SYNC_PASSWORD=cls.password)
+        assert cls.password not in out.stdout + out.stderr
+        cls.painel_password = secrets.token_urlsafe(24)
+        cls.run_treino("setup", "painel-role", TREINO_PAINEL_PASSWORD=cls.painel_password)
+        cls.seed()
+
+    @classmethod
+    def create_database(cls, add_cleanup):
+        name = f"treino_test_{uuid.uuid4().hex[:12]}"
+
+        def drop():
+            with cls.psycopg.connect(SERVER_URL, autocommit=True) as conn:
+                conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+        add_cleanup(drop)
+        with cls.psycopg.connect(SERVER_URL, autocommit=True) as conn:
+            conn.execute(f'CREATE DATABASE "{name}"')
+        return cls.url_with(SERVER_URL, dbname=name)
+
+    @staticmethod
+    def url_with(url, **changes):
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+        return make_conninfo(**{**conninfo_to_dict(url), **changes})
+
+    @classmethod
+    def sync_url(cls):
+        return cls.url_with(cls.admin_url, user="treino_sync", password=cls.password)
+
+    @classmethod
+    def run_treino(cls, *args, url=None, sources=None, check=True, **extra):
+        """`treino <args>` em outro processo, sem .env e sem variável real do ambiente."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith(cls.PROJECT_VARS)}
+        env.update(DATABASE_URL=url or cls.admin_url, TREINO_ROOT=str(cls.root),
+                   TRAINING_HISTORY_START=(cls.today - timedelta(days=90)).isoformat(),
+                   PYTHONIOENCODING="utf-8", **extra)
+        command = [sys.executable, "-m", "treino_evolucao"]
+        if sources is not None:
+            path = cls.root / "fontes.json"
+            path.write_text(json.dumps(sources), encoding="utf-8")
+            command = [sys.executable, str(ROOT / "tests/fakes/run_with_fake_sources.py"), str(path)]
+            env["HEVY_API_KEY"] = fake_sources.HEVY_KEY
+        result = subprocess.run([*command, *args], env=env, capture_output=True, text=True,
+                                encoding="utf-8")
+        if check and result.returncode:
+            raise AssertionError(f"treino {' '.join(args)}:\n{result.stderr}")
+        return result
+
+    @classmethod
+    def day(cls, days_ago):
+        return (cls.today - timedelta(days=days_ago)).isoformat()
+
+    @classmethod
+    def workout(cls, hevy_id, days_ago, *exercises):
+        """Treino no formato do Hevy; cada exercício é (template, nome, [(kg, reps)])."""
+        return {"id": hevy_id, "title": f"Treino {hevy_id}", "description": "", "routine_id": None,
+                "start_time": f"{cls.day(days_ago)}T12:00:00Z",
+                "end_time": f"{cls.day(days_ago)}T13:00:00Z",
+                "updated_at": f"{cls.day(days_ago)}T13:00:00Z",
+                "exercises": [{"exercise_template_id": template, "title": title, "notes": None,
+                               "sets": [{"type": "normal", "weight_kg": kg, "reps": reps, "rpe": 8}
+                                        for kg, reps in sets]}
+                              for template, title, sets in exercises]}
+
+    @staticmethod
+    def activity(strava_id, day, name, sport="Run", **extra):
+        return {"id": strava_id, "start_date": f"{day}T10:00:00Z", "name": name,
+                "start_date_local": f"{day}T07:00:00Z", "sport_type": sport, "distance": 5000,
+                "moving_time": 1500, "elapsed_time": 1600, "commute": False, "trainer": False, **extra}
+
+    @classmethod
+    def seed(cls):
+        """Estado inicial, com o papel de administração: backup, nome revisado e cursores."""
+        raw = cls.root / "data" / "raw"
+        raw.mkdir(parents=True)
+        backup = {
+            "exercise_templates": [
+                {"id": "T1", "title": "Exercicio A", "primary_muscle_group": "musculo_a",
+                 "secondary_muscle_groups": ["musculo_b"], "equipment": "machine"},
+                {"id": "T2", "title": "Exercicio B", "primary_muscle_group": "musculo_c",
+                 "secondary_muscle_groups": [], "equipment": "barbell"}],
+            "workouts": [
+                cls.workout("alterado", 20, ("T1", "Exercicio A", [(40, 10), (40, 10)])),
+                cls.workout("serie-removida", 18, ("T1", "Exercicio A", [(42, 8), (42, 8), (42, 7)])),
+                cls.workout("removido", 16, ("T1", "Exercicio A", [(44, 6)]))],
+            "body_measurements": [{"date": cls.day(20), "weight_kg": 1}],
+        }
+        for name, rows in backup.items():
+            (raw / f"{name}.json").write_text(json.dumps(rows), encoding="utf-8")
+        (cls.root / "data" / "strava_tokens.json").write_text(json.dumps(
+            {"access_token": fake_sources.STRAVA_TOKEN, "refresh_token": "fictional",
+             "expires_at": 4102444800}), encoding="utf-8")
+        cls.run_treino("import-hevy")
+        with cls.psycopg.connect(cls.admin_url) as conn:
+            conn.execute("UPDATE exercises SET canonical_name = 'Nome revisado A' "
+                         "WHERE hevy_template_id = 'T1'")
+            # Exercício com hevy_template_id e sem linha no mapa: o sync recria a linha.
+            conn.execute("DELETE FROM exercise_hevy_templates WHERE template_id = 'T2'")
+            conn.execute("INSERT INTO cardio_sessions (strava_id, start_time, local_date, name, "
+                         "sport_type, moving_time_s, calories) "
+                         "VALUES (9001, %s, %s, 'Nome antigo', 'Run', 60, 300)",
+                         (f"{cls.day(15)}T10:00:00Z", cls.day(15)))
+            conn.execute("INSERT INTO sync_state VALUES ('hevy_events_since', %s), "
+                         "('strava_last_start', %s)",
+                         (f"{cls.day(10)}T00:00:00Z", f"{cls.day(15)}T10:00:00Z"))
+
+    def query(self, statement, params=()):
+        with self.psycopg.connect(self.admin_url) as conn:
+            return conn.execute(statement, params).fetchall()
+
+    def hevy_sets(self, hevy_id):
+        return [(order, index, float(kg), reps) for order, index, kg, reps in self.query(
+            "SELECT s.exercise_order, s.set_index, s.weight_kg, s.reps FROM sets s "
+            "JOIN workouts w ON w.id = s.workout_id WHERE w.hevy_id = %s "
+            "ORDER BY 1, 2", (hevy_id,))]
+
+    def snapshot(self):
+        return {table: self.query(f"SELECT to_jsonb(t) - 'synced_at' FROM {table} t ORDER BY 1")
+                for table in ("exercises", "exercise_hevy_templates", "workouts", "sets",
+                              "cardio_sessions", "body_metrics")}
+
+    def test_syncs_report_and_dashboard(self):
+        new = self.workout("novo", 3, ("T1", "Exercicio A renomeado", [(50, 5)]),
+                           ("T2", "Exercicio B", [(60, 5)]), ("T3", "Exercicio C", [(20, 12)]),
+                           (None, "Exercicio sem template", [(10, 15)]))
+        sources = {
+            "hevy_events": [
+                {"type": "deleted", "id": "removido", "deleted_at": f"{self.day(1)}T00:00:00Z"},
+                {"type": "updated", "workout": self.workout(
+                    "serie-removida", 18, ("T1", "Exercicio A renomeado", [(42, 8)]))},
+                {"type": "updated", "workout": self.workout(
+                    "alterado", 20, ("T1", "Exercicio A renomeado", [(45, 9), (40, 10)]))},
+                {"type": "updated", "workout": new}],
+            "strava": [self.activity(9001, self.day(15), "Nome novo"),
+                       self.activity(9002, self.day(2), "Corrida ficticia"),
+                       self.activity(9003, self.day(2), "Copia do Hevy", sport="WeightTraining")],
+            "strava_details": {"9002": self.activity(9002, self.day(2), "Corrida ficticia",
+                                                     calories=250)},
+        }
+        url = self.sync_url()
+        measured = self.query("SELECT to_jsonb(b) FROM body_metrics b")
+        self.assertEqual(len(measured), 1)
+
+        # Sem cursor, o sync importa o backup; este tem uma medição, e body_metrics recusa.
+        with self.subTest("sync do Hevy sem cursor, com medição no backup"):
+            before = self.snapshot()
+            (cursor,), = self.query("DELETE FROM sync_state WHERE key = 'hevy_events_since' RETURNING value")
+            first = self.run_treino("sync-hevy", url=url, sources=sources, check=False)
+            self.assertEqual(first.returncode, 1)
+            self.assertIn("InsufficientPrivilege", first.stderr)
+            self.assertIn("body_metrics", first.stderr)
+            self.assertEqual(self.snapshot(), before)
+            self.query("INSERT INTO sync_state VALUES ('hevy_events_since', %s) RETURNING key", (cursor,))
+
+        out = self.run_treino("sync-hevy", url=url, sources=sources).stdout
+        self.assertIn("4 eventos (3 atualizados, 1 removidos)", out)
+        with self.subTest("treino novo"):
+            self.assertEqual(self.hevy_sets("novo"),
+                             [(0, 0, 50, 5), (1, 0, 60, 5), (2, 0, 20, 12), (3, 0, 10, 15)])
+        with self.subTest("treino alterado"):
+            self.assertEqual(self.hevy_sets("alterado"), [(0, 0, 45, 9), (0, 1, 40, 10)])
+        with self.subTest("série removida"):
+            self.assertEqual(self.hevy_sets("serie-removida"), [(0, 0, 42, 8)])
+        with self.subTest("treino removido"):
+            self.assertEqual(self.query("SELECT hevy_id FROM workouts WHERE deleted_at IS NOT NULL"),
+                             [("removido",)])
+            self.assertEqual(len(self.hevy_sets("removido")), 1)
+        with self.subTest("exercício novo com e sem template, e nome revisado intacto"):
+            self.assertEqual(set(self.query(
+                "SELECT e.name, e.canonical_name, e.hevy_template_id, t.template_id FROM exercises e "
+                "LEFT JOIN exercise_hevy_templates t ON t.exercise_id = e.id")), {
+                    ("Exercicio A renomeado", "Nome revisado A", "T1", "T1"),
+                    ("Exercicio B", "Exercicio B", "T2", "T2"),
+                    ("Exercicio C", "Exercicio C", "T3", "T3"),
+                    ("Exercicio sem template", "Exercicio sem template", None, None)})
+
+        out = self.run_treino("sync-strava", url=url, sources=sources).stdout
+        self.assertIn("Importadas: 1; atualizadas: 1; ignoradas por serem cópias do Hevy: 1", out)
+        with self.subTest("cardio novo e cardio existente"):
+            self.assertEqual(self.query("SELECT strava_id, name, moving_time_s, calories::int "
+                                        "FROM cardio_sessions ORDER BY 1"),
+                             [(9001, "Nome novo", 1500, 300), (9002, "Corrida ficticia", 1500, 250)])
+        with self.subTest("cursores avançaram"):
+            state = dict(self.query("SELECT key, value FROM sync_state"))
+            self.assertGreater(state["hevy_events_since"], cursor)
+            self.assertEqual(state["strava_last_start"], f"{self.day(2)}T10:00:00Z")
+
+        with self.subTest("segunda rodada não muda nada"):
+            after = self.snapshot()
+            self.run_treino("sync-hevy", url=url, sources=sources)
+            self.run_treino("sync-strava", url=url, sources=sources)
+            self.assertEqual(self.snapshot(), after)
+            self.assertEqual(self.query("SELECT to_jsonb(b) FROM body_metrics b"), measured)
+
+        with self.subTest("relatório com treino_sync"):
+            reports = self.root / "reports"
+            for period in (("--weeks", "8"), ("--all",)):
+                self.run_treino("report", *period, url=url)
+                (path,) = reports.glob("relatorio-*.md")
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("Nome revisado A", text)
+                self.assertIn("Corrida ficticia", text)
+                path.unlink()
+            # `treino job relatorio` roda também os degraus de carga.
+            self.run_treino("load-steps", url=url)
+            self.assertTrue(list(reports.glob("cargas-*.md")))
+
+        with self.subTest("painel com treino_painel, depois do sync"):
+            painel_url = self.url_with(self.admin_url, user="treino_painel",
+                                       password=self.painel_password)
+            page = self.run_treino("painel", "--exigir-fresco", url="postgresql://127.0.0.1:1/nenhum",
+                                   TREINO_PAINEL_DATABASE_URL=painel_url)
+            self.assertRegex(page.stdout, r"^Painel gerado: [1-9]\d* linhas lidas\.\n$")
+
+    def test_everything_else_is_denied(self):
+        with self.psycopg.connect(self.sync_url(), autocommit=True) as conn:
+            for statement in self.DENIED:
+                with self.subTest(statement):
+                    # Desfaz sempre: se a permissão existir, nada fica, nem o papel do CREATE ROLE.
+                    with conn.transaction(force_rollback=True):
+                        with self.assertRaises(self.psycopg.Error) as caught:
+                            conn.execute(statement)
+                    self.assertEqual(caught.exception.sqlstate, "42501")
+
+    def test_grants_are_exactly_the_listed_ones(self):
+        """Pega também permissão a mais, que o ensaio do sync não veria.
+
+        Compara o que o papel pode de fato, e não só o que foi concedido a ele: um GRANT
+        a PUBLIC também conta.
+        """
+        table_privileges = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]
+        (version,), = self.query("SELECT current_setting('server_version_num')::int")
+        if version >= 170000:
+            table_privileges.append("MAINTAIN")
+        user_schema = "n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'"
+        relations = (f"pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace AND {user_schema} "
+                     "AND c.relkind IN ('r', 'p', 'v', 'm', 'f')")
+        self.assertEqual(
+            set(self.query(f"SELECT c.oid::regclass::text, p FROM {relations}, unnest(%s::text[]) p "
+                           "WHERE has_table_privilege('treino_sync', c.oid, p)", (table_privileges,))),
+            {(name, privilege) for name, privileges in self.TABLE_GRANTS.items()
+             for privilege in privileges})
+        # Por coluna, o direito na tabela inteira também aparece: sai do esperado aqui.
+        columns = self.query(
+            f"SELECT c.oid::regclass::text, a.attname, p FROM {relations} "
+            "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped, "
+            "unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) p "
+            "WHERE has_column_privilege('treino_sync', c.oid, a.attnum, p)")
+        self.assertEqual({(table, column, privilege) for table, column, privilege in columns
+                          if privilege not in self.TABLE_GRANTS.get(table, ())}, self.COLUMN_GRANTS)
+        others = self.query(
+            "SELECT 'schema', n.nspname::text, p FROM pg_namespace n, unnest(ARRAY['USAGE', 'CREATE']) p "
+            f"WHERE {user_schema} AND has_schema_privilege('treino_sync', n.oid, p) UNION ALL "
+            "SELECT 'database', '', p FROM unnest(ARRAY['CONNECT', 'CREATE', 'TEMPORARY']) p "
+            "WHERE has_database_privilege('treino_sync', current_database(), p) UNION ALL "
+            "SELECT 'sequence', c.relname::text, p FROM pg_class c JOIN pg_namespace n "
+            f"ON n.oid = c.relnamespace AND {user_schema}, unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p "
+            "WHERE CASE WHEN c.relkind = 'S' THEN has_sequence_privilege('treino_sync', c.oid, p) END "
+            "UNION ALL SELECT 'function', f.proname::text, 'EXECUTE' FROM pg_proc f "
+            f"JOIN pg_namespace n ON n.oid = f.pronamespace AND {user_schema} "
+            "WHERE has_function_privilege('treino_sync', f.oid, 'EXECUTE')")
+        # O CONNECT vem de PUBLIC, como em todo banco.
+        self.assertEqual(set(others), {("schema", "public", "USAGE"), ("database", "", "CONNECT")})
+        role = self.query(
+            "SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolinherit, rolreplication, "
+            "rolbypassrls, rolconfig, (SELECT count(*) FROM pg_auth_members m WHERE m.member = r.oid) "
+            "FROM pg_roles r WHERE rolname = 'treino_sync'")
+        self.assertEqual(role, [(True, False, False, False, False, False, False,
+                                 ["statement_timeout=60s"], 0)])
+
+    def test_temp_stays_denied_when_the_role_is_older_than_the_database(self):
+        """O papel é do servidor: num banco novo, a migration do TEMP o encontra já criado."""
+        url = self.create_database(self.addCleanup)
+        self.run_treino("init-db", url=url)
+        with self.psycopg.connect(self.url_with(url, user="treino_sync", password=self.password),
+                                  autocommit=True) as conn:
+            with self.assertRaises(self.psycopg.Error) as caught:
+                conn.execute("CREATE TEMP TABLE x (id int)")
+        self.assertEqual(caught.exception.sqlstate, "42501")
+
+    def test_password_leaves_the_client_only_as_a_scram_verifier(self):
+        from psycopg import sql
+
+        from treino_evolucao import sync_role
+
+        sent = []
+
+        class RecordingCursor(self.psycopg.Cursor):
+            def execute(self, query, params=None, **kwargs):
+                text = query.as_string(self) if isinstance(query, sql.Composable) else query
+                sent.append(f"{text} {params}")
+                return super().execute(query, params, **kwargs)
+
+        def connect():
+            return self.psycopg.connect(self.admin_url, cursor_factory=RecordingCursor)
+
+        with patch.object(sync_role, "connect", connect), \
+                patch.dict(os.environ, {"TREINO_SYNC_PASSWORD": self.password}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(sync_role.main(), 0)
+        self.assertRegex(sent[-1], r"""^ALTER ROLE "treino_sync" PASSWORD 'SCRAM-SHA-256\$""")
+        self.assertNotIn(self.password, "\n".join(sent) + out.getvalue())
+        # O verificador enviado é o desta senha: ela entra e outra não.
+        self.psycopg.connect(self.sync_url()).close()
+        with self.assertRaises(self.psycopg.OperationalError):
+            self.psycopg.connect(self.url_with(self.sync_url(), password="outra-senha-ficticia"))
+
+
+# Papel é do servidor inteiro: apagar o banco de teste não apaga o papel que as migrations
+# (ou SupabaseRolesTests) criaram. Sai no fim só o que não existia antes, mesmo com falha.
+TEST_ROLES = ("treino_mcp", "treino_painel", "treino_sync", *SupabaseRolesTests.API_ROLES,
+              SupabaseRolesTests.OTHER_ROLE)
+roles_before = set()
+
+
+def existing_test_roles(conn):
+    return {name for (name,) in conn.execute(
+        "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)", (list(TEST_ROLES),))}
+
+
+def setUpModule():
+    if SERVER_URL:
+        import psycopg
+
+        with psycopg.connect(SERVER_URL) as conn:
+            roles_before.update(existing_test_roles(conn))
+
+
+def tearDownModule():
+    if SERVER_URL:
+        import psycopg
+
+        with psycopg.connect(SERVER_URL, autocommit=True) as conn:
+            for role in sorted(existing_test_roles(conn) - roles_before):
+                conn.execute(f'DROP ROLE "{role}"')
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 ---
-description: "Deploy note for ADR 0015: tailnet, ACL both ways, neutral name, Tailscale Serve without Funnel, job variables, health check and the gateway allow-list for the evolution dashboard."
+description: "Deploy note for ADR 0015: tailnet, ACL both ways, neutral name, Tailscale Serve without Funnel, job variables, health check and the gateway allow-list for the evolution dashboard, and the limited database role of the syncs (ADR 0017)."
 ---
 
 # Deploy: evolution dashboard (ADR 0015)
@@ -33,6 +33,25 @@ Order: the migration above, then an MCP service image with `period_totals`, then
 1. **Tools.** Add `period_totals` to `[backends.training].tools`.
 2. **`tool_scopes`.** No entry: the tool inherits the `training:read` default, which is what it needs. No new scope.
 3. **Allowlist.** Add the public name `training_period_totals` to the `claude` client, then restart the gateway.
+
+## Limited role for the syncs and the report (ADR 0017)
+
+`treino job sync` and `treino job relatorio` read `DATABASE_URL`. This changes it from the admin role to `treino_sync`; the dashboard keeps `TREINO_PAINEL_DATABASE_URL`. The reasons and the exact rights are in [ADR 0017](adr/0017-limited-role-for-the-syncs.md).
+
+1. **Migration, applied by hand.** First check that the role does not exist: `SELECT 1 FROM pg_roles WHERE rolname = 'treino_sync';` returns no row. The migration keeps an existing role and does not remove its attributes or memberships. Then apply `20261226120000_sync_role.sql` with the admin role, after a `pg_dump` and the owner's yes, like the others (first section, step 1). It must come after `20261214130000`.
+2. **Check before the change.** `SELECT has_database_privilege('treino_sync', current_database(), 'TEMPORARY');` returns `f`, and `SELECT 1 FROM sync_state WHERE key = 'hevy_events_since';` returns one row. Without that cursor, the Hevy sync imports the local backup, and that first load runs with the admin URL. Then check row-level security (RLS):
+
+   ```sql
+   SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relrowsecurity;
+   ```
+
+   None of the six tables of the sync (`exercises`, `exercise_hevy_templates`, `workouts`, `sets`, `cardio_sessions`, `sync_state`) may appear. If one does, stop the change until there is a decision about its policy. The migrations do not turn RLS on, but it may have been turned on outside them, and then the role would read zero rows without an error, which the cursor query above does not show when the admin role runs it.
+3. **Role password.** Set `TREINO_SYNC_PASSWORD` (at least 16 characters, from the password manager) only for one run of `treino setup sync-role` with the admin `DATABASE_URL`. The command sends a SCRAM verifier, never the password itself.
+4. **App variable.** Change `DATABASE_URL` to `postgresql://treino_sync:<password>@<host>:<port>/<db>` in the app's variables, then run `treino job sync`, `treino job painel` and `treino job relatorio` once.
+5. **Admin work from then on.** The first load, `treino import-hevy`, `treino import-obsidian`, `treino aliases apply`, `treino verify` and the `treino setup *-role` commands use the admin URL. Give it to that one run only (`DATABASE_URL=<admin-url> treino aliases apply`, typed so that it stays out of the shell history), never in the app's variables.
+6. **Rollback.** Put the former `DATABASE_URL` back first. Then, with a superuser in the same database: `DROP OWNED BY treino_sync; DROP ROLE treino_sync;`. A role that has only `CREATEROLE` cannot run the `DROP OWNED BY`. The role owns no object, so this removes only its grants.
+
+The role can still delete every set and mark workouts as removed. The database backup stays the protection against data loss.
 
 ## Check after deploy
 
