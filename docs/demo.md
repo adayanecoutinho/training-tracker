@@ -4,7 +4,7 @@ description: "Site page: run the project with fictional data, with the real outp
 
 # Demo
 
-Every command below runs on your machine, with the [fictional data](../examples/README.md) of this repository. The outputs are real, copied from one run on 23 December 2026 with a new database. It needs no account and no API key.
+Every command below runs on your machine, with the [fictional data](../examples/README.md) of this repository. The outputs are real, copied from one run on 26 December 2026 with a new database. It needs no account and no API key.
 
 The commands print their messages in Portuguese. Each step says what to look for.
 
@@ -55,13 +55,13 @@ treino verify
 ```
 
 ```text
-Conferido treino demo-000: 9 séries, 2202.5 kg
-Conferido treino demo-000: 6 séries, 4662.5 kg
+Conferido treino 1 de 2 (demo-000): 9 séries, 2202.5 kg
+Conferido treino 2 de 2 (demo-000): 6 séries, 4662.5 kg
 Volume semanal conferido: 43 séries, 26 combinações semana/músculo, iguais às da view
 Contagens: {'exercises': 8, 'workouts': 7, 'sets': 45, 'body_metrics': 0}
 ```
 
-- The first two lines compare two workouts in the view with the backup file. They are different workouts: the command cuts each id to eight characters.
+- The first two lines compare two workouts in the view with the backup file. They are different workouts: the command cuts each id to eight characters, so it also numbers them.
 - The third line is the recount. Python adds up 43 sets one by one, and the 26 week and muscle totals equal the ones in the SQL view.
 - The last line counts the rows: 7 workouts, 45 sets and 8 exercises.
 
@@ -74,8 +74,8 @@ treino verify
 
 ```text
 Backup importado: 6 templates, 4 treinos, 0 medições
-Conferido treino demo-000: 9 séries, 2202.5 kg
-Conferido treino demo-000: 6 séries, 4662.5 kg
+Conferido treino 1 de 2 (demo-000): 9 séries, 2202.5 kg
+Conferido treino 2 de 2 (demo-000): 6 séries, 4662.5 kg
 Volume semanal conferido: 43 séries, 26 combinações semana/músculo, iguais às da view
 Contagens: {'exercises': 8, 'workouts': 7, 'sets': 45, 'body_metrics': 0}
 ```
@@ -133,7 +133,7 @@ tests/test_mcp_hevy.py::UpdateTests::test_update_snapshots_then_puts_and_verifie
 tests/test_mcp_hevy.py::CreateTests::test_timeout_after_the_post_is_indeterminate_then_already_applied PASSED [ 85%]
 tests/test_mcp_hevy.py::CreateTests::test_title_exists_and_already_applied PASSED [100%]
 
-======================= 7 passed, 47 deselected in 5.43s =======================
+======================= 7 passed, 47 deselected in 6.10s =======================
 ```
 
 What the main ones check:

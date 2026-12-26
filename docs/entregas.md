@@ -69,3 +69,4 @@ description: Registro do que foi entregue no repositório público (changelog).
 | 2026-12-23 | Endereço do site de documentação no README: [adayanecoutinho.github.io/training-tracker](https://adayanecoutinho.github.io/training-tracker/), publicado no GitHub Pages. |
 | 2026-12-26 | Linha de partida do `treino mcp --http` corrigida: dizia `read-only`, embora esse transporte tenha ferramentas de escrita; agora diz que a escrita exige um escopo de escrita. Só o texto mudou. |
 | 2026-12-26 | `treino --help` e `treino mcp --help` descrevem os dois modos do servidor MCP: stdio, só leitura, e `--http`, interno e atrás do gateway, com as escritas autorizadas. Só o texto mudou. |
+| 2026-12-26 | `treino verify` numera os treinos da amostra (`1 de 2`, `2 de 2`), porque o id cortado em oito caracteres deixava as linhas iguais na demonstração; [demo.md](demo.md) traz a saída de uma execução nova. Contas e código de saída não mudaram. |

@@ -16,7 +16,7 @@ def counts(conn):
 
 def sample_checks(conn, quantity=2):
     workouts = [w for w in load("workouts") if w.get("exercises")][:quantity]
-    for workout in workouts:
+    for position, workout in enumerate(workouts, 1):
         effective = sum(1 for e in workout["exercises"] for s in e.get("sets", [])
                         if s.get("type") != "warmup")
         tonnage = sum(Decimal(str(s["weight_kg"])) * Decimal(str(s["reps"]))
@@ -32,7 +32,9 @@ def sample_checks(conn, quantity=2):
             raise AssertionError(
                 f"Treino {workout['id']}: view={result}, JSON={(effective, tonnage)}"
             )
-        print(f"Conferido treino {str(workout['id'])[:8]}: {effective} séries, {tonnage} kg")
+        # O id segue cortado; a posição distingue as linhas sem mostrar mais nada do treino.
+        print(f"Conferido treino {position} de {len(workouts)} ({str(workout['id'])[:8]}): "
+              f"{effective} séries, {tonnage} kg")
 
 
 def weekly_volume_check(conn):
