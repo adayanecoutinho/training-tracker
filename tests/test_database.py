@@ -38,19 +38,23 @@ class QuickStartDatabaseTests(unittest.TestCase):
         cls.dbname = f"treino_test_{uuid.uuid4().hex[:12]}"
         with psycopg.connect(SERVER_URL, autocommit=True) as conn:
             conn.execute(f'CREATE DATABASE "{cls.dbname}"')
+        # addClassCleanup, e não tearDownClass: roda também quando setUpClass falha no meio.
+        cls.addClassCleanup(cls.drop_database)
         params = conninfo_to_dict(SERVER_URL)
         params["dbname"] = cls.dbname
         cls.url = make_conninfo(**params)
 
         # Raiz temporária: data/ e reports/ não sujam o checkout.
         cls.root = Path(tempfile.mkdtemp(prefix="treino-root-"))
-        for name in ("examples", "supabase", "exercise_aliases.csv"):
-            (cls.root / name).symlink_to(ROOT / name)
+        cls.addClassCleanup(shutil.rmtree, cls.root, ignore_errors=True)
+        # Cópia, e não symlink: no Windows, criar symlink exige privilégio.
+        for name in ("examples", "supabase"):
+            shutil.copytree(ROOT / name, cls.root / name)
+        shutil.copy2(ROOT / "exercise_aliases.csv", cls.root)
         shutil.copytree(ROOT / "examples" / "hevy", cls.root / "data" / "raw")
 
     @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.root, ignore_errors=True)
+    def drop_database(cls):
         with cls.psycopg.connect(SERVER_URL, autocommit=True) as conn:
             conn.execute(f'DROP DATABASE IF EXISTS "{cls.dbname}" WITH (FORCE)')
 
@@ -65,7 +69,7 @@ class QuickStartDatabaseTests(unittest.TestCase):
     def treino(self, *args, **extra):
         env = self.env(**extra)
         result = subprocess.run([sys.executable, "-m", "treino_evolucao", *args],
-                                env=env, capture_output=True, text=True)
+                                env=env, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, f"treino {' '.join(args)}:\n{result.stderr}")
         return result.stdout
 
