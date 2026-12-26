@@ -18,7 +18,7 @@ Logs do Obsidian ───import_obsidian.py─┘               ├──treino
 
 - **Fonte única por tipo:** musculação vem do Hevy; cardio vem do Strava; logs manuais antigos vêm do Obsidian (somente leitura).
 - **Chat:** qualquer chat ligado ao `treino mcp` recebe os números das visões e as notas do cofre; não há prompt de coach ([ADR 0007](adr/0007-no-coach-prompt.md)). Em produção ele chega pelo gateway e só escreve na pasta do agente e nas rotinas do Hevy (ver [Scripts](#scripts)).
-- **Banco:** qualquer Postgres 13+ apontado por `DATABASE_URL` (padrão: Supabase local na porta 58322). Configuração lida do `.env` por `env.py`.
+- **Banco:** qualquer Postgres 13+ apontado por `DATABASE_URL` (ausente, vazia ou só com espaços, vale o padrão: Supabase local na porta 58322). Configuração lida do `.env` por `env.py`.
 - **Execução:** manual, ou agendada com `job.py` (ver abaixo). A imagem do `Dockerfile` roda os scripts como tarefas agendadas.
 
 ## Banco
