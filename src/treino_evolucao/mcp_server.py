@@ -240,6 +240,9 @@ CYCLE_UNITS = {
 }
 PERIOD_HELP = ("Period: `since`/`until` as YYYY-MM-DD, or the last `weeks` weeks "
                "(default 8, max 520). ")
+TRUNCATION_HELP = ("If `truncated` is true, only the most recent rows of the period are returned, "
+                   "in ascending date order; older rows are missing and the oldest date returned "
+                   "may be incomplete. Ask for a shorter or earlier period to read the rest. ")
 
 
 # Shared with mcp_notes so the server and the eval use the same role rule.
@@ -418,11 +421,11 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
     def describe(key, text, planning=False):
         view = mcp_data.VIEWS[key]
         units = "; ".join(f"{column}: {unit}" for column, unit in view.units.items())
-        planning_note = (" For planning or adapting a session, call training_constraints "
+        planning_note = ("For planning or adapting a session, call training_constraints "
                          "first; it comes before this tool. ") if planning else ""
         return (f"{text} Reads `{view.name}`. Source: {view.source}. Columns: "
                 f"{', '.join(view.columns)}. Units: {units}. {PERIOD_HELP}"
-                f"{planning_note}"
+                f"{TRUNCATION_HELP}{planning_note}"
                 "The result carries `data_through`, the date of the most recent data in the view.")
 
     @server.tool(annotations=READ_ONLY, description=describe(
@@ -442,7 +445,8 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
         "exercise_progression",
         "Best set per exercise and workout (Epley e1RM) and the heaviest set. "
         "`exercise` filters by canonical name, case-insensitive; see `list_exercises`. "
-        "Rows include `canonical_name`; cite it verbatim.",
+        "Rows include `canonical_name`; cite it verbatim. "
+        f"`limit` caps the rows returned (default 200, max {mcp_data.MAX_ROWS}).",
         planning=True))
     def exercise_progression(exercise: str | None = None, weeks: int | None = None,
                              since: str | None = None, until: str | None = None,

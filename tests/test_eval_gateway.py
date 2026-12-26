@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ from tests.fakes.fake_gateway import (
     FAKE_REFRESHED_TOKEN,
     FAKE_TOKEN,
     FakeGateway,
+    progression_payload,
 )
 
 SECRETS = (FAKE_TOKEN, FAKE_REFRESHED_TOKEN, FAKE_REFRESH, FAKE_CLIENT_SECRET)
@@ -250,6 +252,19 @@ def test_anthropic_client_runs_through_the_gateway(monkeypatch, tmp_path):
     assert seen["tools"][:5] == list(gateway.READ_TOOLS)
     for secret in SECRETS:
         assert secret not in json.dumps(traces)
+
+
+def test_fake_progression_cut_keeps_the_most_recent_rows():
+    window = (date(2026, 4, 1), None)
+    full = progression_payload(*window)
+    assert [row["date"] for row in full["rows"]] == ["2026-04-06", "2026-04-19"]
+    assert (full["row_count"], full["truncated"]) == (2, False)
+    assert progression_payload(*window, limit=2) == full
+    cut = progression_payload(*window, exercise="demo press", limit=1)
+    assert [row["date"] for row in cut["rows"]] == ["2026-04-19"]
+    assert (cut["row_count"], cut["truncated"]) == (1, True)
+    with pytest.raises(ValueError, match="truncated"):
+        _require_complete(cut, gateway.EXERCISE_PROGRESSION)
 
 
 def test_period_totals_views_and_truncation_flags():

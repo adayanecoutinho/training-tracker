@@ -13,7 +13,7 @@ from unittest.mock import patch
 try:
     from mcp.client import Client
 
-    from treino_evolucao import mcp_notes, mcp_server
+    from treino_evolucao import mcp_data, mcp_notes, mcp_server
 except ImportError:  # pacote instalado sem o extra [mcp]
     Client = None
 
@@ -150,6 +150,20 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("moving time", by_name["weekly_cardio"])
         self.assertIn("canonical_name", by_name["exercise_progression"])
         self.assertIn("verbatim", by_name["list_exercises"])
+
+    def test_tool_descriptions_explain_the_cut(self):
+        async def run():
+            async with Client(self.server()) as client:
+                return (await client.list_tools()).tools
+        by_name = {tool.name: tool.description for tool in call(run)}
+        cut = ("If `truncated` is true, only the most recent rows of the period are returned, in "
+               "ascending date order; older rows are missing and the oldest date returned may be "
+               "incomplete. Ask for a shorter or earlier period to read the rest.")
+        with_cut = {name for name, description in by_name.items() if cut in description}
+        self.assertEqual(with_cut, {"session_summary", "weekly_volume_by_muscle",
+                                    "exercise_progression", "weekly_cardio"})
+        self.assertIn(f"`limit` caps the rows returned (default 200, max {mcp_data.MAX_ROWS})",
+                      by_name["exercise_progression"])
 
     def test_note_description_role_tokens(self):
         import tempfile

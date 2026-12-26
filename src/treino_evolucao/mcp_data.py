@@ -27,9 +27,13 @@ class View:
     name: str
     columns: tuple[str, ...]
     date_column: str
-    order: str
+    order: tuple[str, ...]
     units: dict
     source: str
+
+    def order_by(self, descending=False):
+        """Colunas do ORDER BY; no decrescente, o DESC vale para cada coluna."""
+        return ", ".join(f"{column} DESC" if descending else column for column in self.order)
 
 
 VIEWS = {
@@ -37,7 +41,7 @@ VIEWS = {
         name="v_session_summary",
         columns=("date", "source", "duration_minutes", "effective_sets", "tonnage_kg", "avg_rpe"),
         date_column="date",
-        order="date",
+        order=("date",),
         units={"date": "local date (America/Sao_Paulo)", "duration_minutes": "minutes",
                "effective_sets": "sets, warm-ups excluded", "tonnage_kg": "kg (weight x reps, all sets)",
                "avg_rpe": "RPE 1-10, warm-ups excluded", "source": "hevy | obsidian"},
@@ -47,7 +51,7 @@ VIEWS = {
         name="v_weekly_volume_by_muscle",
         columns=("week_start", "iso_week", "muscle", "effective_sets"),
         date_column="week_start",
-        order="week_start, muscle",
+        order=("week_start", "muscle"),
         units={"week_start": "Monday of the ISO week", "effective_sets":
                "sets: primary muscle 1, each distinct secondary muscle 0.5, warm-ups excluded"},
         source="Hevy and Obsidian sets joined with the exercise catalogue muscles",
@@ -57,7 +61,7 @@ VIEWS = {
         columns=("date", "canonical_name", "best_weight_kg", "best_reps", "best_e1rm",
                  "max_weight_kg", "reps_at_max_weight"),
         date_column="date",
-        order="date, canonical_name",
+        order=("date", "canonical_name"),
         units={"best_weight_kg": "kg of the set with the best e1RM", "best_e1rm":
                "kg, Epley estimate weight x (1 + reps / 30)", "max_weight_kg": "kg, heaviest set",
                "canonical_name": "canonical exercise name (reviewed alias file)"},
@@ -67,7 +71,7 @@ VIEWS = {
         name="v_weekly_cardio",
         columns=("week_start", "sessions", "sessions_20min", "minutes", "km"),
         date_column="week_start",
-        order="week_start",
+        order=("week_start",),
         units={"week_start": "Monday of the week", "sessions_20min": "sessions with >= 20 min moving",
                "minutes": "moving time, minutes", "km": "distance, km"},
         source="Strava activities (summary fields only); Hevy copies in Strava are skipped",
@@ -77,7 +81,7 @@ VIEWS = {
         name="v_session_routine",
         columns=("date", "seq", "source", "routine_id"),
         date_column="date",
-        order="date, seq",
+        order=("date", "seq"),
         units={"date": "local date (America/Sao_Paulo)", "seq": "order of the workout within the day",
                "routine_id": "opaque Hevy routine id, mapped to a routine letter by the cycle note"},
         source="Hevy workouts via routine_id; soft-deleted workouts excluded",
@@ -137,6 +141,7 @@ def period(weeks=None, since=None, until=None, today=None):
 
 
 def query_view(conn, key, since_date, until_date=None, exercise=None, limit=MAX_ROWS):
+    """Linhas do período em ordem crescente; com corte, ficam as mais recentes (ADR 0006)."""
     view = VIEWS[key]
     limit = max(1, min(int(limit), MAX_ROWS))
     where, params = [f"{view.date_column} >= %s"], [since_date]
@@ -147,11 +152,11 @@ def query_view(conn, key, since_date, until_date=None, exercise=None, limit=MAX_
         where.append("lower(canonical_name) = lower(%s)")
         params.append(exercise)
     sql = (f"SELECT {', '.join(view.columns)} FROM {view.name} WHERE {' AND '.join(where)} "
-           f"ORDER BY {view.order} LIMIT %s")
+           f"ORDER BY {view.order_by(descending=True)} LIMIT %s")
     rows = conn.execute(sql, [*params, limit + 1]).fetchall()
     through = conn.execute(f"SELECT max({view.date_column}) FROM {view.name}").fetchone()[0]
     truncated = len(rows) > limit
-    rows = rows[:limit]
+    rows = rows[:limit][::-1]
     return {
         "view": view.name,
         "source": view.source,
@@ -189,7 +194,7 @@ def cycle_sessions(conn, since_date, until_date):
     view = VIEWS["session_routine"]
     rows = conn.execute(
         f"SELECT date, seq, routine_id FROM {view.name} WHERE date >= %s AND date <= %s "
-        f"ORDER BY {view.order} LIMIT %s",
+        f"ORDER BY {view.order_by()} LIMIT %s",
         [since_date, until_date, MAX_ROWS + 1],
     ).fetchall()
     if len(rows) > MAX_ROWS:
