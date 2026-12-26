@@ -48,7 +48,7 @@ Obsidian: 2 sessões independentes, 1 mescladas, 5 séries com RIR, 0 séries se
 
 Four workouts came from the Hevy backup. The handwritten logs added two sessions of their own and one rest day that had cardio. One more log session (`1 mescladas`) was on a day Hevy already had, so it filled in missing details and did not create a second workout.
 
-`treino aliases apply` reads `exercise_aliases.csv`, which has only the fictional names of these examples. Its rows tell the import which log exercise matches which Hevy exercise.
+`treino aliases apply` reads `exercise_aliases.csv`, which has only the fictional names of these examples. Its rows tell the import which log exercise matches which Hevy exercise. If your checkout has a `.env` with real data, this command and the import stop until you run `export EXERCISE_ALIASES_FILE=exercise_aliases.csv OBSIDIAN_LOGS_DIR=examples/obsidian` in the same terminal, from the root of the checkout.
 
 ## Check the numbers
 

@@ -77,7 +77,13 @@ With a local Supabase instead (`npx --yes supabase start`), migrations are appli
 EXERCISE_ALIASES_FILE=/path/outside/the/repo/exercise_aliases.csv
 ```
 
-Without it, `generate` writes your exercise names into the file tracked by git, and `import-obsidian` splits exercises that were already joined. Setting the variable and running `treino aliases apply` and `treino import-obsidian` again joins them back. The scheduled jobs do not read this file.
+Without it, these three commands stop with an error, before they write anything, when `OBSIDIAN_LOGS_DIR` or `HEVY_API_KEY` is set. The scheduled jobs do not read this file.
+
+To run the quick start in a checkout whose `.env` already points to real data, first run this in the same terminal, from the root of the checkout. The quick start also overwrites `data/raw/`; use a separate clone if you keep a Hevy backup there.
+
+```bash
+export EXERCISE_ALIASES_FILE=exercise_aliases.csv OBSIDIAN_LOGS_DIR=examples/obsidian
+```
 
 With real accounts: copy `.env.example` to `.env`, fill `HEVY_API_KEY` (and `STRAVA_CLIENT_ID` / `STRAVA_CLIENT_SECRET`), then `treino check`, `treino dump`, `treino sync-hevy`, `treino setup strava` once and `treino sync-strava`. Scheduled runs: `treino job sync` and `treino job relatorio`, with `HEALTHCHECK_URL_SYNC` / `HEALTHCHECK_URL_RELATORIO` set. The evolution dashboard ([ADR 0015](docs/adr/0015-painel-de-evolucao.md)): `treino painel` writes one self-contained `data/painel/index.html` (inline SVG and CSS, no JavaScript) with the `treino_painel` role from `TREINO_PAINEL_DATABASE_URL`; `treino job painel` runs it after the sync and fails its health check (`HEALTHCHECK_URL_PAINEL`) when the last Hevy sync is more than two days old. Serving it on a private network is in [docs/deploy-painel.md](docs/deploy-painel.md).
 
