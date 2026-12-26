@@ -21,4 +21,5 @@ The same movement appears under different names: English and Portuguese Hevy tit
 ## Consequences
 
 - Merges are explicit, versioned and reversible by editing the CSV.
+  - Note, 2026-12-26: the CSV in this repository now has only the demo names. The reviewed file lives outside the repository, and `EXERCISE_ALIASES_FILE` gives its path. The rest of the decision stands.
 - New exercises show up as unmapped until reviewed, which is visible in the output of `apply_aliases.py`.

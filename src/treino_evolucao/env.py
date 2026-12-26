@@ -22,3 +22,13 @@ def load_env() -> None:
             continue
         key, value = line.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def aliases_file() -> Path:
+    """CSV de nomes canônicos; EXERCISE_ALIASES_FILE no .env sobrescreve.
+
+    O padrão é o arquivo do repositório, só com exemplos fictícios. Caminho configurado
+    que não existe é erro na leitura: nunca cai no exemplo em silêncio.
+    """
+    load_env()
+    return Path(os.environ.get("EXERCISE_ALIASES_FILE") or ROOT / "exercise_aliases.csv")

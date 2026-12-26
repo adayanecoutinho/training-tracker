@@ -34,7 +34,7 @@ Five decisions shaped the project. Each one links to its architecture decision r
 - **Decision.** A script lists the names found in the data, and a person reviews the file that maps each one to a single name. A name nobody is sure about stays on its own.
 - **Alternatives.** Fuzzy matching: fast, but it silently merges a machine exercise with its dumbbell version. A model choosing the matches: the same risk, and a different answer each time.
 - **Trade-off.** A new name stays separate until someone reviews it.
-- **Consequence.** Every merge is a line in a file under version control.
+- **Consequence.** Every merge is a line in a reviewed file. The file in this repository has only the demo names, and the reviewed file lives outside it.
 
 ## 4. The chat gets context, not a persona
 

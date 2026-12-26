@@ -61,7 +61,7 @@ export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
 treino init-db                            # apply supabase/migrations/*.sql
 mkdir -p data/raw && cp examples/hevy/* data/raw/
 treino import-hevy                        # fictional Hevy backup -> Postgres
-treino aliases apply                      # reviewed canonical exercise names
+treino aliases apply                      # canonical exercise names (fictional exercise_aliases.csv)
 treino import-obsidian                    # fictional Obsidian logs (examples/obsidian)
 treino import-hevy                        # run again: counts do not change
 treino verify                             # views vs. independent recount
@@ -70,6 +70,14 @@ treino load-steps                         # optional: reports/cargas-*.md
 ```
 
 With a local Supabase instead (`npx --yes supabase start`), migrations are applied automatically and the default `DATABASE_URL` (port 58322) already points to it.
+
+**Exercise names with real data.** The `exercise_aliases.csv` in this repository has only the fictional names of `examples/`. Keep your reviewed file outside the repository and set its full path in `.env` before `treino aliases generate`, `treino aliases apply` or `treino import-obsidian`, for example when you rebuild the database:
+
+```bash
+EXERCISE_ALIASES_FILE=/path/outside/the/repo/exercise_aliases.csv
+```
+
+Without it, `generate` writes your exercise names into the file tracked by git, and `import-obsidian` splits exercises that were already joined. Setting the variable and running `treino aliases apply` and `treino import-obsidian` again joins them back. The scheduled jobs do not read this file.
 
 With real accounts: copy `.env.example` to `.env`, fill `HEVY_API_KEY` (and `STRAVA_CLIENT_ID` / `STRAVA_CLIENT_SECRET`), then `treino check`, `treino dump`, `treino sync-hevy`, `treino setup strava` once and `treino sync-strava`. Scheduled runs: `treino job sync` and `treino job relatorio`, with `HEALTHCHECK_URL_SYNC` / `HEALTHCHECK_URL_RELATORIO` set. The evolution dashboard ([ADR 0015](docs/adr/0015-painel-de-evolucao.md)): `treino painel` writes one self-contained `data/painel/index.html` (inline SVG and CSS, no JavaScript) with the `treino_painel` role from `TREINO_PAINEL_DATABASE_URL`; `treino job painel` runs it after the sync and fails its health check (`HEALTHCHECK_URL_PAINEL`) when the last Hevy sync is more than two days old. Serving it on a private network is in [docs/deploy-painel.md](docs/deploy-painel.md).
 

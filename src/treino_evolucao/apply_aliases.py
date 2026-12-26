@@ -3,13 +3,11 @@
 import csv
 
 from .db import connect
-from .env import ROOT
-
-CSV_PATH = ROOT / "exercise_aliases.csv"
+from .env import aliases_file
 
 
 def run():
-    with CSV_PATH.open(encoding="utf-8-sig", newline="") as file:
+    with aliases_file().open(encoding="utf-8-sig", newline="") as file:
         rows = list(csv.DictReader(file))
     unresolved = [r for r in rows if not r["canonical_name"].strip()]
     mapped = [r for r in rows if r["canonical_name"].strip()]

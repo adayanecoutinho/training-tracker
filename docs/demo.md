@@ -41,12 +41,14 @@ treino import-obsidian
 
 ```text
 Backup importado: 6 templates, 4 treinos, 0 medições
-Mapeamentos aplicados: 146; exercícios unidos: 0
+Mapeamentos aplicados: 12; exercícios unidos: 0
 Sem mapeamento (0):
 Obsidian: 2 sessões independentes, 1 mescladas, 5 séries com RIR, 0 séries sem correspondência, 0 pendentes
 ```
 
 Four workouts came from the Hevy backup. The handwritten logs added two sessions of their own and one rest day that had cardio. One more log session (`1 mescladas`) was on a day Hevy already had, so it filled in missing details and did not create a second workout.
+
+`treino aliases apply` reads `exercise_aliases.csv`, which has only the fictional names of these examples. Its rows tell the import which log exercise matches which Hevy exercise.
 
 ## Check the numbers
 
@@ -133,7 +135,7 @@ tests/test_mcp_hevy.py::UpdateTests::test_update_snapshots_then_puts_and_verifie
 tests/test_mcp_hevy.py::CreateTests::test_timeout_after_the_post_is_indeterminate_then_already_applied PASSED [ 85%]
 tests/test_mcp_hevy.py::CreateTests::test_title_exists_and_already_applied PASSED [100%]
 
-======================= 7 passed, 47 deselected in 6.10s =======================
+======================= 7 passed, 47 deselected in 6.29s =======================
 ```
 
 What the main ones check:
