@@ -4,7 +4,7 @@ description: "The syncs and the weekly report stop using the admin role: treino_
 
 # 0017. A limited database role for the syncs and the report
 
-Status: accepted, 2026-12-26; not in production yet. Follows [0002](0002-idempotent-incremental-sync.md) (what the sync writes), [0003](0003-canonical-exercise-aliases.md) (canonical names change only after human review), [0005](0005-scheduled-job-external-health-check.md) (the scheduled jobs), and [0006](0006-read-only-mcp-server.md) and [0015](0015-painel-de-evolucao.md) (one role per consumer).
+Status: accepted, 2026-12-26; in production since 2026-12-26. Follows [0002](0002-idempotent-incremental-sync.md) (what the sync writes), [0003](0003-canonical-exercise-aliases.md) (canonical names change only after human review), [0005](0005-scheduled-job-external-health-check.md) (the scheduled jobs), and [0006](0006-read-only-mcp-server.md) and [0015](0015-painel-de-evolucao.md) (one role per consumer).
 
 ## Context
 
@@ -40,4 +40,5 @@ The chat and the dashboard have their own read-only roles. The scheduled syncs a
 - **This is not protection against data loss.** The role can still delete every set and mark every workout as removed, because the sync needs both rights. The backup stays the protection.
 - The first load and the imports run with the admin role. A Hevy sync without `hevy_events_since` imports the local backup, and `treino import-hevy` does the same: with this role, both fail and write nothing when the backup has body measurements.
 - A sync that starts to use another table or column needs a new grant. `SyncRoleTests` in `tests/test_database.py` runs both syncs and the report with the role, so CI shows the missing right. It also compares what the role can do, rights from `PUBLIC` included, with the list above.
+- Writing a new workout or set with this role has not been seen in production yet: Hevy had no new event, so for now only the database tests cover it.
 - Like any role, `treino_sync` can change its own password and its own session settings, so the timeout is a guard against mistakes, not against an attacker.
