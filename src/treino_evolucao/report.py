@@ -215,7 +215,8 @@ def make_report(weeks=None, today=None, since=None, all_history=False):
 
     lines += ["## Lacunas: semanas sem treino", ""]
     trained = {day - timedelta(days=day.weekday()) for day, *_ in sessions}
-    gaps = [monday for monday in week_starts if monday not in trained]
+    # A semana em curso, inclusive no domingo, ainda não é lacuna.
+    gaps = [monday for monday in week_starts if monday < current_monday and monday not in trained]
     lines.extend([f"- {day.isocalendar().year}-{day.isocalendar().week:02d} ({day.isoformat()})"
                   for day in gaps] or ["Nenhuma."])
     lines.append("")

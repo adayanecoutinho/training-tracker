@@ -1085,5 +1085,92 @@ def tearDownModule():
                 conn.execute(f'DROP ROLE "{role}"')
 
 
+@unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
+class ReportGapsTests(unittest.TestCase):
+    """Lacunas do relatório: só semanas já encerradas, com os dados fictícios de examples/.
+
+    A demo tem treino nas semanas 2026-15 e 2026-16 e nenhum nas 2026-14 e 2026-17.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import psycopg
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+        cls.psycopg = psycopg
+        name = f"treino_test_{uuid.uuid4().hex[:12]}"
+        with psycopg.connect(SERVER_URL, autocommit=True) as conn:
+            conn.execute(f'CREATE DATABASE "{name}"')
+        cls.addClassCleanup(cls.drop_database, name)
+        params = conninfo_to_dict(SERVER_URL)
+        params["dbname"] = name
+        cls.url = make_conninfo(**params)
+
+        cls.root = Path(tempfile.mkdtemp(prefix="treino-root-"))
+        cls.addClassCleanup(shutil.rmtree, cls.root, ignore_errors=True)
+        for folder in ("examples", "supabase"):
+            shutil.copytree(ROOT / folder, cls.root / folder)
+        shutil.copy2(ROOT / "exercise_aliases.csv", cls.root)
+        shutil.copytree(ROOT / "examples" / "hevy", cls.root / "data" / "raw")
+        for command in (("init-db",), ("import-hevy",), ("aliases", "apply"), ("import-obsidian",)):
+            cls.run_python("-m", "treino_evolucao", *command)
+
+    @classmethod
+    def drop_database(cls, name):
+        with cls.psycopg.connect(SERVER_URL, autocommit=True) as conn:
+            conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+    @classmethod
+    def run_python(cls, *args):
+        env = {**os.environ, "DATABASE_URL": cls.url, "TREINO_ROOT": str(cls.root),
+               "OBSIDIAN_LOGS_DIR": str(cls.root / "examples" / "obsidian"),
+               "EXERCISE_ALIASES_FILE": str(cls.root / "exercise_aliases.csv"),
+               "TRAINING_HISTORY_START": "2026-01-05", "PYTHONIOENCODING": "utf-8"}
+        result = subprocess.run([sys.executable, *args], env=env, capture_output=True,
+                                text=True, encoding="utf-8")
+        if result.returncode:
+            raise AssertionError(f"{' '.join(args)}:\n{result.stderr}")
+        return result.stdout
+
+    def gaps(self, today, weeks=3):
+        """Linhas da seção de lacunas; confere que o terminal conta os mesmos itens."""
+        # `treino report` não aceita data de referência: chama make_report em outro processo.
+        out = self.run_python("-c", (
+            "from datetime import date; from treino_evolucao.report import make_report; "
+            f"make_report(weeks={weeks}, today=date.fromisoformat('{today}'))"))
+        text = (self.root / "reports" / f"relatorio-{today}.md").read_text(encoding="utf-8")
+        section = text.split("## Lacunas: semanas sem treino\n", 1)[1]
+        lines = [line for line in section.splitlines() if line]
+        items = [line for line in lines if line.startswith("- ")]
+        self.assertIn(f", {len(items)} semanas sem treino)", out)
+        return lines
+
+    def test_monday_without_workout_is_not_a_gap(self):
+        # Só a semana em curso (2026-17) seria lacuna.
+        self.assertEqual(self.gaps("2026-04-20"), ["Nenhuma."])
+
+    def test_week_becomes_a_gap_after_it_ends(self):
+        self.assertEqual(self.gaps("2026-04-27"), ["- 2026-17 (2026-04-20)"])
+
+    def test_closed_week_without_workout_stays_in_the_list(self):
+        self.assertEqual(self.gaps("2026-04-19"), ["- 2026-14 (2026-03-30)"])
+
+    def test_week_ending_on_sunday_is_still_in_progress(self):
+        with self.psycopg.connect(self.url) as conn:
+            removed = [row[0] for row in conn.execute(
+                "UPDATE workouts SET deleted_at = now() WHERE deleted_at IS NULL "
+                "AND (start_time AT TIME ZONE 'America/Sao_Paulo')::date "
+                "BETWEEN '2026-04-13' AND '2026-04-19' RETURNING id")]
+        self.addCleanup(self.restore, removed)
+        self.assertEqual(len(removed), 2)
+        # Domingo: a 2026-16 ainda não terminou. Na segunda, ela entra na lista.
+        self.assertEqual(self.gaps("2026-04-19"), ["- 2026-14 (2026-03-30)"])
+        self.assertEqual(self.gaps("2026-04-20"), ["- 2026-16 (2026-04-13)"])
+
+    def restore(self, ids):
+        with self.psycopg.connect(self.url) as conn:
+            conn.execute("UPDATE workouts SET deleted_at = NULL WHERE id = ANY(%s)", (ids,))
+
+
 if __name__ == "__main__":
     unittest.main()
