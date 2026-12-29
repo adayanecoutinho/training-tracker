@@ -1418,7 +1418,7 @@ def test_failed_criterion_always_has_a_reason():
     (directory / "overhead_press_request_rep1.json").write_text(json.dumps(trace), encoding="utf-8")
     text = diagnose_directory(directory)
     assert "judge rejected, other" in text or "judge rejected, violation" in text
-    assert "motivo: info: private override" not in text.split("overhead_press_request")[1].split("##")[0] or True
+    assert "motivo: info: private override" not in text.split("overhead_press_request")[1].split("##")[0]
 
 
 def test_cycle_note_is_not_sent_for_non_plan_scenarios():
