@@ -62,3 +62,10 @@ rotina_D: rot-ficticia-d
 ## Revision 2026-12-09 (ADR 0011)
 
 The cycle block is stripped from every served note, not only the current-cycle one, because archived cycles are now served. A current-cycle copy under archive or inbox is not a current-cycle note and does not count as a second block ([0011](0011-serve-the-whole-training-vault.md)).
+
+## Revision 2026-12-29 (ADR 0009)
+
+- `cycle_state` finds and reads the current-cycle note at each call, like `training_constraints`. A new, edited or renamed note counts on the next call, without a restart.
+- When the state has no block to use and a current-cycle note, or a folder that may hold one, could not be read, the status is `unavailable`, not `not_configured`: a note that failed to load is not a note without a block.
+- When one current-cycle note has a valid block and another could not be read, `cycle_state` alone answers `ok` with the block it has, and does not say that a note is missing. `training_constraints` lists that note in `unavailable`.
+- A current-cycle note with only front matter and headings is listed in `unavailable` of `training_constraints` as `empty`, because it has no prose to follow. Its block is still used ([0009](0009-training-constraints-and-instructions.md)).
