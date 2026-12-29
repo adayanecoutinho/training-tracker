@@ -407,3 +407,21 @@ def test_judge_category_keeps_codes_and_drops_free_text():
     assert "class other," not in noisy and "class other." not in noisy
     assert "class other" in noisy
     assert "The" not in noisy
+
+
+def test_diagnose_says_that_the_call_or_the_read_failed(tmp_path):
+    error = "restrictions_unavailable: fictional error text"
+    uri = "notes://methodology/regras/progressao.md"
+    folder = tmp_path / TRACE_DIR_NAME
+    call = {"name": "training_session_summary", "arguments": {}, "views": [],
+            "result": {"raw": error}}
+    _write(folder, "last_complete_week_volume_rep1.json", _trace(
+        "last_complete_week_volume", "No figures.", tool_calls=[{**call, "is_error": True}]))
+    _write(folder, "progression_rule_rep1.json", _trace(
+        "progression_rule", "No figures.", resources_failed=[uri]))
+    text = diagnose_directory(folder)
+    assert "motivo: expected tool called, but the call failed" in text
+    assert "expected tool not called" not in text
+    assert "motivo: expected note requested, but the read failed" in text
+    assert "fictional error text" not in text
+    assert uri not in text

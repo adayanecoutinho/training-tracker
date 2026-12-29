@@ -29,14 +29,24 @@ READ_RESOURCE_TOOL = {
 }
 
 
+class ToolCallError(Exception):
+    """The server answered the call with an error. ``payload`` is what it returned."""
+
+    def __init__(self, payload):
+        super().__init__("tool call failed")
+        self.payload = payload
+
+
 class ResourceSession(Protocol):
     async def list_resource_uris(self) -> list[str]:
         ...
 
     async def read_resource_text(self, uri: str) -> str:
+        """Raises ToolCallError when the server answers the read with an error."""
         ...
 
     async def call_mcp_tool(self, name: str, arguments: dict) -> Any:
+        """Raises ToolCallError when the result is marked as an error."""
         ...
 
 
@@ -57,8 +67,9 @@ async def dispatch_tool_use(
 ) -> dict:
     """Execute one model tool_use and return an Anthropic tool_result block.
 
-    Only appends to ``resources_read`` when the model calls read_methodology_resource.
+    Only appends to ``resources_read`` when read_methodology_resource worked.
     Always uses the real ``tool_use_id`` from the model (never invents one).
+    A call or a note read that failed on the server carries ``is_error``, for the model and the trace.
     """
     arguments = arguments or {}
     if name == "list_methodology_resources":
@@ -79,7 +90,15 @@ async def dispatch_tool_use(
                 "content": json.dumps({"error": "uri is required"}),
                 "is_error": True,
             }
-        text = await session.read_resource_text(uri)
+        try:
+            text = await session.read_resource_text(uri)
+        except ToolCallError as error:
+            return {
+                "type": "tool_result",
+                "tool_use_id": tool_use_id,
+                "content": json.dumps(error.payload),
+                "is_error": True,
+            }
         if uri not in resources_read:
             resources_read.append(uri)
         return {
@@ -88,7 +107,11 @@ async def dispatch_tool_use(
             "content": text,
         }
 
-    result = await session.call_mcp_tool(name, arguments)
+    failed = {}
+    try:
+        result = await session.call_mcp_tool(name, arguments)
+    except ToolCallError as error:
+        result, failed = error.payload, {"is_error": True}
     if isinstance(result, (dict, list)):
         content = json.dumps(result)
     else:
@@ -97,4 +120,5 @@ async def dispatch_tool_use(
         "type": "tool_result",
         "tool_use_id": tool_use_id,
         "content": content,
+        **failed,
     }

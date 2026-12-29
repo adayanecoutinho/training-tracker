@@ -40,6 +40,12 @@ GATEWAY_FAILED = (
 )
 
 
+# JSON-RPC codes that the SDK also gives to a request without a usable answer: invalid
+# request (redirect, wrong content type, lost session), parse error, connection closed
+# and timeout. It raises the same ``MCPError`` class for these and for a server answer.
+NO_ANSWER_CODES = frozenset({-32600, -32700, -32000, -32001})
+
+
 def public_name(name: str) -> str:
     """``session_summary`` → ``training_session_summary``; a prefixed name stays."""
     return name if name.startswith(PREFIX) else PREFIX + name
@@ -75,9 +81,31 @@ def gateway_url() -> str:
     return check_url(raw, GATEWAY_URL_VAR)
 
 
+async def _is_server_answer(response) -> bool:
+    """A 400 or 404 may carry the MCP server's own JSON-RPC error. No other status does.
+
+    Same test as the SDK, with its own parser: for any other body the SDK makes up an error.
+    """
+    from mcp.types import JSONRPCError, jsonrpc_message_adapter
+
+    if response.status_code not in (400, 404):
+        return False
+    if not response.headers.get("content-type", "").lower().startswith("application/json"):
+        return False
+    try:
+        message = jsonrpc_message_adapter.validate_json(await response.aread(), by_name=False)
+    except ValueError:
+        return False
+    return isinstance(message, JSONRPCError)
+
+
 @asynccontextmanager
-async def connect(token: str | None = None):
-    """One MCP ``Client`` over Streamable HTTP with the eval's bearer token."""
+async def connect(token: str | None = None, http_failures: list[int] | None = None):
+    """One MCP ``Client`` over Streamable HTTP with the eval's bearer token.
+
+    ``http_failures`` receives the status of each refused request (expired token, gateway
+    down). The SDK turns it into an ``MCPError`` that looks like an answer of the server.
+    """
     try:
         import httpx2
         from mcp.client import Client
@@ -90,9 +118,17 @@ async def connect(token: str | None = None):
     logging.getLogger("httpx2").setLevel(logging.WARNING)
     url = gateway_url()
     bearer = token if token is not None else access_token()
+
+    async def note_failure(response):
+        if http_failures is None or response.request.method != "POST" or response.status_code < 400:
+            return
+        if not await _is_server_answer(response):
+            http_failures.append(response.status_code)
+
     http = httpx2.AsyncClient(
         headers={"Authorization": f"Bearer {bearer}"},
         timeout=httpx2.Timeout(30.0, read=300.0),
+        event_hooks={"response": [note_failure]},
     )
     async with http:
         async with Client(streamable_http_client(url, http_client=http)) as client:

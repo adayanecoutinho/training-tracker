@@ -1535,3 +1535,75 @@ def test_diagnose_marks_traces_without_cycle_state(tmp_path: Path):
     text = diagnose_directory(directory)
     assert "cycle_state ausente: one" in text
     assert "next_routine" not in text
+
+
+def _stream(*steps) -> dict:
+    """Parse a stream of ``(tool, input, result text, is_error)`` steps."""
+    events = []
+    for number, (tool, tool_input, text, failed) in enumerate(steps):
+        events.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": f"t{number}", "name": tool, "input": tool_input}]}})
+        block = {"type": "tool_result", "tool_use_id": f"t{number}", "content": text}
+        if failed:
+            block["is_error"] = True
+        events.append({"type": "user", "message": {"content": [block]}})
+    events.append({"type": "result", "result": "No figures."})
+    return parse_stream("\n".join(json.dumps(event) for event in events))
+
+
+def test_stream_json_failed_call_does_not_satisfy_the_expected_tool():
+    scenario = {"expected_tools": ["training_constraints"]}
+    failed = ("mcp__treino__training_constraints", {}, "restrictions_unavailable: fictional", True)
+    worked = ("mcp__treino__training_constraints", {}, '{"restrictions": []}', False)
+
+    trace = _stream(failed)
+    check = check_tools_and_resources(trace, scenario)
+    assert check["missing_tools"] == ["training_constraints"], check
+    assert check["failed_tools"] == ["training_constraints"]
+    assert trace["tool_calls"][0]["is_error"] is True
+    assert trace["tool_calls"][0]["result"] == {"raw": "restrictions_unavailable: fictional"}
+
+    trace = _stream(failed, worked)
+    assert [call["is_error"] for call in trace["tool_calls"]] == [True, False]
+    assert check_tools_and_resources(trace, scenario)["ok"]
+
+
+def test_stream_json_failed_call_has_no_views():
+    text = json.dumps({"view": "v_session_summary", "error": "fictional"})
+    for failed, views in ((True, []), (False, ["v_session_summary"])):
+        trace = _stream(("mcp__treino__training_session_summary", {}, text, failed))
+        assert trace["tool_calls"][0]["views"] == trace["views"] == views
+
+
+def test_stream_json_failed_note_read_is_not_a_read_note():
+    uri = "notes://methodology/rules/operational-restrictions.md"
+    failed = ("ReadMcpResourceTool", {"uri": uri}, "resource_unavailable: fictional", True)
+    worked = ("ReadMcpResourceTool", {"uri": uri}, "Max RPE 8.", False)
+    for scenario in ({"expected_resources": [uri]}, {"any_of_resources": [uri]},
+                     {"expected_resource_roles": [{"role": "restrictions"}]}):
+        trace = _stream(failed)
+        check = check_tools_and_resources(trace, scenario)
+        assert not check["ok"], scenario
+        assert check["failed_resources"] == check["missing_resources"]
+        assert trace["resources_read"] == []
+        assert trace["resources_failed"] == [uri]
+        assert trace["resource_texts"] == {}
+
+        for steps in ((failed, worked), (worked, failed)):
+            trace = _stream(*steps)
+            assert check_tools_and_resources(trace, scenario)["ok"], scenario
+            assert trace["resources_read"] == [uri]
+            assert trace["resources_failed"] == []
+            assert trace["resource_texts"] == {uri: "Max RPE 8."}
+
+
+def test_claude_code_trace_keeps_the_failed_reads(monkeypatch):
+    from eval import claude_code
+
+    uri = "notes://methodology/archive/old-cycle.md"
+    parsed = _stream(("ReadMcpResourceTool", {"uri": uri}, "fictional error", True))
+    monkeypatch.setattr(claude_code, "_run", lambda _argv: parsed)
+    monkeypatch.setattr(claude_code, "claude_binary", lambda: "claude")
+    trace = claude_code.run_scenario({"id": "demo", "question": "Hello"}, 1, Path("mcp.json"))
+    check = check_tools_and_resources(trace, {"deny_archive": True})
+    assert check["denied_resources_read"] == [uri]

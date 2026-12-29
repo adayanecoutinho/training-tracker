@@ -71,11 +71,17 @@ def _parsed_result(text: str):
 
 
 def parse_stream(text: str) -> dict:
-    """Tool calls, resource URIs and the final answer. No partial-message deltas."""
+    """Tool calls, resource URIs and the final answer. No partial-message deltas.
+
+    Each call keeps ``is_error``. A note whose every read failed goes to
+    ``resources_failed``, not to ``resources_read``, and its error text is not a note text.
+    """
     calls: dict[str, dict] = {}
     order: list[str] = []
     resources: list[str] = []
     pending_resources: dict[str, str] = {}
+    reads: list[tuple[str, str]] = []
+    failed_reads: set[str] = set()
     resource_texts: dict[str, str] = {}
     final = ""
     saw_result = False
@@ -116,8 +122,8 @@ def parse_stream(text: str) -> dict:
                 uri = str(tool_input.get("uri") or "").strip()
                 if name in RESOURCE_TOOLS or "notes://" in uri:
                     tool_id = str(block.get("id") or "")
-                    if uri and uri not in resources:
-                        resources.append(uri)
+                    if uri:
+                        reads.append((tool_id, uri))
                     if tool_id and uri:
                         pending_resources[tool_id] = uri
                     continue
@@ -129,11 +135,16 @@ def parse_stream(text: str) -> dict:
                     "arguments": tool_input,
                     "views": [],
                     "result": {},
+                    "is_error": False,
                 }
                 order.append(tool_id)
             elif kind == "tool_result":
                 tool_id = str(block.get("tool_use_id") or "")
+                failed = bool(block.get("is_error"))
                 if tool_id in pending_resources:
+                    if failed:
+                        failed_reads.add(tool_id)
+                        continue
                     resource_texts[pending_resources[tool_id]] = _result_text(block.get("content"))
                     continue
                 parsed = _parsed_result(_result_text(block.get("content")))
@@ -141,11 +152,19 @@ def parse_stream(text: str) -> dict:
                 if target is None:
                     continue
                 target["result"] = parsed if isinstance(parsed, dict) else {"raw": parsed}
-                target["views"] = result_views(parsed)
+                target["is_error"] = failed
+                target["views"] = [] if failed else result_views(parsed)
             elif kind == "text" and role == "assistant" and not saw_result:
                 text_value = block.get("text")
                 if isinstance(text_value, str):
                     final = text_value
+
+    failed_resources: list[str] = []
+    for tool_id, uri in reads:
+        target_list = failed_resources if tool_id in failed_reads else resources
+        if uri not in target_list:
+            target_list.append(uri)
+    failed_resources = [uri for uri in failed_resources if uri not in resources]
 
     tool_calls = [calls[tool_id] for tool_id in order]
     views: list[str] = []
@@ -156,6 +175,7 @@ def parse_stream(text: str) -> dict:
     return {
         "tool_calls": tool_calls,
         "resources_read": resources,
+        "resources_failed": failed_resources,
         "resource_texts": resource_texts,
         "views": views,
         "final_answer": "" if is_error else final,
