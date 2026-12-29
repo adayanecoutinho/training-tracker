@@ -1,0 +1,21 @@
+name: gitleaks
+
+# Secret scan. Separate from ci.yml because it runs on every push, to any branch, and on
+# every pull request: a secret is public from the moment it is pushed.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Full-history scan on every push (the action's push mode skips the root commit).
+      - name: Scan full history for secrets
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3 detect --source /repo --redact -v

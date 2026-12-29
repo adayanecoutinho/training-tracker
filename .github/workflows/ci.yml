@@ -1,7 +1,10 @@
 name: CI
 
+# Runs on every pull request and on every push to main. A push to another branch runs only
+# the secret scan (gitleaks.yml), so a commit in a pull request does not run these jobs twice.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -98,13 +101,3 @@ jobs:
           test "$code" -eq 2
           grep -E 'sync|relatorio' /tmp/job-usage.txt
           docker run --rm --entrypoint python training-tracker:ci -c "import mcp"
-
-  gitleaks:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      # Full-history scan on every push (the action's push mode skips the root commit).
-      - name: Scan full history for secrets
-        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3 detect --source /repo --redact -v
