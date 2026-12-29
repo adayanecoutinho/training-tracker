@@ -238,6 +238,13 @@ class McpServerTests(unittest.TestCase):
             (root / "rules" / "operational-restrictions.md").write_text("# Operational restrictions (fictional)\n- No overhead axial loading.", encoding="utf-8")
             (root / "current-cycle.md").write_text("# Current cycle (fictional)\n- Block: hypertrophy.", encoding="utf-8")
             (root / "health" / "restricoes.md").write_text("# Secret health restriction", encoding="utf-8")
+            for folder, name, role, text in (
+                    ("archive", "operational-restrictions.md", "restrictions", "Old restriction copy"),
+                    ("archive", "current-cycle.md", "current_cycle", "Old cycle copy"),
+                    ("inbox", "operational-restrictions.md", "restrictions", "Draft restriction")):
+                self.assertEqual(mcp_server.note_role(f"rules/{name}"), role)  # only the folder removes it
+                (root / folder).mkdir(exist_ok=True)
+                (root / folder / name).write_text(f"# {text} (fictional)", encoding="utf-8")
             with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(root)}):
                 server = mcp_server.build_server(connect=FakeConn)
                 async def run():
@@ -248,8 +255,8 @@ class McpServerTests(unittest.TestCase):
         joined = " ".join(item["text"] for item in payload["restrictions"] + payload["current_cycle"])
         for text in ("Old restriction copy", "Old cycle copy", "Draft restriction"):
             self.assertNotIn(text, joined)
+            self.assertNotIn(text, server.instructions or "")
         self.assertIn("No overhead axial loading", joined)
-        self.assertNotIn("Old restriction copy", server.instructions or "")
 
     def test_instructions_contain_fictional_constraints_and_respect_limit(self):
         with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES)}):
