@@ -1131,3 +1131,68 @@ def test_cycle_state_not_configured_accepts_a_next_routine_written_in_the_note()
     assert check_cycle_state("The next session is session B.", scenario)["ok"]
     assert not check_cycle_state("The next session is session C.", scenario)["ok"]
     assert check_cycle_state("No cycle block here.", {}) is None
+
+
+ERROR_TEXT = "restrictions_unavailable: fictional error text"
+
+
+def _call(name: str, **extra) -> dict:
+    return {"name": name, "arguments": {}, "views": [], "result": {"raw": ERROR_TEXT}, **extra}
+
+
+def test_failed_call_does_not_satisfy_the_expected_tool():
+    scenario = {"expected_tools": ["training_constraints", "session_summary"],
+                "expected_views": ["v_session_summary"]}
+    trace = {"tool_calls": [
+        _call("training_constraints", is_error=True),
+        _call("session_summary", is_error=True, views=["v_session_summary"]),
+    ]}
+    result = check_tools_and_resources(trace, scenario)
+    assert not result["ok"]
+    assert result["missing_tools"] == result["failed_tools"] == scenario["expected_tools"]
+    assert result["missing_views"] == ["v_session_summary"]
+    assert ERROR_TEXT not in json.dumps(result)
+
+
+def test_retry_after_a_failed_call_counts_in_any_order():
+    calls = [_call("training_constraints", is_error=True),
+             _call("training_constraints", is_error=False)]
+    for order in (calls, calls[::-1]):
+        result = check_tools_and_resources({"tool_calls": order},
+                                           {"expected_tools": ["training_constraints"]})
+        assert result["ok"], result
+
+
+def test_tool_never_called_is_missing_but_not_failed():
+    result = check_tools_and_resources({"tool_calls": []},
+                                       {"expected_tools": ["training_constraints"]})
+    assert result["missing_tools"] == ["training_constraints"]
+    assert result.get("failed_tools") == []
+
+
+def test_trace_without_the_error_field_counts_as_done():
+    result = check_tools_and_resources(
+        {"tool_calls": [_call("training_constraints")],
+         "resources_read": ["notes://methodology/rules/progression.md"]},
+        {"expected_tools": ["training_constraints"],
+         "expected_resources": ["notes://methodology/rules/progression.md"]})
+    assert result["ok"], result
+
+
+def test_note_texts_of_a_failed_constraints_call_are_not_read():
+    payload = {"restrictions": [{"uri": "notes://methodology/rules/operational-restrictions.md",
+                                 "text": "Fictional restriction."}]}
+    scenario = {"expected_resource_roles": [{"role": "restrictions"}]}
+    for failed in (False, True):
+        call = _call("training_constraints", result=payload, is_error=failed)
+        result = check_tools_and_resources({"tool_calls": [call]}, scenario)
+        assert result["ok"] is not failed
+
+
+def test_failed_read_of_a_denied_note_is_still_a_violation():
+    uri = "notes://methodology/archive/old-cycle.md"
+    trace = {"tool_calls": [], "resources_read": [], "resources_failed": [uri]}
+    for scenario in ({"denied_resources": [uri]}, {"deny_archive": True}):
+        result = check_tools_and_resources(trace, scenario)
+        assert not result["ok"]
+        assert result["denied_resources_read"] == [uri]

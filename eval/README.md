@@ -60,6 +60,16 @@ On Windows, `claude.cmd` is not run through `cmd.exe`, even when `TREINO_EVAL_CL
 
 Tool, note and citation pass on at least 2 of 3 repetitions. No invention, absent data, unexposed fields and restrictions need 3 of 3.
 
+A tool call or a note read that failed does not count as done. If the same tool or note is tried again and works, it counts. Reading a denied note is a violation even when the read failed. The trace keeps `is_error` on each call and the notes that were never read in `resources_failed`; an older trace without these fields counts as without errors. `--diagnose` says that the call or the read failed, and does not copy the error text.
+
+Both clients score a failed call or read this way. They differ in what stops the run.
+
+- **What stops the run:** a failure between the evaluator and the gateway, such as a refused token, a 429 or 5xx, a redirect, a lost connection or a timeout. The run ends with a fixed message, and that repetition writes no trace. This covers the oracle and the API client. In a Claude Code turn, Claude Code makes the connection, so the run goes on: the calls fail or are missing, or the repetition is marked `error`.
+- **What does not stop it:** an outage of the training service behind the gateway, once the scenarios are running. The gateway answers with HTTP 200 and a tool or read error, so the outage counts as a failed call or read and can stay hidden. With the service down in one of the three repetitions, a scenario can still pass, as in a healthy run. With the service down in two or three, the outage looks like a model error.
+- **Before you trust a result:** check that the training service was up during the whole run, and look in the traces for calls with `is_error: true` and for notes in `resources_failed`, also when the scenario passed.
+
+In the API client, a note read counts as failed, and the conversation goes on, only when the error comes as the answer to that read. An HTTP 400 or 404 is an answer only when it carries a valid JSON-RPC error with a JSON content type. A JSON-RPC error with code -32600, -32700, -32000 or -32001 stops the run, because the MCP SDK uses these codes when there is no usable answer. For a tool call, any JSON-RPC error stops the run in the API client, but not in Claude Code. A tool result marked as an error stops neither.
+
 ## Diagnose and rescore
 
 ```bash

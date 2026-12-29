@@ -562,6 +562,8 @@ def _note_rule(trace: dict, scenario: dict, template: dict) -> str | None:
         return "denied resource read"
     if not tools.get("missing_resources"):
         return None
+    if tools.get("failed_resources"):
+        return "expected note requested, but the read failed"
     roles = template.get("expected_resource_roles") or template.get("resource_roles") or []
     read = [str(uri) for uri in (trace.get("resources_read") or [])]
     if roles:
@@ -877,7 +879,9 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
         rules["note"] = ["motivo: " + note]
     tools = check_tools_and_resources(trace, scenario)
     tool_bits = []
-    if tools.get("missing_tools"):
+    if tools.get("failed_tools"):
+        tool_bits.append("motivo: expected tool called, but the call failed")
+    if set(tools.get("missing_tools") or []) - set(tools.get("failed_tools") or []):
         tool_bits.append("motivo: expected tool not called")
     if tools.get("missing_views"):
         tool_bits.append("motivo: expected view not seen")
@@ -901,7 +905,7 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
     for call in trace.get("tool_calls") or []:
         name = call.get("name")
         if isinstance(name, str) and name.strip():
-            tool_names.append(name.strip())
+            tool_names.append(name.strip() + (" (failed)" if call.get("is_error") else ""))
     note_roles = []
     seen_roles = set()
     for uri in note_uris_from_trace(trace):
