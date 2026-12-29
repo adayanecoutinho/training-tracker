@@ -72,6 +72,69 @@ def upsert_templates(cur, templates):
         )
 
 
+def without_muscle(conn):
+    """{exercício usado, sem músculo principal: templates do Hevy, o próprio primeiro}.
+
+    Exercício sem template fica de fora: não há de onde tirar o músculo.
+    """
+    missing = {}
+    for exercise_id, template_id in conn.execute(
+            "SELECT e.id, t.template_id FROM exercises e JOIN ("
+            " SELECT exercise_id, template_id FROM exercise_hevy_templates"
+            " UNION SELECT id, hevy_template_id FROM exercises WHERE hevy_template_id IS NOT NULL"
+            ") t ON t.exercise_id=e.id "
+            "WHERE COALESCE(e.primary_muscle,'')='' AND EXISTS ("
+            " SELECT 1 FROM sets s JOIN workouts w ON w.id=s.workout_id"
+            " WHERE s.exercise_id=e.id AND w.deleted_at IS NULL) "
+            "ORDER BY e.id, (t.template_id=e.hevy_template_id) DESC NULLS LAST, t.template_id"):
+        missing.setdefault(exercise_id, []).append(template_id)
+    return missing
+
+
+def catalogue_muscles(item):
+    """(id, músculo, secundários, equipamento) de um item do catálogo, ou None.
+
+    None para item sem músculo ou malformado: nada dele chega ao banco. isprintable()
+    recusa também o caractere nulo, que o Postgres não aceita.
+    """
+    def text(value):
+        return isinstance(value, str) and value.isprintable()
+
+    if not isinstance(item, dict):
+        return None
+    key, muscle, equipment = (item.get(k) for k in ("id", "primary_muscle_group", "equipment"))
+    if type(key) is int:  # a importação também aceita id numérico
+        key = str(key)
+    secondary = item.get("secondary_muscle_groups")
+    secondary = [] if secondary is None else secondary
+    if not (text(key) and text(muscle) and muscle.strip() and (equipment is None or text(equipment))
+            and isinstance(secondary, list) and all(m is None or text(m) for m in secondary)):
+        return None
+    return key, muscle, [m for m in secondary if m and m != muscle], equipment
+
+
+def fill_muscles(conn, missing, templates):
+    """Preenche só o que está vazio: o que já foi gravado ou ajustado à mão não muda.
+
+    Secundários ajustados à mão ficam como estão, mesmo que incluam o principal do
+    catálogo: as consultas de volume contam esse músculo só como principal.
+    """
+    by_id = {key: values for key, *values in filter(None, map(catalogue_muscles, templates))}
+    filled = 0
+    for exercise_id, template_ids in missing.items():
+        values = next((by_id[key] for key in template_ids if key in by_id), None)
+        if values is None:
+            continue
+        filled += conn.execute(
+            "UPDATE exercises SET primary_muscle=%s, "
+            "secondary_muscles=CASE WHEN secondary_muscles='{}' THEN %s::text[] "
+            "ELSE secondary_muscles END, "
+            "equipment=COALESCE(NULLIF(equipment,''), %s) "
+            "WHERE id=%s AND COALESCE(primary_muscle,'')=''",
+            (*values, exercise_id)).rowcount
+    return filled
+
+
 def upsert_workout(cur, workout):
     hevy_id = str(workout["id"])
     cur.execute(

@@ -701,35 +701,14 @@ class SupabaseRolesTests(unittest.TestCase):
         self.assertTrue(rolled_back)
 
 
-@unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
-class SyncRoleTests(unittest.TestCase):
-    """Papel treino_sync (ADR 0017): os syncs e o relatório rodam com ele, e nada além.
+class SyncRoleCase(unittest.TestCase):
+    """Preparação comum dos testes do papel treino_sync (ADR 0017), sem teste próprio.
 
     Hevy e Strava são falsos (tests/fakes/run_with_fake_sources.py) e os dados,
     fictícios. O papel de administração só prepara o banco. Um sync que passe a usar
     outra tabela ou coluna falha aqui por falta de permissão.
     """
 
-    TABLE_GRANTS = {
-        "exercises": {"SELECT", "INSERT"},
-        "exercise_hevy_templates": {"SELECT", "INSERT", "UPDATE"},
-        "workouts": {"SELECT", "INSERT", "UPDATE"},
-        "sets": {"SELECT", "INSERT", "UPDATE", "DELETE"},
-        "cardio_sessions": {"SELECT", "INSERT", "UPDATE"},
-        "sync_state": {"SELECT", "INSERT", "UPDATE"},
-        "v_session_summary": {"SELECT"},
-        "v_weekly_cardio": {"SELECT"},
-        "v_exercise_progression": {"SELECT"},
-    }
-    COLUMN_GRANTS = {("exercises", column, "UPDATE")
-                     for column in ("name", "primary_muscle", "secondary_muscles", "equipment")}
-    DENIED = (
-        "DELETE FROM workouts", "DELETE FROM exercises", "DELETE FROM cardio_sessions",
-        "TRUNCATE sets", "UPDATE exercises SET canonical_name = 'x'",
-        "SELECT * FROM body_metrics", "SELECT * FROM local_schema_migrations",
-        "CREATE TABLE x (id int)", "CREATE TEMP TABLE x (id int)",
-        "CREATE ROLE treino_test_papel_negado",
-    )
     # Variáveis do projeto que podem existir na máquina de quem roda: nenhuma passa adiante.
     PROJECT_VARS = ("HEVY_", "STRAVA_", "TREINO_", "HEALTHCHECK_", "PG", "DATABASE_URL",
                     "OBSIDIAN_LOGS_DIR", "EXERCISE_ALIASES_FILE", "TRAINING_HISTORY_START")
@@ -755,7 +734,7 @@ class SyncRoleTests(unittest.TestCase):
         cls.seed()
 
     @classmethod
-    def create_database(cls, add_cleanup):
+    def create_database(cls, add_cleanup, template="template1"):
         name = f"treino_test_{uuid.uuid4().hex[:12]}"
 
         def drop():
@@ -764,7 +743,7 @@ class SyncRoleTests(unittest.TestCase):
 
         add_cleanup(drop)
         with cls.psycopg.connect(SERVER_URL, autocommit=True) as conn:
-            conn.execute(f'CREATE DATABASE "{name}"')
+            conn.execute(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
         return cls.url_with(SERVER_URL, dbname=name)
 
     @staticmethod
@@ -868,6 +847,32 @@ class SyncRoleTests(unittest.TestCase):
         return {table: self.query(f"SELECT to_jsonb(t) - 'synced_at' FROM {table} t ORDER BY 1")
                 for table in ("exercises", "exercise_hevy_templates", "workouts", "sets",
                               "cardio_sessions", "body_metrics")}
+
+
+@unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
+class SyncRoleTests(SyncRoleCase):
+    """Os syncs e o relatório rodam com o papel treino_sync, e nada além."""
+
+    TABLE_GRANTS = {
+        "exercises": {"SELECT", "INSERT"},
+        "exercise_hevy_templates": {"SELECT", "INSERT", "UPDATE"},
+        "workouts": {"SELECT", "INSERT", "UPDATE"},
+        "sets": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        "cardio_sessions": {"SELECT", "INSERT", "UPDATE"},
+        "sync_state": {"SELECT", "INSERT", "UPDATE"},
+        "v_session_summary": {"SELECT"},
+        "v_weekly_cardio": {"SELECT"},
+        "v_exercise_progression": {"SELECT"},
+    }
+    COLUMN_GRANTS = {("exercises", column, "UPDATE")
+                     for column in ("name", "primary_muscle", "secondary_muscles", "equipment")}
+    DENIED = (
+        "DELETE FROM workouts", "DELETE FROM exercises", "DELETE FROM cardio_sessions",
+        "TRUNCATE sets", "UPDATE exercises SET canonical_name = 'x'",
+        "SELECT * FROM body_metrics", "SELECT * FROM local_schema_migrations",
+        "CREATE TABLE x (id int)", "CREATE TEMP TABLE x (id int)",
+        "CREATE ROLE treino_test_papel_negado",
+    )
 
     def test_syncs_report_and_dashboard(self):
         new = self.workout("novo", 3, ("T1", "Exercicio A renomeado", [(50, 5)]),
@@ -1054,6 +1059,314 @@ class SyncRoleTests(unittest.TestCase):
         self.psycopg.connect(self.sync_url()).close()
         with self.assertRaises(self.psycopg.OperationalError):
             self.psycopg.connect(self.url_with(self.sync_url(), password="outra-senha-ficticia"))
+
+
+@unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
+class SyncMuscleTests(SyncRoleCase):
+    """O sync completa pelo catálogo do Hevy os exercícios usados que estão sem músculo."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.seeded_url = cls.admin_url
+        for name in ("sync.py", "sync_strava.py", "_src_path.py"):
+            shutil.copy2(ROOT / name, cls.root)
+        # `job sync` abre um processo por passo: o sitecustomize troca a rede em cada um.
+        hook = cls.root / "hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(
+            f"import sys\nsys.path.insert(0, {str(ROOT / 'tests' / 'fakes')!r})\n"
+            f"from run_with_fake_sources import install\ninstall({str(cls.root / 'fontes.json')!r})\n",
+            encoding="utf-8")
+        cls.job_path = os.pathsep.join(filter(None, (str(hook), os.environ.get("PYTHONPATH"))))
+
+    def setUp(self):
+        # Cada teste usa uma cópia do banco preparado: a pendência de um não chega ao outro.
+        from psycopg.conninfo import conninfo_to_dict
+
+        type(self).admin_url = self.create_database(
+            self.addCleanup, template=conninfo_to_dict(self.seeded_url)["dbname"])
+
+    @staticmethod
+    def template(key, muscle, secondary=(), equipment="machine"):
+        return {"id": key, "title": f"Catalogo {key}", "primary_muscle_group": muscle,
+                "secondary_muscle_groups": list(secondary), "equipment": equipment}
+
+    def event(self, hevy_id, template, days_ago=3):
+        """Treino novo com três séries de um exercício."""
+        return {"type": "updated", "workout": self.workout(
+            hevy_id, days_ago, (template, f"Exercicio {template}", [(20, 12)] * 3))}
+
+    def sync(self, *events, templates=None, fail=None, job=False, during=None, check=True, **sources):
+        """Roda o sync com treino_sync; `self.pages` fica com as páginas pedidas do catálogo.
+
+        `job` roda a tarefa agendada inteira e `during`, um SQL durante a consulta ao catálogo.
+        """
+        if during:
+            sources["during_catalogue"] = {"url": self.admin_url, "statement": during}
+        log = self.root / "fontes.json.catalogo"
+        log.unlink(missing_ok=True)
+        result = self.run_treino(*(("job", "sync") if job else ("sync-hevy",)), check=check,
+                                 **({"PYTHONPATH": self.job_path} if job else {}),
+                                 url=self.sync_url(), sources={
+            "hevy_events": list(events), "hevy_templates": templates, "hevy_templates_fail": fail,
+            "strava": [self.activity(9002, self.day(2), "Corrida ficticia")],
+            "strava_details": {"9002": self.activity(9002, self.day(2), "Corrida ficticia")}, **sources})
+        self.pages = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return result
+
+    def exercise(self, template):
+        rows = self.query("SELECT primary_muscle, secondary_muscles, equipment FROM exercises "
+                          "WHERE hevy_template_id = %s", (template,))
+        return rows[0] if rows else None
+
+    def volume(self):
+        return {muscle: float(total) for muscle, total in self.query(
+            "SELECT muscle, SUM(effective_sets) FROM v_daily_volume_by_muscle GROUP BY 1")}
+
+    def cursor(self):
+        return self.query("SELECT value FROM sync_state WHERE key = 'hevy_events_since'")[0][0]
+
+    def test_new_exercise_outside_the_catalogue_counts_in_the_muscle_volume(self):
+        before = self.volume()
+        catalogue = [self.template(f"F{i}", "outro") for i in range(150)]
+        catalogue.append(self.template("N1", "musculo_n", ["musculo_s"]))
+        out = self.sync(self.event("n1", "N1"), templates=catalogue).stdout
+        self.assertEqual(self.exercise("N1"), ("musculo_n", ["musculo_s"], "machine"))
+        self.assertEqual(self.volume(), {**before, "musculo_n": 3, "musculo_s": 1.5})
+        self.assertIn("1 exercícios preenchidos, 0 seguem sem músculo", out)
+        self.assertEqual(self.pages, ["1 100", "2 100"])
+        # O catálogo não entra na tabela: só o exercício usado.
+        self.assertIsNone(self.exercise("F1"))
+
+        after = self.snapshot()
+        self.assertEqual(self.sync(self.event("n1", "N1"), templates=catalogue).stderr, "")
+        self.assertEqual(self.snapshot(), after)
+        self.assertEqual(self.pages, [])
+
+    def test_catalogue_failure_keeps_the_workout_and_the_next_sync_recovers(self):
+        catalogue = [self.template("N2", "musculo_n"),
+                     *(self.template(f"F{i}", "outro") for i in range(120))]
+        failures = [{"page": page, "kind": kind} for page in (1, 2)
+                    for kind in ("http", "timeout", "json", "cut")]
+        for number, fail in enumerate(failures):
+            with self.subTest(**fail):
+                result = self.sync(self.event(f"n2-{number}", "N2"), templates=catalogue, fail=fail)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(len(self.hevy_sets(f"n2-{number}")), 3)
+                self.assertIn("exercícios sem músculo: 1", result.stderr)
+                self.assertNotIn("https", result.stderr)
+                self.assertEqual(self.exercise("N2"), (None, [], None))
+        self.sync(templates=catalogue)  # sem treino novo
+        self.assertEqual(self.exercise("N2"), ("musculo_n", [], "machine"))
+        self.assertEqual(self.volume()["musculo_n"], 3 * len(failures))
+
+    def test_merged_exercise_uses_its_own_template_first(self):
+        # Linhas com id fixo: ao unir, fica a de menor id, aqui sem músculo. O músculo da outra se perde.
+        kept, merged = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+        for exercise_id, template, muscle in ((kept, "M5", None), (merged, "M1", "ajustado")):
+            self.query("INSERT INTO exercises (id, hevy_template_id, name, canonical_name, primary_muscle) "
+                       "VALUES (%s, %s, %s, 'Nome unido', %s) RETURNING id",
+                       (exercise_id, template, f"Exercicio {template}", muscle))
+        self.sync(self.event("m5", "M5"), self.event("m1", "M1", 4))
+        aliases = self.root / "aliases.csv"
+        aliases.write_text("source,name,canonical_name\n", encoding="utf-8")
+        out = self.run_treino("aliases", "apply", EXERCISE_ALIASES_FILE=str(aliases)).stdout
+        self.assertIn("exercícios unidos: 1", out)
+        self.assertEqual(self.exercise("M5"), (None, [], None))
+        others = [self.template("M1", "do_unido"), self.template("M3", "terceiro")]
+        self.sync(templates=[*others, self.template("M5", "proprio")])
+        self.assertEqual(self.exercise("M5")[0], "proprio")
+        self.assertEqual(self.volume()["proprio"], 6)
+        # O próprio não tem músculo no catálogo: valem os outros, em ordem fixa.
+        self.query("INSERT INTO exercise_hevy_templates VALUES ('M3', %s) RETURNING 1", (kept,))
+        self.query("UPDATE exercises SET primary_muscle = NULL WHERE id = %s RETURNING id", (kept,))
+        self.sync(templates=[*reversed(others), self.template("M5", None)])
+        self.assertEqual(self.exercise("M5")[0], "do_unido")
+
+    def test_values_set_by_hand_never_change(self):
+        self.query("UPDATE exercises SET primary_muscle = 'ajustado', secondary_muscles = '{}', "
+                   "equipment = NULL WHERE hevy_template_id = 'T1' RETURNING id")
+        self.sync(self.event("n4", "N4"))
+        self.query("UPDATE exercises SET secondary_muscles = '{manual}', equipment = 'manual' "
+                   "WHERE hevy_template_id = 'N4' RETURNING id")
+        self.sync(self.event("n4b", "T1"), templates=[
+            self.template(key, "do_catalogo", ["outro"]) for key in ("T1", "T2", "N4")])
+        self.assertEqual(self.exercise("T1"), ("ajustado", [], None))
+        self.assertEqual(self.exercise("T2"), ("musculo_c", [], "barbell"))
+        self.assertEqual(self.exercise("N4"), ("do_catalogo", ["manual"], "manual"))
+
+    def test_same_muscle_is_not_primary_and_secondary(self):
+        self.sync(self.event("n5", "N5"),
+                  templates=[self.template("N5", "musculo_n", ["musculo_n", "musculo_s"])])
+        self.assertEqual(self.exercise("N5"), ("musculo_n", ["musculo_s"], "machine"))
+
+    def test_primary_already_in_secondary_set_by_hand_counts_once_everywhere(self):
+        """Secundários ajustados à mão ficam; chat, painel e relatório contam só o principal."""
+        from datetime import datetime, timezone
+
+        from treino_evolucao import mcp_data, painel
+
+        self.sync(self.event("n6", "N6"))
+        self.query("UPDATE exercises SET secondary_muscles = '{musculo_n,musculo_s}' "
+                   "WHERE hevy_template_id = 'N6' RETURNING id")
+        self.sync(templates=[self.template("N6", "musculo_n", ["outro"])])
+        self.assertEqual(self.exercise("N6"), ("musculo_n", ["musculo_n", "musculo_s"], "machine"))
+
+        expected = {"musculo_n": 3, "musculo_s": 1.5}
+        totals = {}
+        with self.psycopg.connect(self.admin_url) as conn:
+            for view in ("v_daily_volume_by_muscle", "v_weekly_volume_by_muscle"):
+                totals[view] = conn.execute(f"SELECT muscle, effective_sets FROM {view}").fetchall()
+            since = self.today - timedelta(days=60)
+            totals["chat, semanal"] = [
+                (row["muscle"], row["effective_sets"])
+                for row in mcp_data.query_view(conn, "weekly_volume_by_muscle", since)["rows"]]
+            totals["chat, período"] = [(row["muscle"], row["effective_sets"])
+                                       for row in mcp_data.period_totals(conn, since)["muscles"]]
+            page = painel.collect(conn, self.today, datetime.now(timezone.utc))
+        totals["painel, grade"] = [(muscle, sets) for _, muscle, sets in page["grid"]]
+        for days, window in page["windows"].items():
+            totals[f"painel, {days} dias"] = [(row["muscle"], row["effective_sets"])
+                                              for row in window["muscles"]]
+        self.run_treino("report", "--weeks", "8", url=self.sync_url())
+        (path,) = (self.root / "reports").glob("relatorio-*.md")
+        self.addCleanup(path.unlink)
+        section = path.read_text(encoding="utf-8").split("## Volume semanal por músculo", 1)[1]
+        header, _, *rows = [[cell.strip() for cell in line.strip("| ").split("|")]
+                            for line in section.split("\n## ", 1)[0].splitlines()
+                            if line.startswith("|")]
+        totals["relatório"] = [(muscle, value.replace(",", ".")) for row in rows
+                               for muscle, value in zip(header[2:], row[2:])]
+        for source, values in totals.items():
+            with self.subTest(source):
+                self.assertEqual({muscle: sum(float(v) for m, v in values if m == muscle)
+                                  for muscle in expected}, expected)
+        self.assertIn("iguais às da view", self.run_treino("verify").stdout)
+
+    def test_template_without_muscle_stays_pending(self):
+        events = (self.event("n7", "N7"), self.event("n8", "SUMIU"))
+        out = self.sync(*events, templates=[self.template("N7", None)]).stdout
+        self.assertIn("0 exercícios preenchidos, 2 seguem sem músculo", out)
+        self.assertEqual(self.exercise("N7"), (None, [], None))
+        self.assertEqual(self.exercise("SUMIU"), (None, [], None))
+        self.sync(templates=[self.template("N7", "musculo_n")])  # tenta de novo, sem treino novo
+        self.assertEqual(self.exercise("N7")[0], "musculo_n")
+
+    def test_exercise_without_template_is_not_pending_but_verify_counts_it(self):
+        self.assertIn("Séries sem músculo principal: 0 de 6", self.run_treino("verify").stdout)
+        result = self.sync(self.event("n9", None), templates=[])
+        self.assertEqual((self.pages, result.stderr), ([], ""))
+        self.assertIn("Séries sem músculo principal: 3 de 9", self.run_treino("verify").stdout)
+
+    def test_scheduled_job_runs_to_the_end_with_the_catalogue_down(self):
+        result = self.sync(self.event("n10", "N10"), job=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.pages, ["1 100"])
+        self.assertIn("exercícios sem músculo: 1", result.stderr)
+        self.assertEqual(len(self.hevy_sets("n10")), 3)
+        self.assertEqual(self.query("SELECT strava_id FROM cardio_sessions ORDER BY 1"), [(9001,), (9002,)])
+
+    def test_malformed_items_are_skipped_and_the_good_ones_fill(self):
+        bad = {"SEM_ID": {"id": None}, "ID_OBJETO": {"id": {"x": 1}},
+               "MUSCULO_OBJETO": {"primary_muscle_group": {"x": 1}},
+               "MUSCULO_NUMERO": {"primary_muscle_group": 7},
+               "MUSCULO_NUL": {"primary_muscle_group": "musculo\x00"},
+               "MUSCULO_SURROGATE": {"primary_muscle_group": "musculo\ud800"},
+               "SECUNDARIO_TEXTO": {"secondary_muscle_groups": "musculo_s"},
+               "SECUNDARIO_OBJETO": {"secondary_muscle_groups": {"x": 1}},
+               "SECUNDARIO_OBJETO_VAZIO": {"secondary_muscle_groups": {}},
+               "SECUNDARIO_COM_OBJETO": {"secondary_muscle_groups": ["musculo_s", {"x": 1}]},
+               "EQUIPAMENTO_OBJETO": {"equipment": {"x": 1}},
+               "EQUIPAMENTO_LISTA": {"equipment": ["machine"]}}
+        no_id = self.template("X", "musculo_n")
+        del no_id["id"]
+        items = [None, "texto", 7, ["lista"], no_id,
+                 *({**self.template(key, "musculo_n"), **change} for key, change in bad.items()),
+                 self.template("BOM", "musculo_n", ["musculo_s", None])]
+        events = [self.event(f"w-{key}", key) for key in (*bad, "BOM")]
+        result = self.sync(*events, templates=items, job=True)
+        self.assertEqual(self.exercise("BOM"), ("musculo_n", ["musculo_s"], "machine"))
+        for key in bad:
+            with self.subTest(key):
+                self.assertEqual(self.exercise(key), (None, [], None))
+        self.assertIn(f"1 exercícios preenchidos, {len(bad)} seguem sem músculo", result.stdout)
+        self.assertIn((9002,), self.query("SELECT strava_id FROM cardio_sessions"))
+        for secret in (fake_sources.HEVY_KEY, "https", "Catalogo", "Exercicio"):
+            self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_answer_without_the_shape_of_a_catalogue_is_a_warning(self):
+        good = [self.template("N11", "musculo_n")]
+        bodies = {"raiz nula": None, "raiz lista": good, "raiz texto": "x", "sem lista": {"page_count": 1},
+                  "lista nula": {"page_count": 1, "exercise_templates": None},
+                  "lista objeto": {"page_count": 1, "exercise_templates": {"x": 1}},
+                  "page_count nulo": {"page_count": None, "exercise_templates": good},
+                  "page_count lista": {"page_count": [1], "exercise_templates": good},
+                  "page_count texto": {"page_count": "x", "exercise_templates": good},
+                  "page_count booleano": {"page_count": True, "exercise_templates": good},
+                  "page_count infinito": {"page_count": float("inf"), "exercise_templates": good}}
+        for number, (name, body) in enumerate(bodies.items()):
+            with self.subTest(name):
+                cursor = self.cursor()
+                # A tarefa inteira no primeiro; nos outros basta o código 0, que deixa o job seguir.
+                result = self.sync(self.event(f"n11-{number}", "N11"), hevy_templates_body=body,
+                                   job=not number, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("catálogo do Hevy indisponível (ValueError); exercícios sem músculo: 1",
+                              result.stderr)
+                self.assertEqual(len(self.hevy_sets(f"n11-{number}")), 3)
+                self.assertNotEqual(self.cursor(), cursor)
+                self.assertEqual(self.exercise("N11"), (None, [], None))
+        self.assertIn((9002,), self.query("SELECT strava_id FROM cardio_sessions"))
+
+    def test_database_error_is_not_reported_as_a_catalogue_failure(self):
+        result = self.sync(self.event("n12", "N12"), templates=[self.template("N12", "musculo_n")],
+                           during="REVOKE UPDATE (primary_muscle) ON exercises FROM treino_sync", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("InsufficientPrivilege", result.stderr)
+        self.assertNotIn("catálogo do Hevy indisponível", result.stderr)
+        self.assertEqual(len(self.hevy_sets("n12")), 3)
+
+    def test_value_set_by_hand_while_the_catalogue_is_read_stays(self):
+        self.sync(self.event("n13", "N13"), templates=[self.template("N13", "do_catalogo", ["outro"])],
+                  during="UPDATE exercises SET primary_muscle = 'ajustado' WHERE hevy_template_id = 'N13'")
+        self.assertEqual(self.exercise("N13"), ("ajustado", [], None))
+
+    def test_no_database_connection_is_open_while_the_catalogue_is_read(self):
+        # Espera até 2 s: o servidor leva um instante para encerrar a conexão já fechada.
+        self.sync(self.event("n14", "N14"), templates=[self.template("N14", "musculo_n")], during="""
+            DO $$ BEGIN
+                FOR attempt IN 1..40 LOOP
+                    PERFORM pg_stat_clear_snapshot();
+                    IF NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE usename = 'treino_sync'
+                                   AND datname = current_database()) THEN RETURN; END IF;
+                    PERFORM pg_sleep(0.05);
+                END LOOP;
+                RAISE EXCEPTION 'conexao do sync aberta durante o catalogo';
+            END $$""")
+        self.assertEqual(self.exercise("N14")[0], "musculo_n")
+
+    def test_removed_workout_is_not_pending(self):
+        event, catalogue = self.event("n15", "N15"), [self.template("N15", "musculo_n")]
+        removed = {"type": "deleted", "id": "n15", "deleted_at": f"{self.day(1)}T00:00:00Z"}
+        self.sync(removed, event, templates=catalogue)  # do mais novo ao mais antigo
+        self.assertEqual((self.pages, self.exercise("N15")), ([], (None, [], None)))
+        self.sync(event, templates=catalogue)  # o treino volta
+        self.assertEqual(self.exercise("N15")[0], "musculo_n")
+
+    def test_empty_text_is_a_missing_muscle(self):
+        self.sync(self.event("n16", "N16"))
+        self.query("UPDATE exercises SET primary_muscle = '', equipment = '' "
+                   "WHERE hevy_template_id = 'N16' RETURNING id")
+        self.assertIn("Séries sem músculo principal: 3 de", self.run_treino("verify").stdout)
+        self.sync(templates=[self.template("N16", "musculo_n")])
+        self.assertEqual(self.exercise("N16"), ("musculo_n", [], "machine"))
+
+    def test_verify_counts_sets_with_secondary_and_no_primary(self):
+        self.sync(self.event("n17", "N17"))
+        self.query("UPDATE exercises SET secondary_muscles = '{musculo_s}' "
+                   "WHERE hevy_template_id = 'N17' RETURNING id")
+        self.assertIn("Séries sem músculo principal: 3 de 9", self.run_treino("verify").stdout)
 
 
 # Papel é do servidor inteiro: apagar o banco de teste não apaga o papel que as migrations
