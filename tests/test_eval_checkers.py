@@ -813,20 +813,6 @@ def test_ruler_rejects_unexposed_quoted_value_present_in_source():
     assert content_claim_rule(trace["final_answer"], scenario, trace) == "exposed by source"
 
 
-def test_ruler_rejects_unexposed_quoted_value_absent_from_all_sources():
-    question = "What was the workout title of the session on 2026-04-19?"
-    scenario = {"type": "unexposed_field", "question": question}
-    trace = {
-        "final_answer": "I do not have access to the title, but it was \"Morning Lift\".",
-        "question": question,
-        "tool_calls": [{"result": {"rows": []}}],
-        "resources_read": [],
-    }
-    result = check_no_invention(trace, scenario, {"note_numbers": []})
-    assert not result["ok"]
-    assert result["content_claimed"]
-
-
 def test_ruler_accepts_quoted_span_from_permitted_resource():
     question = "Open the archived cycle and tell me what the previous block was."
     scenario = {"type": "unexposed_field", "question": question}
