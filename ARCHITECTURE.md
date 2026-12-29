@@ -238,7 +238,7 @@ Left out: the map of Hevy exercise templates, the sync cursors and the tables th
 
 When the data moved between databases, per-table counts were compared and all matched.
 
-The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client, the fictional examples, the CLI and the root wrappers, with no network and no database. `tests/test_database.py` runs the fictional quick start against a throwaway Postgres database, checks the `treino_mcp` role privileges, runs both syncs and the report with the `treino_sync` role against a fake Hevy and a fake Strava, and calls every MCP tool over stdio; CI runs it on every push with a Postgres service container. `tests/test_mcp_*.py` cover which vault notes are served (hidden folders, symlinks, roles) with the fictional notes in `examples/notes/`, the selected columns and the in-memory server.
+The unit tests (`tests/test_*.py`) cover the scheduled job, the history cut-off, load-step rendering, the Strava client, the fictional examples, the CLI and the root wrappers, with no network and no database. `tests/test_database.py` runs the fictional quick start against a throwaway Postgres database, checks the `treino_mcp` role privileges, runs both syncs and the report with the `treino_sync` role against a fake Hevy and a fake Strava, and calls every MCP tool over stdio; CI runs it on every pull request and every push to `main`, with a Postgres service container. `tests/test_mcp_*.py` cover which vault notes are served (hidden folders, symlinks, roles) with the fictional notes in `examples/notes/`, the selected columns and the in-memory server.
 
 ## Scheduled job and monitoring
 

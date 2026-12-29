@@ -4,7 +4,7 @@ description: "Site page: tests, quality scenarios, known limits and what is not 
 
 # Quality
 
-What is tested, how the numbers are checked, and what is not measured. "In CI" means on every push and every pull request.
+What is tested, how the numbers are checked, and what is not measured. "In CI" means on every pull request and every push to `main`. The secret scan runs on every push to any branch too.
 
 ## Tests
 
