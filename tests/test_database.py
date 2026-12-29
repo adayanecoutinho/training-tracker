@@ -1369,6 +1369,117 @@ class SyncMuscleTests(SyncRoleCase):
         self.assertIn("Séries sem músculo principal: 3 de 9", self.run_treino("verify").stdout)
 
 
+@unittest.skipUnless(SERVER_URL, "TREINO_TEST_DATABASE_URL não definida (teste de banco)")
+class StravaLateUploadTests(SyncRoleCase):
+    """Atividade do Strava enviada depois de outra mais recente: o sync relê 30 dias."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.seeded_url = cls.admin_url
+
+    def setUp(self):
+        """Banco próprio, com a 9001 (15 dias atrás) e o marcador numa cópia do Hevy de 2 dias atrás."""
+        from psycopg.conninfo import conninfo_to_dict
+
+        type(self).admin_url = self.create_database(
+            self.addCleanup, template=conninfo_to_dict(self.seeded_url)["dbname"])
+        self.copy = self.activity(1, self.day(2), "Copia do Hevy", sport="WeightTraining")
+        self.sync(self.copy)
+        self.assertEqual(self.marker(), self.copy["start_date"])
+
+    def sync(self, *activities, details=(), check=True, **options):
+        """`details` são as completas; pedir uma que não está ali derruba o sync."""
+        return self.run_treino("sync-strava", url=self.sync_url(), check=check, sources={
+            "strava": list(activities), "strava_details": {str(a["id"]): a for a in details}, **options})
+
+    def marker(self):
+        return self.query("SELECT value FROM sync_state WHERE key = 'strava_last_start'")[0][0]
+
+    def ids(self):
+        return [strava_id for strava_id, in self.query("SELECT strava_id FROM cardio_sessions ORDER BY 1")]
+
+    def test_late_upload_enters_and_nothing_else_changes(self):
+        before = self.snapshot()
+        late = self.activity(2, self.day(3), "Corrida atrasada")
+        self.assertIn("Importadas: 1; atualizadas: 0", self.sync(self.copy, late, details=[late]).stdout)
+        self.assertEqual(self.ids(), [2, 9001])
+        self.assertEqual(self.marker(), self.copy["start_date"])
+
+        after = self.snapshot()
+        added = [row for row in after["cardio_sessions"] if row not in before["cardio_sessions"]]
+        self.assertEqual([row["strava_id"] for row, in added], [2])
+        self.assertEqual({**after, "cardio_sessions": [r for r in after["cardio_sessions"] if r not in added]},
+                         before)
+        # Repetir não duplica nem muda nada, e atividade que sumiu da lista continua no banco.
+        for activities in ((self.copy, late), (self.copy,), ()):
+            self.sync(*activities)
+            self.assertEqual(self.snapshot(), after)
+            self.assertEqual(self.marker(), self.copy["start_date"])
+
+    def test_window_is_30_days_before_the_marker(self):
+        # O marcador é de 2 dias atrás, às 10:00:00. Exatamente 30 dias antes dele já fica de fora.
+        limit = self.day(32)
+        inside = self.activity(10, limit, "30 dias menos 1 segundo", start_date=f"{limit}T10:00:01Z")
+        outside = self.activity(11, limit, "30 dias exatos", start_date=f"{limit}T10:00:00Z")
+        self.sync(self.copy, inside, outside, details=[inside, outside])
+        self.assertEqual(self.ids(), [10, 9001])
+
+    def test_marker_in_the_future_does_not_hide_activities(self):
+        future = "2099-01-01T00:00:00Z"
+        self.query("UPDATE sync_state SET value = %s WHERE key = 'strava_last_start' RETURNING key", (future,))
+        run = self.activity(3, self.day(1), "Corrida")
+        self.sync(run, details=[run])
+        self.assertEqual(self.ids(), [3, 9001])
+        self.assertEqual(self.marker(), future)
+
+    def test_field_missing_from_the_summary_keeps_the_stored_value(self):
+        full = self.activity(4, self.day(1), "Corrida", total_elevation_gain=10, average_speed=3,
+                             max_speed=4, average_heartrate=100, max_heartrate=120, suffer_score=5,
+                             calories=200)
+        self.sync(full, details=[full])
+        stored = self.query("SELECT to_jsonb(c) - 'synced_at' FROM cardio_sessions c WHERE strava_id = 4")[0][0]
+        self.assertNotIn(None, stored.values())
+        required = ("id", "start_date", "start_date_local", "sport_type")
+        summary = {key: full[key] for key in required}
+        for name, activity in (("ausente", summary), ("nulo", {**dict.fromkeys(full), **summary})):
+            with self.subTest(name):
+                self.sync({**activity, "name": f"Nome {name}"})
+                self.assertEqual(self.query("SELECT to_jsonb(c) - 'synced_at' FROM cardio_sessions c "
+                                            "WHERE strava_id = 4"), [({**stored, "name": f"Nome {name}"},)])
+
+    def test_zero_and_false_replace_the_stored_value(self):
+        numbers = ("distance", "moving_time", "elapsed_time", "total_elevation_gain", "average_speed",
+                   "max_speed", "average_heartrate", "max_heartrate", "suffer_score", "calories")
+        flags = ("commute", "trainer")
+        columns = ("distance_m, moving_time_s, elapsed_time_s, elevation_gain_m, avg_speed_mps, max_speed_mps, "
+                   "avg_heartrate, max_heartrate, relative_effort, calories, is_commute, is_trainer")
+        for number, flag in ((7, True), (0, False)):
+            run = self.activity(12, self.day(1), "Corrida",
+                                **dict.fromkeys(numbers, number), **dict.fromkeys(flags, flag))
+            self.sync(run, details=[run])
+            self.assertEqual(self.query(f"SELECT {columns} FROM cardio_sessions WHERE strava_id = 12"),
+                             [(number,) * 10 + (flag,) * 2])
+
+    def test_short_page_does_not_end_the_reading(self):
+        runs = [self.activity(number, self.day(20 - number), "Corrida") for number in (5, 6, 7)]
+        self.sync(*runs, details=runs, strava_page_size=1)
+        self.assertEqual(self.ids(), [5, 6, 7, 9001])
+
+    def test_failure_in_the_middle_is_recovered_by_the_next_sync(self):
+        # A primeira página já traz uma atividade depois do marcador, que não pode avançar.
+        runs = [self.activity(5, self.day(3), "Corrida"), self.activity(6, self.day(1), "Corrida"),
+                self.activity(8, self.day(1), "Corrida", start_date=f"{self.day(1)}T12:00:00Z")]
+        failed = self.sync(*runs, details=runs, strava_page_size=2, strava_fail_page=2, check=False)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("HTTP 500", failed.stderr)
+        self.assertEqual(self.ids(), [5, 6, 9001])
+        self.assertEqual(self.marker(), self.copy["start_date"])
+        self.sync(*runs, details=runs[2:])
+        self.assertEqual(self.ids(), [5, 6, 8, 9001])
+        self.assertEqual(self.marker(), runs[2]["start_date"])
+
+
 # Papel é do servidor inteiro: apagar o banco de teste não apaga o papel que as migrations
 # (ou SupabaseRolesTests) criaram. Sai no fim só o que não existia antes, mesmo com falha.
 TEST_ROLES = ("treino_mcp", "treino_painel", "treino_sync", *SupabaseRolesTests.API_ROLES,

@@ -14,6 +14,21 @@ SOURCE = ('id', 'start_date', 'start_date_local', 'name', 'sport_type', 'distanc
           'max_speed', 'average_heartrate', 'max_heartrate', 'suffer_score',
           'calories', 'commute', 'trainer')
 
+# Cada sync relê esta folga antes do marcador: uma atividade pode ser enviada depois de outra
+# mais recente. O que chegar com atraso maior não entra (ADR 0002).
+OVERLAP_SECONDS = 30 * 24 * 3600
+
+
+def read_after(cursor, now):
+    """Valor do `after`, em segundos. Marcador no futuro conta como agora.
+
+    Supõe que o Strava filtra pela hora de início; a documentação não diz qual hora usa.
+    """
+    if not cursor:
+        return None
+    last = datetime.fromisoformat(cursor.replace('Z', '+00:00')).timestamp()
+    return int(min(last, now)) - OVERLAP_SECONDS
+
 
 def is_hevy(activity):
     return (activity.get('sport_type', activity.get('type')) == 'WeightTraining' or
@@ -26,8 +41,7 @@ def main(argv=None):
     with connect() as conn:
         row = conn.execute("SELECT value FROM sync_state WHERE key='strava_last_start'").fetchone()
         cursor = row[0] if row else None
-    # Um segundo de sobreposição evita perder atividades com timestamp igual.
-    after = int(datetime.fromisoformat(cursor.replace('Z', '+00:00')).timestamp()) - 1 if cursor else None
+    after = read_after(cursor, time.time())
     latest = cursor
     page = 1
     while True:
@@ -56,8 +70,9 @@ def main(argv=None):
             values = [activity.get(k) for k in SOURCE]
             values[2] = activity['start_date_local'][:10]
             values[4] = activity.get('sport_type') or activity['type']
-            changes = ','.join(f'{f}=EXCLUDED.{f}' for f in FIELDS[1:] if f != 'calories')
-            changes += ',calories=COALESCE(EXCLUDED.calories,cardio_sessions.calories),synced_at=now()'
+            # A releitura vem do resumo da lista: campo ausente ali não apaga o valor gravado.
+            changes = ','.join(f'{f}=COALESCE(EXCLUDED.{f},cardio_sessions.{f})' for f in FIELDS[1:])
+            changes += ',synced_at=now()'
             with connect() as conn:
                 conn.execute(f"INSERT INTO cardio_sessions ({','.join(FIELDS)}) VALUES "
                              f"({','.join(['%s'] * len(FIELDS))}) ON CONFLICT (strava_id) "
