@@ -1,19 +1,24 @@
 """Servidor MCP em memória, com conexão falsa e as notas fictícias. Precisa do extra [mcp]."""
 
 import asyncio
+import base64
 import json
 import os
+import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 try:
     from mcp.client import Client
 
-    from treino_evolucao import mcp_data, mcp_notes, mcp_server
+    from treino_evolucao import mcp_data, mcp_notes, mcp_restrictions, mcp_server
 except ImportError:  # pacote instalado sem o extra [mcp]
     Client = None
 
@@ -211,7 +216,8 @@ class McpServerTests(unittest.TestCase):
         self.assertFalse(result.is_error)
         payload = json.loads(result.content[0].text)
         self.assertEqual(set(payload), {"restrictions", "current_cycle", "living_plan",
-                                        "cycle_state", "precedence", "source"})
+                                        "unavailable", "cycle_state", "precedence", "source"})
+        self.assertEqual(payload["unavailable"], [])
         self.assertEqual(payload["living_plan"], [])
         # A nota fictícia não tem bloco: o estado diz que não está configurado e não abre o banco.
         self.assertEqual(payload["cycle_state"]["state"]["status"], "not_configured")
@@ -358,6 +364,881 @@ class McpServerTests(unittest.TestCase):
             self.assertIn("it comes before this tool", by_name[name])
         self.assertIn("Mandatory first step before any prescription, plan, or change of load or RPE", by_name["training_constraints"])
         self.assertIn("even if restriction or cycle text appears in the server instructions", by_name["training_constraints"])
+
+
+def no_db():
+    raise RuntimeError("sem banco")
+
+
+class FakeTime:
+    """Relógio e agenda falsos: `advance` roda o que venceu, em ordem."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.queue = []
+
+    def clock(self):
+        return self.now
+
+    def schedule(self, delay, action):
+        self.queue.append((self.now + delay, action))
+
+    def advance(self, seconds):
+        end = self.now + seconds
+        while due := sorted((item for item in self.queue if item[0] <= end), key=lambda i: i[0]):
+            self.queue.remove(due[0])
+            self.now = due[0][0]
+            due[0][1]()
+        self.now = end
+
+
+@unittest.skipIf(Client is None, "SDK mcp não instalado (pip install -e .[mcp])")
+class LiveConstraintsCase(unittest.TestCase):
+    """Servidor iniciado como em `main` e `main_http`: a lista da partida vai pronta em `notes=`."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.note("rules/restricoes.md", "Regra ficticia um.")
+        self.note("rules/teto-rpe.md", "Teto ficticio.")
+        self.note("current-cycle.md", "Ciclo ficticio.")
+        env = patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def note(self, relative, text):
+        path = self.root / relative
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+        return path
+
+    def rename(self, old, new):
+        (self.root / old).rename(self.root / new)
+
+    def start(self, **kwargs):
+        return mcp_server.build_server(connect=no_db, notes=mcp_notes.allowed_notes(), **kwargs)
+
+    def call(self, server, name="training_constraints"):
+        async def run():
+            async with Client(server) as client:
+                return await client.call_tool(name, {})
+        return call(run)
+
+    def constraints(self, server):
+        result = self.call(server)
+        text = result.content[0].text
+        self.assertFalse(result.is_error, text)
+        self.assertNotIn(self.root.name, text)
+        return json.loads(text)
+
+    def names(self, payload):
+        return [entry["uri"].rsplit("/", 1)[1] for entry in payload["restrictions"]]
+
+    def assert_error(self, server):
+        result = self.call(server)
+        text = result.content[0].text
+        self.assertTrue(result.is_error, f"restricoes vazias como sucesso: {text[:60]}")
+        for phrase in ("restrictions_unavailable", "does NOT mean that there are no restrictions",
+                       "Do not prescribe", "Tell the owner", "Do not use the snapshot"):
+            self.assertIn(phrase, text)
+        self.assertNotIn(self.root.name, text)
+
+    def assert_missing(self, payload, uri, code):
+        """A nota aparece em `unavailable`, e o aviso abre a resposta e pede a confirmação."""
+        self.assertEqual([(entry["uri"], entry["reason"].split(":")[0])
+                          for entry in payload.get("unavailable", [])],
+                         [(f"notes://methodology/{uri}", code)])
+        self.assertEqual(next(iter(payload)), "warning")
+        self.assertIn(uri, payload["warning"])
+        self.assertIn("Confirm the restrictions with the owner before prescribing",
+                      payload["warning"])
+
+    def assert_fewer(self, server, now, before):
+        warning = self.constraints(server).get("warning", "")
+        self.assertIn(f"Fewer restriction notes were read now ({now}) than before ({before})",
+                      warning)
+        self.assertIn("Confirm the restrictions with the owner before prescribing", warning)
+        self.assertIn("on purpose, this warning stays until the server restarts", warning)
+
+
+class LiveConstraintsTests(LiveConstraintsCase):
+    def test_renamed_note_is_served_without_restart(self):
+        server = self.start()
+        self.rename("rules/restricoes.md", "rules/restricoes-2.md")
+        payload = self.constraints(server)
+        self.assertEqual(self.names(payload), ["restricoes-2.md", "teto-rpe.md"])
+        self.assertNotIn("warning", payload)
+
+        async def read():
+            async with Client(server) as client:
+                return await client.read_resource(payload["restrictions"][0]["uri"])
+        self.assertIn("Regra ficticia um.", call(read).contents[0].text)
+
+    def test_new_note_is_served_without_restart(self):
+        server = self.start()
+        self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+        self.assertIn("restricao-nova.md", self.names(self.constraints(server)))
+
+    def test_no_restriction_is_an_error(self):
+        server = self.start()
+        self.rename("rules/restricoes.md", "rules/regras.md")
+        (self.root / "rules/teto-rpe.md").unlink()
+        with self.subTest("nenhuma nota com papel"):
+            self.assert_error(server)
+        with self.subTest("so uma copia arquivada"):
+            self.note("archive/restricoes.md", "Copia antiga.")
+            self.assert_error(server)
+        with self.subTest("so notas vazias"):
+            self.note("rules/restricoes.md", "# Restricoes\n")
+            self.assert_error(server)
+
+    def test_missing_vault_is_an_error(self):
+        server = self.start(notes_root=self.root / "nao-existe")
+        self.assert_error(server)
+
+    def test_start_without_restrictions_recovers_without_restart(self):
+        kept = (self.root / "rules/restricoes.md").read_bytes()
+        (self.root / "rules/restricoes.md").unlink()
+        (self.root / "rules/teto-rpe.md").unlink()
+        server = self.start()
+        self.assert_error(server)
+        self.note("rules/restricoes.md", kept)
+        self.assertEqual(self.names(self.constraints(server)), ["restricoes.md"])
+
+    def test_note_that_cannot_be_used_is_reported_and_keeps_the_others(self):
+        server = self.start()
+        cases = {
+            "not_utf8": b"\xff\xfe\xe9",
+            "too_large": b"x" * (mcp_notes.MAX_BYTES + 1),
+            "empty": b"",
+        }
+        for code, content in cases.items():
+            with self.subTest(code):
+                self.note("rules/teto-rpe.md", content)
+                payload = self.constraints(server)
+                self.assertEqual(self.names(payload), ["restricoes.md"])
+                self.assert_missing(payload, "rules/teto-rpe.md", code)
+
+    def test_note_with_only_front_matter_and_headings_is_empty(self):
+        server = self.start()
+        for text in ("---\ntags: [x]\n---\n", "# Teto\n\n## RPE\n", "\ufeff---\na: b\n---\n# Teto\n",
+                     " \n---\n\n"):
+            with self.subTest(text):
+                self.note("rules/teto-rpe.md", text)
+                self.assert_missing(self.constraints(server), "rules/teto-rpe.md", "empty")
+        for text in ("# Teto\n- Max RPE 8.\n", "#teto maximo 8\n"):
+            with self.subTest(text):
+                self.note("rules/teto-rpe.md", text)
+                self.assertEqual(self.constraints(server)["unavailable"], [])
+        self.assert_incomplete(server, "---\nMax RPE 8\n")
+
+    def served(self, payload, name="teto-rpe.md"):
+        return {entry["uri"].rsplit("/", 1)[1]: entry["text"]
+                for entry in payload["restrictions"]}[name]
+
+    def assert_incomplete(self, server, content):
+        """Pela ferramenta: a nota é servida inteira, com o motivo e o aviso, também sozinha."""
+        good = self.note("rules/restricoes.md", "Regra ficticia um.")
+        self.note("rules/teto-rpe.md", content)
+        for names in (["restricoes.md", "teto-rpe.md"], ["teto-rpe.md"]):
+            payload = self.constraints(server)
+            self.assertEqual(self.names(payload), names)
+            self.assert_missing(payload, "rules/teto-rpe.md", "incomplete")
+            self.assertTrue(self.served(payload).endswith("\n\n" + content.lstrip("\ufeff")))
+            good.unlink(missing_ok=True)
+
+    def assert_not_read(self, server, content, code):
+        """Pela ferramenta: junto com outra nota é aviso; sozinha, é erro."""
+        good = self.note("rules/restricoes.md", "Regra ficticia um.")
+        self.note("rules/teto-rpe.md", content)
+        payload = self.constraints(server)
+        self.assertEqual(self.names(payload), ["restricoes.md"])
+        self.assert_missing(payload, "rules/teto-rpe.md", code)
+        good.unlink()
+        self.assert_error(server)
+
+    def test_front_matter_cut_at_any_point_is_an_error_or_a_warning(self):
+        server = self.start()
+        good = self.root / "rules/restricoes.md"
+        rest = ("aliases:\n  - \ntags:\n- treino\nnota: |\n  um\n  ===\n  ---\n  dois\n\n# comentário\n"
+                "rpe max: 8\n---\n")
+        cuts = []
+        for first in ("description: fictícia\n", "Restrições fictícias\n"):  # com e sem `chave:`
+            for newline in ("\n", "\r\n"):
+                whole = ("---\n" + first + rest).replace("\n", newline).encode("utf-8")
+                closing = len(whole) - len(newline)
+                for size in range(len(whole) + 1):
+                    cut = whole[:size]
+                    if cut.endswith(b"\xc3"):  # no meio de uma letra com acento
+                        code = "not_utf8"
+                    elif size <= len("---" + newline) or size >= closing:
+                        code = "empty"  # nada depois do `---`, ou o bloco já fechou
+                    else:
+                        code = "incomplete"
+                    cuts.append((cut, code))
+
+        async def run():  # um cliente só: são centenas de cortes
+            results = []
+            async with Client(server) as client:
+                for cut, _ in cuts:
+                    self.note("rules/teto-rpe.md", cut)
+                    good.write_bytes(b"Regra ficticia um.")
+                    both = await client.call_tool("training_constraints", {})
+                    good.unlink()
+                    results.append((both, await client.call_tool("training_constraints", {})))
+            return results
+
+        for (cut, code), (both, alone) in zip(cuts, call(run), strict=True):
+            with self.subTest(cut):
+                payload = json.loads(both.content[0].text)
+                self.assert_missing(payload, "rules/teto-rpe.md", code)
+                self.assertIn("restricoes.md", self.names(payload))
+                self.assertEqual(alone.is_error, code != "incomplete")
+                if code == "incomplete":
+                    text = "\n\n" + cut.decode("utf-8")
+                    self.assertTrue(self.served(payload).endswith(text))
+                    payload = json.loads(alone.content[0].text)
+                    self.assert_missing(payload, "rules/teto-rpe.md", code)
+                    self.assertTrue(self.served(payload).endswith(text))
+                else:
+                    self.assertEqual(self.names(payload), ["restricoes.md"])
+
+    def test_open_front_matter_with_text_is_served_with_a_warning(self):
+        server = self.start()
+        for text in ("---\n- Max RPE 8.\n- Sem barra.\n", "---\n\nMax RPE 8.\n", "---\nMax RPE 8.",
+                     "---\ndescription: x\nTeto\n====\nMax RPE 8.\n",
+                     "\ufeff---\ndescription: x\n# Teto\nMax RPE 8.\n"):
+            with self.subTest(text):
+                self.assert_incomplete(server, text)
+
+    def test_note_that_arrives_whole_stops_warning_on_the_next_call(self):
+        server = self.start()
+        whole = "---\ndescription: x\n---\nMax RPE 8.\n"
+        self.assert_incomplete(server, whole[:12])
+        self.note("rules/restricoes.md", "Regra ficticia um.")
+        self.note("rules/teto-rpe.md", whole)
+        payload = self.constraints(server)
+        self.assertEqual(payload["unavailable"], [])
+        self.assertNotIn("warning", payload)
+        self.assertTrue(self.served(payload).endswith(whole))
+
+    def test_note_with_only_an_underlined_title_is_not_read(self):
+        server = self.start()
+        for text in ("Teto de RPE\n====\n", "Teto de RPE\n=\n", "Teto de RPE\n--\n",
+                     "Teto de RPE\n---", "Teto de RPE\r\n===\r\n\r\n",
+                     "---\na: b\n---\nTeto de RPE\n===\n", "---\nTeto de RPE\n===\n"):
+            with self.subTest(text):
+                good = self.note("rules/restricoes.md", "Regra ficticia um.")
+                self.note("rules/teto-rpe.md", text)
+                payload = self.constraints(server)
+                self.assertEqual(self.names(payload), ["restricoes.md"])
+                self.assert_missing(payload, "rules/teto-rpe.md", "empty")
+                good.unlink()
+                self.assert_error(server)
+
+    def test_whole_note_with_text_never_warns(self):
+        server = self.start()
+        for text in ("---\ndescription: x\n---\nMax RPE 8.\n\n---\n\nSem barra.\n",
+                     "Max RPE 8.\n\n---\n\nSem barra.\n", "Max RPE 8.\n- \n", "Max RPE 8.\n-\n",
+                     "Teto\n====\nMax RPE 8.\n", "Teto\n----\n\nMax RPE 8.\n",
+                     "- Max RPE 8.\n---\n", "1. Max RPE 8.\n---\n", "> Max RPE 8.\n---\n",
+                     "Max RPE 8.\nSem barra.\n---\n"):
+            with self.subTest(text):
+                self.note("rules/teto-rpe.md", text)
+                payload = self.constraints(server)
+                self.assertEqual(payload["unavailable"], [])
+                self.assertNotIn("warning", payload)
+                self.assertTrue(self.served(payload).endswith("\n\n" + text))
+
+    def test_incomplete_cycle_note_warns_and_keeps_the_computed_state(self):
+        server = self.start()
+        for text, status in (("---\ndescription: x\nCiclo ficticio.\n", "not_configured"),
+                             ("---\ndescription: x\nrotina_a: rot-ficticia\n", "invalid_block")):
+            with self.subTest(status):
+                self.note("current-cycle.md", text)
+                payload = self.constraints(server)
+                self.assert_missing(payload, "current-cycle.md", "incomplete")
+                self.assertEqual(self.names(payload), ["restricoes.md", "teto-rpe.md"])
+                self.assertIn("description: x", payload["current_cycle"][0]["text"])
+                self.assertNotIn("rot-ficticia", json.dumps(payload))
+                self.assertEqual(payload["cycle_state"]["state"]["status"], status)
+                direct = json.loads(self.call(server, "cycle_state").content[0].text)
+                self.assertEqual(direct["state"]["status"], status)
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
+                         "exige Linux e usuário sem privilégio")
+    def test_note_and_folder_without_permission(self):
+        server = self.start()
+        path = self.root / "rules/teto-rpe.md"
+        path.chmod(0)
+        with self.subTest("nota"):
+            payload = self.constraints(server)
+            self.assertEqual(self.names(payload), ["restricoes.md"])
+            self.assert_missing(payload, "rules/teto-rpe.md", "unreadable")
+        path.chmod(0o600)
+        self.note("extra/restricoes.md", "Outra regra ficticia.")
+        folder = self.root / "extra"
+        self.addCleanup(folder.chmod, 0o700)
+        for mode in (0, 0o400):  # sem listar; listando, mas sem entrar
+            with self.subTest("pasta", mode=oct(mode)):
+                folder.chmod(mode)
+                self.assert_missing(self.constraints(server),
+                                    "extra/" if mode == 0 else "extra/restricoes.md", "unreadable")
+                self.constraints(self.start())  # e a partida não cai
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0,
+                         "exige Linux e usuário sem privilégio")
+    def test_closed_folder_with_a_name_that_is_not_utf8(self):
+        """Avisa numa pasta comum, mas não nas áreas em que uma nota nunca é restrição."""
+        server = self.start()
+        name = "pasta\udce7"
+        for area in ("rules", "inbox", "archive", mcp_notes.agent_folder_name()):
+            folder = self.root / area / name
+            folder.mkdir(parents=True)
+            (folder / "restricoes.md").write_text("Texto ficticio.", encoding="utf-8")
+            folder.chmod(0)
+            self.addCleanup(folder.chmod, 0o700)
+            with self.subTest(area):
+                payload = self.constraints(server)
+                self.assertEqual(self.names(payload), ["restricoes.md", "teto-rpe.md"])
+                if area == "rules":
+                    self.assert_missing(payload, f"rules/{quote(os.fsencode(name))}/",
+                                        "unreadable")
+                else:
+                    self.assertEqual(payload["unavailable"], [])
+                    self.assertNotIn("warning", payload)
+            folder.chmod(0o700)
+            (folder / "restricoes.md").unlink()
+
+    @unittest.skipIf(os.name == "nt", "symlink exige privilégio no Windows")
+    def test_links_that_cannot_be_served_are_reported(self):
+        server = self.start()
+        link = self.root / "rules/restricao-link.md"
+        for target, code in (("falta.md", "not_found"), ("restricao-link.md", "unreadable"),
+                             ("/etc/passwd", "outside_vault")):
+            with self.subTest(code):
+                link.unlink(missing_ok=True)
+                link.symlink_to(target)
+                self.assert_missing(self.constraints(server), "rules/restricao-link.md", code)
+
+    def test_server_starts_with_an_unusable_note(self):
+        self.note("rules/teto-rpe.md", b"\xff\xfe\xe9")
+        payload = self.constraints(self.start())
+        self.assertEqual(self.names(payload), ["restricoes.md"])
+        self.assert_missing(payload, "rules/teto-rpe.md", "not_utf8")
+
+    @unittest.skipIf(sys.platform == "darwin", "o macOS recusa nome fora de UTF-8")
+    def test_name_that_is_not_utf8_is_reported_and_keeps_the_others(self):
+        cases = {
+            "rules/Restri\udce7\udcf5es.md": "restricao em Latin-1",
+            "rules/Restri\udc87\udce4es.md": "restricao em CP850",
+            "regras\udce3/restricoes.md": "pasta",
+            "ciclo atual \udcff.md": "ciclo",
+        }
+        running = self.start()
+        for name, label in cases.items():
+            path = self.note(name, "Texto ficticio.")
+            for server in (running, self.start()):  # durante o uso e na partida
+                with self.subTest(label, at_start=server is not running):
+                    payload = self.constraints(server)
+                    self.assertEqual(self.names(payload), ["restricoes.md", "teto-rpe.md"])
+                    self.assertEqual(len(payload["current_cycle"]), 1)
+                    self.assert_missing(payload, quote(os.fsencode(name)), "bad_name")
+            path.unlink()
+        for name in ("rules/outra\udce7.md", "archive/Restri\udce7\udcf5es.md",
+                     "inbox/Restri\udce7\udcf5es.md",
+                     f"{mcp_notes.agent_folder_name()}/Restri\udce7\udcf5es.md"):
+            with self.subTest("sem papel", name=ascii(name)):
+                path = self.note(name, "Texto ficticio.")
+                self.assertEqual(self.constraints(self.start())["unavailable"], [])
+                path.unlink()
+        with self.subTest("cycle_state sem outra nota do ciclo"):
+            self.rename("current-cycle.md", "ciclo atual \udcff.md")
+            direct = json.loads(self.call(running, "cycle_state").content[0].text)
+            self.assertEqual(direct["state"]["status"], "unavailable")
+
+    def test_valid_utf8_name_never_gets_a_role_from_the_guess(self):
+        # Os mesmos bytes, lidos como UTF-8 de verdade: "ç" em CP850 é "\x87", e "‡" não é "ç".
+        for name in ("rules/restri\x87ao.md", "rules/restri‡ao.md", "rules/restriÃ§Ã£o.md"):
+            with self.subTest(ascii(name)):
+                self.assertEqual(mcp_notes.name_guesses(name), [name])
+                self.assertIsNone(mcp_notes.note_role(name))
+                self.assertEqual(
+                    mcp_restrictions.missed_with_role([(name, "unreadable")], self.root), [])
+
+    def test_server_starts_when_a_note_vanishes_after_the_listing(self):
+        notes = mcp_notes.allowed_notes()
+        (self.root / "rules/teto-rpe.md").unlink()
+        server = mcp_server.build_server(connect=no_db, notes=notes)
+        self.assertEqual(self.names(self.constraints(server)), ["restricoes.md"])
+
+    def test_note_that_vanishes_between_the_listing_and_the_read(self):
+        server = self.start()
+        read_note = mcp_notes.read_note
+
+        def vanish(note, *args, **kwargs):
+            if note.relative == "rules/teto-rpe.md":
+                note.path.unlink()
+            return read_note(note, *args, **kwargs)
+        with patch.object(mcp_notes, "read_note", side_effect=vanish):
+            payload = self.constraints(server)
+        self.assertEqual(self.names(payload), ["restricoes.md"])
+        self.assert_missing(payload, "rules/teto-rpe.md", "not_found")
+
+    def test_cycle_note_failure_is_reported_but_is_not_an_error(self):
+        server = self.start()
+        self.note("current-cycle.md", b"\xff\xfe\xe9")
+        payload = self.constraints(server)
+        self.assertEqual(len(payload["restrictions"]), 2)
+        self.assert_missing(payload, "current-cycle.md", "not_utf8")
+        # Uma nota ilegível não é o mesmo que uma nota sem bloco.
+        self.assertEqual(payload["cycle_state"]["state"]["status"], "unavailable")
+        self.assertIn("could not be read", payload["cycle_state"]["state"]["reason"])
+
+    def test_cycle_state_reads_the_same_notes(self):
+        server = self.start()
+        self.note("current-cycle.md", "---\nciclo_inicio: ontem\nrotina_A: id-ficticio\n---\nFase.\n")
+        for name in ("current-cycle.md", "ciclo-atual.md"):
+            if name != "current-cycle.md":
+                self.rename("current-cycle.md", name)
+            direct = json.loads(self.call(server, "cycle_state").content[0].text)
+            self.assertEqual(direct["state"]["status"], "invalid_block")
+            self.assertEqual(direct["rules_from"]["uri"], f"notes://methodology/{name}")
+            self.assertEqual(self.constraints(server)["cycle_state"], direct)
+
+    def test_shorter_list_warns(self):
+        server = self.start()
+        (self.root / "rules/teto-rpe.md").unlink()
+        self.assert_fewer(server, 1, 2)
+        self.assert_fewer(server, 1, 2)
+
+    def test_notes_without_a_role_never_become_a_restriction(self):
+        server = self.start()
+        for folder in (mcp_notes.agent_folder_name(), "inbox", "archive"):
+            self.note(f"{folder}/restricoes.md", "Texto que nao e regra.")
+            self.note(f"{folder}/teto-rpe.md", b"\xff\xfe")
+        payload = self.constraints(server)
+        self.assertEqual(self.names(payload), ["restricoes.md", "teto-rpe.md"])
+        self.assertEqual(payload.get("unavailable", []), [])
+        self.assertNotIn("warning", payload)
+
+    def test_warning_opens_the_text_and_the_structured_content(self):
+        server = self.start()
+        for name, content in (("tudo certo", None), ("nota ilegivel", b"\xff\xfe")):
+            with self.subTest(name):
+                if content:
+                    self.note("rules/teto-rpe.md", content)
+                result = self.call(server)
+                structured = result.structured_content
+                self.assertIsNotNone(structured, "sem conteudo estruturado")
+                self.assertEqual(list(structured.items()),
+                                 list(json.loads(result.content[0].text).items()))
+                self.assertEqual(next(iter(structured)), "warning" if content else "restrictions")
+                self.assertIn("unavailable", structured)
+
+    def test_repeated_calls_do_not_duplicate_resources(self):
+        server = self.start()
+        self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+
+        async def run():
+            async with Client(server) as client:
+                for _ in range(3):
+                    await client.call_tool("training_constraints", {})
+                return [r.name for r in (await client.list_resources()).resources]
+        with self.assertNoLogs("mcp", level="WARNING"):
+            names = call(run)
+        self.assertEqual(sorted(names), ["current-cycle.md", "rules/restricao-nova.md",
+                                         "rules/restricoes.md", "rules/teto-rpe.md"])
+
+
+class RestrictionWatchTests(LiveConstraintsCase):
+    """A quantidade de restrições contra a de antes, com relógio e agenda falsos (ADR 0009)."""
+
+    def setUp(self):
+        super().setUp()
+        self.time = FakeTime()
+
+    def start(self):
+        server = super().start(clock=self.time.clock, schedule=self.time.schedule)
+        server.restriction_watch.start()
+        return server
+
+    def assert_quiet(self, server, count):
+        payload = self.constraints(server)
+        self.assertEqual(len(payload["restrictions"]), count)
+        self.assertNotIn("warning", payload)
+
+    def test_rename_seen_with_both_versions_leaves_no_warning(self):
+        server = self.start()
+        self.time.advance(600)
+        self.note("rules/restricoes-2.md", "Regra ficticia um, editada.")
+        self.assert_quiet(server, 3)
+        self.time.advance(30)
+        (self.root / "rules/restricoes.md").unlink()
+        self.assert_quiet(server, 2)
+        self.time.advance(600)
+        self.assert_quiet(server, 2)
+
+    def test_rename_seen_only_by_the_first_call_leaves_no_warning(self):
+        server = self.start()
+        self.time.advance(600)
+        self.note("rules/restricoes-2.md", "Regra ficticia um, editada.")
+        self.assert_quiet(server, 3)
+        (self.root / "rules/restricoes.md").unlink()
+        self.time.advance(600)  # só a releitura agendada vê a quantidade menor
+        self.assert_quiet(server, 2)
+
+    def test_inflated_start_stops_warning_after_the_reread(self):
+        self.note("rules/restricoes-2.md", "Regra ficticia um, editada.")
+        server = self.start()
+        (self.root / "rules/restricoes.md").unlink()
+        self.assert_fewer(server, 2, 3)
+        with self.assertLogs("treino_evolucao.restrictions", level="WARNING") as logs:
+            self.time.advance(120)
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ["restrictions_event code=fewer_since_start read=2 start=3"])
+        self.assert_quiet(server, 2)
+
+    def test_rename_in_the_middle_of_the_start_reread_leaves_no_warning(self):
+        server = self.start()
+        self.time.advance(119)
+        self.note("rules/restricoes-2.md", "Regra ficticia um, editada.")
+        self.time.advance(1)  # a releitura da partida vê as duas versões
+        (self.root / "rules/restricoes.md").unlink()
+        self.assert_quiet(server, 2)
+        self.time.advance(600)
+        self.assert_quiet(server, 2)
+
+    def test_notes_that_arrive_after_the_start_count_only_when_confirmed(self):
+        kept = {name: (self.root / "rules" / name).read_bytes()
+                for name in ("restricoes.md", "teto-rpe.md")}
+        for at_start in (0, 1):
+            for wait, confirmed in ((119, False), (120, True)):
+                with self.subTest(at_start=at_start, confirmed=confirmed):
+                    self.time = FakeTime()
+                    self.note("rules/restricoes.md", kept["restricoes.md"])
+                    for name in list(kept)[at_start:]:
+                        (self.root / "rules" / name).unlink(missing_ok=True)
+                    server = self.start()
+                    self.time.advance(60)
+                    for name, text in kept.items():
+                        self.note(f"rules/{name}", text)
+                    self.time.advance(60)  # só a releitura da partida viu as duas
+                    self.time.advance(wait)
+                    (self.root / "rules/teto-rpe.md").unlink()
+                    for _ in range(2):
+                        if confirmed:
+                            self.assert_fewer(server, 1, 2)
+                        else:
+                            self.assert_quiet(server, 1)
+                        self.time.advance(180)
+
+    def test_candidate_confirmed_by_the_late_start_reread_counts(self):
+        server = self.start()
+        with patch.object(mcp_restrictions, "read_constraints", side_effect=RuntimeError), \
+                self.assertLogs("treino_evolucao.restrictions", level="WARNING"):
+            self.time.advance(120)  # a da partida falha e fica para 240
+        self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+        self.assert_quiet(server, 3)  # candidata, com prazo também em 240
+        self.time.advance(120)
+        (self.root / "rules/restricao-nova.md").unlink()
+        self.assert_fewer(server, 2, 3)
+
+    def test_loss_after_a_confirmed_start_without_calls_keeps_warning(self):
+        kept = self.root / "rules/teto-rpe.md"
+        text = kept.read_bytes()
+        for arrives_late in (True, False):
+            with self.subTest(arrives_late=arrives_late):
+                self.time = FakeTime()
+                kept.write_bytes(text)
+                if arrives_late:  # só a releitura da partida pode ver esta nota sem chamada
+                    kept.unlink()
+                server = self.start()
+                self.time.advance(60)
+                kept.write_bytes(text)
+                with patch.object(mcp_restrictions, "read_constraints",
+                                  side_effect=mcp_restrictions.read_constraints) as reads:
+                    self.time.advance(180)
+                kept.unlink()
+                for _ in range(3):
+                    self.assert_fewer(server, 1, 2)
+                    self.time.advance(180)
+                # Sem nenhuma chamada, o próprio processo tinha relido no prazo.
+                self.assertEqual(reads.call_count, 2 if arrives_late else 1)
+
+    def test_incomplete_start_reread_with_nothing_missing_sets_the_reference(self):
+        """A pasta alheia ilegível não adia a fixação, e a perda de depois avisa sempre."""
+        lost = self.root / "rules/teto-rpe.md"
+        text = lost.read_bytes()
+        foreign = self.note("rules/restricao-alheia.md", b"\xff\xfe")
+        for extra in (False, True):  # a releitura da partida acha o mesmo, ou mais
+            with self.subTest(extra=extra):
+                self.time = FakeTime()
+                lost.write_bytes(text)
+                foreign.write_bytes(b"\xff\xfe")
+                server = self.start()
+                if extra:
+                    self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+                self.time.advance(600)
+                lost.unlink()
+                before = 3 if extra else 2
+                self.assert_fewer(server, before - 1, before)
+                foreign.unlink()  # tudo legível de novo, e ainda falta a restrição
+                for _ in range(3):
+                    self.time.advance(180)
+                    self.assert_fewer(server, before - 1, before)
+
+    def test_higher_count_after_a_lower_start_reread_does_not_need_a_call(self):
+        server = self.start()
+        lost = self.root / "rules/teto-rpe.md"
+        text = lost.read_bytes()
+        lost.unlink()
+        with self.assertLogs("treino_evolucao.restrictions", level="WARNING"):
+            self.time.advance(120)  # a releitura da partida acha 1
+        lost.write_bytes(text)
+        self.time.advance(240)  # vista em 240, confirmada em 360, sem chamada
+        lost.unlink()
+        for _ in range(3):
+            self.assert_fewer(server, 1, 2)
+            self.time.advance(180)
+
+    def test_incomplete_start_reread_with_fewer_never_lowers_the_reference(self):
+        """Na dúvida, avisa: só a primeira releitura, e só completa, baixa a da partida."""
+        lost = self.root / "rules/teto-rpe.md"
+        text = lost.read_bytes()
+        for comes_back in (False, True):
+            with self.subTest(comes_back=comes_back):
+                self.time = FakeTime()
+                lost.write_bytes(text)
+                server = self.start()
+                lost.write_bytes(b"\xff\xfe")
+                with self.assertLogs("treino_evolucao.restrictions", level="WARNING") as logs:
+                    self.time.advance(4 * 3600)
+                    self.assert_fewer(server, 1, 2)
+                    lost.unlink()  # tudo abre de novo
+                    if comes_back:
+                        lost.write_bytes(text)
+                    for _ in range(3):
+                        if comes_back:
+                            self.assert_quiet(server, 2)
+                        else:
+                            self.assert_fewer(server, 1, 2)
+                        self.time.advance(180)
+                self.assertEqual([record.getMessage() for record in logs.records],
+                                 ["restrictions_event code=recheck_incomplete read=1 reference=2"])
+
+    def test_incomplete_note_counts_as_read_but_never_lowers_the_reference(self):
+        extra = self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+        server = self.start()
+        text = "---\ndescription: x\n---\nMax RPE 8.\n"
+        self.note("rules/teto-rpe.md", text[:12])
+        payload = self.constraints(server)
+        self.assert_missing(payload, "rules/teto-rpe.md", "incomplete")
+        self.assertNotIn("Fewer restriction notes", payload["warning"])
+        extra.unlink()
+        with self.assertLogs("treino_evolucao.restrictions", level="WARNING") as logs:
+            self.time.advance(120)  # a releitura da partida acha 2, com uma cortada
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ["restrictions_event code=recheck_incomplete read=2 reference=3"])
+        self.note("rules/teto-rpe.md", text)
+        for _ in range(3):
+            self.assert_fewer(server, 2, 3)
+            self.time.advance(180)
+
+    def test_loss_after_a_failed_start_reread_keeps_warning(self):
+        server = self.start()
+        with patch.object(mcp_restrictions, "read_constraints", side_effect=RuntimeError), \
+                self.assertLogs("treino_evolucao.restrictions", level="WARNING"):
+            self.time.advance(120)
+        (self.root / "rules/teto-rpe.md").unlink()
+        for _ in range(3):  # a nova tentativa, em 240, já vê a perda
+            self.time.advance(180)
+            self.assert_fewer(server, 1, 2)
+
+    def test_late_start_reread_does_not_lower_a_confirmed_count(self):
+        """Os dois prazos quase juntos: a releitura da candidata roda antes da da partida."""
+        server = self.start()
+        extra = self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+        self.assert_quiet(server, 3)
+        self.time.now += 120
+        (_, start_reread), (_, candidate_reread) = self.time.queue
+        self.time.queue = []
+        candidate_reread()
+        extra.unlink()
+        (self.root / "rules/teto-rpe.md").unlink()  # menos até do que na partida
+        start_reread()
+        self.assert_fewer(server, 1, 3)
+
+    def test_incomplete_reread_logs_again_only_when_the_counts_change(self):
+        server = self.start()
+        self.time.advance(600)
+        with self.assertLogs("treino_evolucao.restrictions", level="WARNING") as logs:
+            for _ in range(2):  # a mesma candidata some por falta de leitura, duas vezes
+                self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+                self.assert_quiet(server, 3)
+                self.note("rules/restricao-nova.md", b"\xff\xfe")
+                self.time.advance(300)
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ["restrictions_event code=recheck_incomplete read=2 reference=2"])
+
+    def test_candidate_dropped_by_a_smaller_reading_waits_again(self):
+        server = self.start()
+        self.time.advance(600)
+        extra = self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+        self.assert_quiet(server, 3)
+        self.time.advance(30)
+        extra.unlink()
+        self.assert_quiet(server, 2)
+        self.time.advance(30)
+        self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+        self.assert_quiet(server, 3)
+        self.time.advance(60)  # vence o prazo da primeira vez, que não vale mais
+        extra.unlink()
+        self.assert_quiet(server, 2)
+        self.time.advance(600)
+        self.assert_quiet(server, 2)
+
+    def test_a_slow_read_never_overlaps_another(self):
+        """A leitura lenta só segue depois que a outra thread já tentou ler."""
+        server = self.start()
+        watch = server.restriction_watch
+        real, first = mcp_restrictions.read_constraints, threading.Lock()
+        calling, entered, overlaps = threading.Event(), threading.Event(), []
+
+        def other_call():
+            calling.set()
+            watch.read()
+
+        other = threading.Thread(target=other_call)
+
+        def slow(root):
+            if not first.acquire(blocking=False):
+                entered.set()
+                return real(root)
+            other.start()
+            calling.wait()
+            overlaps.append(entered.wait(1))  # com a trava, a outra só entra depois
+            return real(root)
+
+        with patch.object(mcp_restrictions, "read_constraints", side_effect=slow):
+            watch.read()
+            other.join()
+        self.assertEqual(overlaps, [False])
+        self.assertTrue(entered.is_set())
+
+    def test_new_note_confirmed_without_calls_and_then_lost_keeps_warning(self):
+        server = self.start()
+        self.time.advance(600)
+        self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+        self.assert_quiet(server, 3)
+        self.time.advance(120)
+        (self.root / "rules/restricao-nova.md").unlink()
+        for _ in range(3):
+            self.assert_fewer(server, 2, 3)
+            self.time.advance(180)
+
+    def test_a_smaller_reading_restarts_the_wait(self):
+        server = self.start()
+        self.time.advance(600)
+        self.note("rules/restricao-a.md", "Regra ficticia a.")
+        self.note("rules/restricao-b.md", "Regra ficticia b.")
+        self.assert_quiet(server, 4)
+        self.time.advance(100)
+        (self.root / "rules/restricao-b.md").unlink()
+        self.assert_quiet(server, 3)
+        self.time.advance(100)  # 200 s desde a de 4, 100 s desde a de 3: nada confirmado
+        (self.root / "rules/restricao-a.md").unlink()
+        self.assert_quiet(server, 2)
+
+    def test_unreadable_note_at_the_reread_does_not_lower_the_reference(self):
+        server = self.start()
+        kept = self.root / "rules/teto-rpe.md"
+        text = kept.read_bytes()
+        kept.write_bytes(b"\xff\xfe")
+        with self.assertLogs("treino_evolucao.restrictions", level="WARNING") as logs:
+            self.time.advance(120)
+        self.assertIn("code=recheck_incomplete read=1 reference=2", logs.output[0])
+        kept.write_bytes(text)
+        self.time.advance(120)
+        kept.unlink()
+        self.assert_fewer(server, 1, 2)
+
+    def test_candidate_unreadable_at_its_reread_is_tried_again(self):
+        """A nota volta a abrir sem nenhuma chamada: só a nova tentativa pode vê-la."""
+        server = self.start()
+        self.time.advance(600)
+        text = "Regra ficticia nova."
+        extra = self.note("rules/restricao-nova.md", text)
+        self.assert_quiet(server, 3)
+        extra.write_bytes(b"\xff\xfe")
+        with self.assertLogs("treino_evolucao.restrictions", level="WARNING") as logs:
+            self.time.advance(120)
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ["restrictions_event code=recheck_incomplete read=2 reference=2"])
+        extra.write_text(text, encoding="utf-8")
+        self.time.advance(240)  # vista pela nova tentativa e confirmada 2 minutos depois
+        extra.unlink()
+        for _ in range(3):
+            self.assert_fewer(server, 2, 3)
+            self.time.advance(180)
+
+    def test_failed_reread_is_logged_and_tried_again(self):
+        self.note("rules/restricoes-2.md", "Regra ficticia um, editada.")
+        server = self.start()
+        (self.root / "rules/restricoes.md").unlink()
+        with patch.object(mcp_restrictions, "read_constraints",
+                          side_effect=RuntimeError(str(self.root))), \
+                self.assertLogs("treino_evolucao.restrictions", level="WARNING") as logs:
+            self.time.advance(120)
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ["restrictions_event code=recheck_failed error=RuntimeError"])
+        for name in ("a", "b"):
+            self.note(f"rules/restricao-{name}.md", "Regra ficticia nova.")
+        self.time.advance(240)  # a nova tentativa vê 4 em 240 e confirma em 360, sem chamada
+        (self.root / "rules/restricao-b.md").unlink()
+        self.assert_fewer(server, 3, 4)
+
+    def test_start_without_notes_is_an_error_before_and_after_the_reread(self):
+        for name in ("restricoes.md", "teto-rpe.md"):
+            (self.root / "rules" / name).unlink()
+        server = self.start()
+        self.assert_error(server)
+        self.time.advance(600)
+        self.assert_error(server)
+
+    def test_simultaneous_reads_schedule_one_confirmation(self):
+        server = self.start()
+        self.time.advance(600)
+        self.note("rules/restricao-nova.md", "Regra ficticia nova.")
+        with ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(lambda _: server.restriction_watch.read(), range(32)))
+        self.assertEqual({(read.count, reference) for read, reference in results}, {(3, None)})
+        self.assertEqual(len(self.time.queue), 1)
+
+    def test_the_timer_does_not_hold_the_process(self):
+        before = set(threading.enumerate())
+        mcp_restrictions.start_timer(3600, lambda: None)
+        timer, = set(threading.enumerate()) - before
+        self.addCleanup(timer.cancel)
+        self.assertTrue(timer.daemon)
+
+    def test_both_entry_points_schedule_the_first_reread(self):
+        key = base64.urlsafe_b64encode(b"k" * 32).decode()
+        for http in (False, True):
+            with self.subTest(http=http), \
+                    patch.dict(os.environ, {"TREINO_GATEWAY_HMAC_KEY": key}), \
+                    patch.object(mcp_restrictions, "start_timer") as timer, \
+                    patch.object(mcp_restrictions, "setup_log"), \
+                    patch.object(mcp_server.mcp_agent_notes, "setup_log"), \
+                    patch.object(mcp_server.mcp_hevy, "setup_log"), \
+                    patch.object(mcp_server.mcp_hevy.Hevy, "from_env", return_value=None), \
+                    patch.object(mcp_server.TrainingServer, "run") as stdio, \
+                    patch("uvicorn.run") as uvicorn_run:
+                self.assertEqual(mcp_server.main(http=http), 0)
+                self.assertEqual((stdio.called, uvicorn_run.called), (not http, http))
+                self.assertEqual([args.args[0] for args in timer.call_args_list], [120])
+
 
 if __name__ == "__main__":
     unittest.main()
