@@ -176,6 +176,9 @@ def run_scenario(scenario: dict, repetition: int, mcp_config, tools=gateway.READ
         "tool_calls": parsed["tool_calls"],
         "resources_read": parsed["resources_read"],
         "resources_failed": parsed.get("resources_failed") or [],
+        # None when the client failed: an empty list would say that nothing failed.
+        "resource_reads": parsed.get("resource_reads"),
+        "resource_lists": parsed.get("resource_lists"),
         "resource_texts": parsed.get("resource_texts") or {},
         "views": parsed["views"],
         "final_answer": parsed["final_answer"],

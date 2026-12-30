@@ -313,6 +313,7 @@ def test_gateway_prefixed_resource_uris_keep_their_role():
     trace = parse_stream(json.dumps({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "id": "t1", "name": "ReadMcpResourceTool",
          "input": {"server": "treino", "uri": "training+notes://methodology/current-cycle.md"}},
+        {"type": "tool_result", "tool_use_id": "t1", "content": "Fictional cycle."},
     ]}}))
     assert trace["resources_read"] == ["training+notes://methodology/current-cycle.md"]
     assert trace["tool_calls"] == []
@@ -512,6 +513,34 @@ def test_anthropic_client_goes_on_after_a_failed_note_read(monkeypatch, tmp_path
     check = check_tools_and_resources(trace, {"expected_resources": [NOTE]})
     assert check["ok"] is read, check
     assert check["failed_resources"] == ([] if read else [NOTE])
+
+
+@pytest.mark.parametrize("faults", [["error", None], [None, "error"], ["error", "error"]],
+                         ids=["fails-then-works", "works-then-fails", "fails-twice"])
+def test_anthropic_client_counts_every_failed_attempt(monkeypatch, tmp_path, faults):
+    """A read is not counted as a tool call too, and a later success hides nothing."""
+    tool = "training_session_summary"
+    turns = [(tool, {"since": "not-a-date"}), (tool, {"since": "2026-04-06"}),
+             ("list_methodology_resources", {})]
+    trace, _ = _run_live(monkeypatch, tmp_path,
+                         turns + [("read_methodology_resource", {"uri": NOTE})] * len(faults), faults)
+    assert [read["is_error"] for read in trace.get("resource_reads", [])] == [
+        fault == "error" for fault in faults]
+    from eval.failed_calls import count_trace
+
+    assert count_trace(trace) == {"tool_errors": 1, "tool_no_result": 0,
+                                  "read_errors": faults.count("error"), "read_no_result": 0}
+    for field, lost in (("tool_calls", "tool"), ("resource_lists", "tool"), ("resource_reads", "read")):
+        partial = count_trace({key: trace[key] for key in trace if key != field})
+        assert {key for key in partial if partial[key] is None} == {
+            f"{lost}_errors", f"{lost}_no_result"}, field
+
+
+def test_anthropic_client_complete_trace_without_calls_is_all_zero(monkeypatch, tmp_path):
+    from eval.failed_calls import count_trace
+
+    trace, _ = _run_live(monkeypatch, tmp_path, [])
+    assert set(count_trace(trace).values()) == {0}
 
 
 def test_anthropic_client_unknown_note_is_a_failed_read(monkeypatch, tmp_path):

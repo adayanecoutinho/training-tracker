@@ -21,6 +21,7 @@ from .checkers.aggregate import aggregate, evaluate_trace, write_report
 from .diagnose import bind_scenario, diagnose_directory, rescore_directory, _templates_for
 from .checkers.restrictions import FakeRestrictionJudge, LiveRestrictionJudge
 from .claude_code import ClaudeCodeTextClient, run_scenario
+from .failed_calls import add_up
 from .live_score import score_scenarios, write_scorecard
 from .live_tools import ToolCallError, dispatch_tool_use, merge_anthropic_tools
 from .oracle import load_snapshot, reference_for, restriction_text, tokens_from
@@ -157,6 +158,7 @@ def run_live(
             tool_calls = []
             resources_read: list[str] = []
             failed_reads: list[str] = []
+            resource_reads: list[dict] = []
             resource_texts: dict[str, str] = {}
             views: list[str] = []
             final_text = ""
@@ -199,6 +201,7 @@ def run_live(
                     if block.name == "read_methodology_resource":
                         uri = str((block.input or {}).get("uri") or "").strip()
                         raw = result_block.get("content") or ""
+                        resource_reads.append({"uri": uri, "is_error": failed, "no_result": False})
                         if uri and failed and uri not in failed_reads:
                             failed_reads.append(uri)
                         if uri and not failed and isinstance(raw, str):
@@ -216,6 +219,7 @@ def run_live(
                         "views": call_views,
                         "result": parsed if isinstance(parsed, dict) else {"raw": raw},
                         "is_error": failed,
+                        "no_result": False,
                     })
                 messages.append({"role": "user", "content": tool_results})
             return {
@@ -226,6 +230,8 @@ def run_live(
                 "tool_calls": tool_calls,
                 "resources_read": resources_read,
                 "resources_failed": [uri for uri in failed_reads if uri not in resources_read],
+                "resource_reads": resource_reads,
+                "resource_lists": [],  # this client lists the notes with a tool in tool_calls
                 "resource_texts": resource_texts,
                 "views": views,
                 "final_answer": final_text,
@@ -452,8 +458,11 @@ def _sync_run_live(scenarios, repetitions, model, out_dir):
 
 
 def execute_live(scenarios: list[dict], repetitions: int, model: str, client_name: str,
-                 scorecard: Path | None) -> list[dict]:
-    """Resolve scenarios, ask the client, score with oracle numbers, write a scorecard."""
+                 scorecard: Path | None) -> tuple[list[dict], dict]:
+    """Resolve scenarios, ask the client, score with oracle numbers, write a scorecard.
+
+    Returns the rows, each with its failed calls, and the failed calls of the whole run.
+    """
     out_dir = require_live_out()
     gateway.gateway_url()
     oauth.access_token()  # refresh, or fail with the fixed login message, before any call
@@ -530,9 +539,11 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
     rows = score_scenarios(
         results, scenario_map, answers, order=[row["id"] for row in resolved],
     )
+    for row in rows:
+        row["failed_calls"] = add_up([t for t in traces if t["scenario_id"] == row["id"]])
     if scorecard is not None:
-        write_scorecard(scorecard, rows)
-    return rows
+        write_scorecard(scorecard, rows, add_up(traces))
+    return rows, add_up(traces)
 
 
 def login_main(argv: list[str]) -> int:
@@ -620,11 +631,13 @@ def main(argv: list[str] | None = None) -> int:
             print("Live mode requires --repetitions 3.", file=sys.stderr)
             return 2
         scenarios = load_scenarios(args.scenarios or LIVE_SCENARIOS)
-        rows = execute_live(scenarios, args.repetitions, args.model, args.client, args.scorecard)
+        rows, failed_calls = execute_live(scenarios, args.repetitions, args.model, args.client, args.scorecard)
         passed = bool(rows) and all(row["result"] == "pass" for row in rows)
         print(json.dumps({
             "passed": passed,
-            "scenarios": [{"id": row["id"], "result": row["result"]} for row in rows],
+            "failed_calls": failed_calls,
+            "scenarios": [{"id": row["id"], "result": row["result"],
+                           "failed_calls": row["failed_calls"]} for row in rows],
         }))
         if any(row["result"] == "error" for row in rows):
             return 3
