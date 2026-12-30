@@ -164,7 +164,14 @@ def _note_role(relative):
     return None
 
 
-def build_mcp() -> MCPServer:
+def build_mcp(read_fails=lambda: False) -> MCPServer:
+    """``read_fails`` says, at each note read, whether the server answers with an error."""
+
+    def read_note(text):
+        if read_fails():
+            raise OSError("fictional read error")
+        return text
+
     server = MCPServer(name="mcp-gateway", version="0",
                        instructions="Fictional gateway instructions for the eval tests.")
 
@@ -205,7 +212,7 @@ def build_mcp() -> MCPServer:
     for relative, text in NOTES.items():
         server.add_resource(FunctionResource(
             uri=f"notes://methodology/{relative}", name=relative,
-            mime_type="text/markdown", fn=lambda text=text: text,
+            mime_type="text/markdown", fn=lambda text=text: read_note(text),
         ))
     return server
 
@@ -228,7 +235,13 @@ class FakeGateway:
         self.metadata_overrides: dict = {}
         self.resource_override = None
         self.captured: list[dict] = []
-        self._mcp_app = build_mcp().streamable_http_app(stateless_http=True, json_response=True)
+        # One entry per note read, in order: None (answer it), "error" (the server answers
+        # with an error), "drop" (the connection falls), "end" (the event
+        # stream ends without an answer), an HTTP status from the gateway or
+        # a whole answer: (status, content type, body).
+        self.read_faults: list = []
+        self._read_fails = False
+        self._mcp_app = build_mcp(lambda: self._read_fails).streamable_http_app(stateless_http=True, json_response=True)
 
     # --- ASGI ------------------------------------------------------------------
 
@@ -243,6 +256,21 @@ class FakeGateway:
                 return await self._reply(send, 401, {"error": "invalid_token"},
                                          [(b"www-authenticate", b"Bearer")])
             self.mcp_requests += 1
+            if self.read_faults and scope["method"] == "POST":
+                body = await self._body(receive)
+                if json.loads(body).get("method") == "resources/read":
+                    fault = self.read_faults.pop(0)
+                    self._read_fails = fault == "error"
+                    if fault == "drop":
+                        return await self._drop(send)
+                    if fault == "end":
+                        return await self._reply(send, 200, None, content_type=b"text/event-stream")
+                    if isinstance(fault, tuple):
+                        status, content_type, answer = fault
+                        return await self._reply(send, status, answer, content_type=content_type)
+                    if isinstance(fault, int):
+                        return await self._reply(send, fault, {"error": "fictional"})
+                receive = self._replay(body, receive)
             return await self._mcp_app(scope, receive, send)
         if path == "/capture":
             headers = dict(scope.get("headers") or [])
@@ -259,19 +287,37 @@ class FakeGateway:
         if path == "/authorize":
             return await self._authorize(scope, send)
         if path == "/token":
-            body = b""
-            while True:
-                message = await receive()
-                body += message.get("body", b"")
-                if not message.get("more_body"):
-                    break
-            return await self._token(scope, body, send)
+            return await self._token(scope, await self._body(receive), send)
         return await self._reply(send, 404, {"error": "not_found"})
 
-    async def _reply(self, send, status, payload, extra=()):
-        body = json.dumps(payload).encode("utf-8")
+    async def _body(self, receive) -> bytes:
+        body = b""
+        while True:
+            message = await receive()
+            body += message.get("body", b"")
+            if not message.get("more_body"):
+                return body
+
+    def _replay(self, body: bytes, receive):
+        """The ``receive`` of a request whose body was already read."""
+        pending = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def replay():
+            return pending.pop() if pending else await receive()
+
+        return replay
+
+    async def _drop(self, send):
+        """Promise a body and close the connection in the middle of it."""
+        await send({"type": "http.response.start", "status": 200, "headers": [
+            (b"content-type", b"application/json"), (b"content-length", b"100")]})
+        await send({"type": "http.response.body", "body": b"{", "more_body": True})
+
+    async def _reply(self, send, status, payload, extra=(),
+                     content_type=b"application/json"):
+        body = b"" if payload is None else json.dumps(payload).encode("utf-8")
         await send({"type": "http.response.start", "status": status, "headers": [
-            (b"content-type", b"application/json"), *extra]})
+            (b"content-type", content_type), *extra]})
         await send({"type": "http.response.body", "body": body})
 
     async def _redirect(self, send, target: str, status: int = 302):

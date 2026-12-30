@@ -8,6 +8,8 @@ resolvido antes de ler.
 """
 
 import os
+import re
+import stat
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,6 +30,10 @@ URI_PREFIX = "notes://methodology/"
 NO_ROLE_AREAS = ("archive", "inbox", "agent")
 # Em logs, só o papel de ciclo atual: a nota vigente do ciclo pode morar numa pasta de logs.
 CYCLE_ONLY_AREAS = ("logs",)
+_HEADING = re.compile(r"\s{0,3}#{1,6}(\s|$)")
+# Título sublinhado: uma linha de texto, que não seja item de lista nem citação, sobre `===` ou `---`.
+_UNDERLINE = re.compile(r"\s{0,3}(=+|-{2,})\s*$")  # um `-` sozinho é item de lista vazio
+_UNDERLINED = re.compile(r"\s{0,3}(?!([-*+]|\d{1,9}[.)])(\s|$)|>)\S")
 
 
 @dataclass(frozen=True)
@@ -56,6 +62,27 @@ def settings():
     return Path(os.environ.get(DIR_VAR) or DEFAULT_DIR)
 
 
+def servable_name(relative):
+    """False para nome fora de UTF-8: ele não cabe num URI nem no JSON da resposta."""
+    try:
+        relative.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def name_guesses(relative):
+    """O nome, ou como ele seria nas codificações antigas em que os acentos costumam chegar.
+
+    Só para reconhecer o papel: em Latin-1 ou CP850, o "ç" de "restrição" não é UTF-8.
+    """
+    if servable_name(relative):
+        return [relative]
+    return [re.sub("[\udc80-\udcff]",
+                   lambda match: bytes([ord(match[0]) - 0xDC00]).decode(encoding), relative)
+            for encoding in ("latin-1", "cp850")]
+
+
 def _resolved_relative(path, base):
     """Caminho relativo à raiz depois de resolver symlinks; None se sair da pasta."""
     resolved = path.resolve()
@@ -64,34 +91,63 @@ def _resolved_relative(path, base):
     return resolved.relative_to(base).as_posix()
 
 
-def _servable(path, root, base):
-    """Caminho relativo da nota servível, ou None."""
-    if path.suffix.lower() != ".md" or not path.is_file():
-        return None
-    relative = path.relative_to(root).as_posix()
-    resolved_rel = _resolved_relative(path, base)
-    if resolved_rel is None or hidden(relative) or hidden(resolved_rel):
-        return None
-    if path.stat().st_size > MAX_BYTES:
-        return None
-    return relative
+def _refusal(path, root, base):
+    """None quando a nota pode ser servida; senão, o código do motivo."""
+    try:
+        info = path.stat()
+        resolved_rel = _resolved_relative(path, base)
+    except FileNotFoundError:
+        return "not_found"
+    except (OSError, RuntimeError):  # sem permissão, laço de links
+        return "unreadable"
+    if not stat.S_ISREG(info.st_mode):
+        return "unreadable"
+    if resolved_rel is None or hidden(path.relative_to(root)) or hidden(resolved_rel):
+        return "outside_vault"
+    if info.st_size > MAX_BYTES:
+        return "too_large"
+    return None
 
 
-def allowed_notes(root=None):
-    """Todas as notas .md da raiz, em ordem, sem pastas ocultas nem links para fora."""
+def allowed_notes(root=None, missed=None):
+    """Todas as notas .md da raiz, em ordem, sem pastas ocultas nem links para fora.
+
+    `missed`, uma lista opcional, recebe `(caminho relativo, código)` do que existe e não
+    pôde ser servido: nota ilegível, grande demais, que sumiu, com link para fora ou com nome
+    fora de UTF-8, e pasta que não abriu (com `/` no fim; a raiz é o caminho vazio). Nada
+    disso para a listagem.
+    """
     root = Path(settings() if root is None else root)
-    if not root.is_dir():
+    missed = [] if missed is None else missed
+    try:
+        base = root.resolve()
+        found_root = root.is_dir()
+    except (OSError, RuntimeError):
+        found_root = False
+    if not found_root:
+        missed.append(("", "not_found"))
         return []
-    base = root.resolve()
     found = {}
+
+    def unopened(error):
+        relative = Path(error.filename).relative_to(root).as_posix()
+        code = "not_found" if isinstance(error, FileNotFoundError) else "unreadable"
+        missed.append(("" if relative == "." else relative + "/", code))
+
     # followlinks=False: um link de pasta não é percorrido; links de arquivo passam
     # pela checagem do caminho resolvido.
-    for current, dirs, files in os.walk(root, followlinks=False):
+    for current, dirs, files in os.walk(root, onerror=unopened, followlinks=False):
         dirs[:] = sorted(name for name in dirs if not name.startswith("."))
         for name in files:
-            relative = _servable(Path(current) / name, root, base)
-            if relative is not None:
-                found[relative] = Note(relative, Path(current) / name)
+            path = Path(current) / name
+            if name.startswith(".") or path.suffix.lower() != ".md":
+                continue
+            relative = path.relative_to(root).as_posix()
+            code = _refusal(path, root, base) if servable_name(relative) else "bad_name"
+            if code is None:
+                found[relative] = Note(relative, path)
+            else:
+                missed.append((relative, code))
     return [found[key] for key in sorted(found)]
 
 
@@ -224,15 +280,54 @@ def read_raw(note, root=None):
     return _decode(read_bytes(note, root))
 
 
-def read_note(note, root=None):
+class EmptyNoteError(ValueError):
+    """Nota vazia, ou só com front matter e títulos."""
+
+
+def _is_title(lines, index):
+    line, below = lines[index], "".join(lines[index + 1:index + 2])
+    return bool(_HEADING.match(line) or (_UNDERLINED.match(line) and _UNDERLINE.match(below)))
+
+
+def _body_start(lines):
+    """(índice da primeira linha depois do front matter, True se ele abre e nunca fecha).
+
+    Um `---` recuado é parte de um valor de várias linhas e não fecha o bloco.
+    """
+    if not lines or lines[0].strip() != "---":
+        return 0, False
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
+    return (1, True) if end is None else (end + 1, False)
+
+
+def check_text(text):
+    """True quando o texto pode estar incompleto; EmptyNoteError quando não há texto.
+
+    Vazia é a nota sem nada ou só com front matter e títulos; `#tag` é texto. Com um front
+    matter que nunca fecha, o arquivo pode ter sido cortado. Não dá para saber onde o bloco
+    acabaria: tudo depois do `---` conta como texto, e quem lê recebe o aviso (ADR 0009).
+    """
+    lines = text.splitlines()
+    start, never_closes = _body_start(lines)
+    if not any(char.isalnum() for index in range(start, len(lines))
+               if not _is_title(lines, index) for char in lines[index]):
+        raise EmptyNoteError
+    return never_closes
+
+
+def read_note(note, root=None, doubts=None):
     """Texto servido: cabeçalho de atualização e versão, e a nota sem as chaves do bloco do ciclo.
 
     Vale para toda nota, não só a do ciclo atual: um ciclo arquivado com o bloco
     também não pode levar os ids das rotinas ao cliente (ADR 0010). A versão é o hash
-    curto dos bytes brutos, o `base_version` de `write_agent_note` (ADR 0013).
+    curto dos bytes brutos, o `base_version` de `write_agent_note` (ADR 0013). Com
+    a lista `doubts`, uma nota sem texto levanta EmptyNoteError, e a que pode estar cortada
+    põe `incomplete` na lista; o texto servido é o mesmo.
     """
     data = read_bytes(note, root)
-    text = strip_cycle_block(_decode(data))
+    raw = _decode(data)
+    if doubts is not None and check_text(raw):
+        doubts.append("incomplete")
     header = (f"> Note `{note.relative}`, last updated {note.updated} (file modification time, "
               f"UTC), version `{version_of(data)}`.\n\n")
-    return header + text
+    return header + strip_cycle_block(raw)

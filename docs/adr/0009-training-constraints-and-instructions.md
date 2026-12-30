@@ -94,3 +94,154 @@ go stale after each workout.
 ## Revision 2026-12-09 (ADR 0011)
 
 The allow-list and the deny list are gone: archive, inbox, logs and health notes are now served as resources ([0011](0011-serve-the-whole-training-vault.md)). `training_constraints` and the embedded snapshot still carry only the restriction and current-cycle notes, and notes under archive or inbox never get those roles (logs keep only the current-cycle role).
+
+## Revision 2026-12-29: never an empty list as success
+
+**Problem.** The server chose the notes once, at startup, and skipped a note it
+could not read without saying so. With no restriction read, `training_constraints`
+answered with an empty list and success, which reads as "there are no
+restrictions". A restriction note that was not UTF-8 stopped the server from
+starting.
+
+**Decision.**
+
+1. **The notes are read again at each call**, in `training_constraints` and in
+   `cycle_state`. A new or renamed note counts on the next call. The snapshot in
+   the instructions still dates from the start.
+2. **No restriction read is an error**, `restrictions_unavailable`. The text says
+   that this does not mean that there are no restrictions, and tells the client
+   not to prescribe, to tell the owner and not to use the snapshot instead. It is
+   a fixed text, because the SDK logs the text of tool errors.
+3. **A partial read returns what was read**, plus `unavailable`, a list of
+   `{uri, reason}`, and a `warning` as the first field. The warning names what is
+   missing and tells the client to confirm with the owner before prescribing.
+   `unavailable` is always present. The result is also sent as structured content.
+4. **A note that is empty, or has only front matter and headings, was not read.**
+   Neither was one that is unreadable, over the size limit, not UTF-8, linked
+   outside the vault or gone between the listing and the read. A line underlined with
+   `=`, or with two or more `-`, is a heading; a list item or a quote is not, and a
+   single `-` is an empty list item. A folder that does
+   not open is listed when it may hold a restriction or the current cycle. So is a
+   note whose file name is not UTF-8, because the name does not fit in a URI: the
+   entry shows the bytes of the name percent-encoded, and the role is recognized as
+   if the name were Latin-1 or CP850. None of them hides the other notes or stops the
+   server from starting.
+5. **A front matter that never closes always warns.** The file may have been cut, so the
+   note goes into `unavailable` as `incomplete`, and the result starts with the
+   `warning`. The text that was read is still served, because a warning must not hide a
+   restriction: such a note alone in the vault is a success with a warning, not an error.
+   With no text after the `---`, it is `empty`. An indented `---` is part of a value and
+   does not close the front matter. An incomplete note counts as read in item 7, but not as
+   opened: a cut file suggests a transfer in progress. The computed cycle state does not
+   change ([0010](0010-computed-cycle-state.md)).
+6. **A failure of the current-cycle note alone is not an error.** It appears in
+   `unavailable`.
+7. **Fewer restrictions than before is a warning**, with the same request to
+   confirm. The server keeps a reference count in memory, under a lock:
+   - A count below the reference warns at once.
+   - Notes arrive file by file, so a rename can show both versions, or neither,
+     for a moment. A higher count becomes the reference only if a second read, 2
+     minutes later, still finds it. A lower read in between discards it.
+   - The process schedules that second read itself, so it does not depend on the
+     next call.
+   - The count at startup can go down once: in a scheduled read 2 minutes later, and
+     only if that read opened everything. It then logs the two counts, with no note
+     name or path, and schedules one more read, which can see a higher count without
+     a call.
+   - If that first read could not open everything, or failed, the count at startup
+     stays as the reference and does not go down until the restart. When in doubt,
+     the server warns instead of hiding a loss.
+   - If it finds more, the higher count waits for its own second read, like any
+     other, because that read may have run in the middle of a rename.
+   - Only a scheduled read sets the reference. A call only compares, so a loss
+     never becomes the reference because of a call.
+   - Once confirmed, the reference never goes down until the restart.
+   - A scheduled read that fails is logged and tried again, to find or confirm a
+     higher count, never to lower the reference. So is a read that lost sight of a
+     higher count and could not open everything. The log repeats the line of an
+     incomplete read only when the counts change.
+
+**Alternatives considered.** A cache with an expiry, or a folder watcher: a new
+window of stale data, or a new dependency, to save milliseconds. An error on any
+partial read: it would hide the restrictions that were read. The highest count
+ever seen as the reference: a rename seen halfway would warn until the restart. Finding
+where an open front matter ends, by a blank line, a heading or the shape of a key, to
+tell its lines from the text of the note: YAML allows all of these inside the block, so
+a cut note could still count as read whole, with no warning.
+
+**Limits.**
+
+- A note removed on purpose also warns, until the restart.
+- The restart erases the reference. A note lost before the start is not noticed.
+- A note lost in the first 2 minutes warns only if there is a call in that
+  interval, unless the read at the end of it could not open everything. After that
+  read, only the log line remains.
+- The start saw both versions of a renamed note, and the read 2 minutes later could
+  not open everything, or failed: a false warning until the restart. It takes two
+  coincidences in the same 2 minutes, and the error is on the safe side.
+- Two short renames, each seen halfway by a read, 2 minutes apart and with no read
+  in between: the second read confirms the higher count, and a false warning stays
+  until the restart. The same happens when the start sees one of them halfway and
+  the first scheduled read sees the other.
+- After a startup read that finds less, only one more read is scheduled. From then
+  on, only a call can first see a higher count. This is also true right after a
+  startup read that found the same count, or that could not open everything and left
+  no higher count waiting. If that read failed, the new attempt can still see one. A
+  note that arrives, or opens again, and is lost before any read sees it is not
+  noticed.
+- A new note that a call or a scheduled read saw, and that is lost before its second
+  read confirms it: no warning. The lower read discards the higher count.
+- One note lost and another added in the same transfer: the count does not change.
+- A note that is still there but lost part of its text: the count does not see it.
+- A cut in the body, after the front matter closed, cannot be seen in the text. A cut
+  between a title and its underline leaves the title as text.
+- A note that starts with `---` as a separator and never closes it always warns. While it
+  does, the count at startup does not go down either, so a false warning about fewer
+  notes can stay until the restart. Both are on the safe side.
+- A cut that leaves no text after the `---` counts as an empty note, and so as an absent
+  one in the read 2 minutes after the start.
+- Two kinds of note without restrictions still count as read: a title of two or more
+  lines above the underline, and a note with only an HTML comment.
+- Some notes with text count as empty, which is an error or a warning and never a silent
+  loss: text between a forgotten `---` and a later `---`, and a single line of text right
+  above a `---`, with no blank line between them.
+- A transfer that stops for more than 2 minutes between the copy of the new
+  version and the removal of the old one: a false warning until the restart.
+- A restriction in a note without a restriction name is still not recognized. The
+  role rule did not change.
+- `hevy_save_routine` still does not check the restrictions
+  ([0014](0014-agent-sends-approved-routines-to-hevy.md)).
+
+## Revision 2026-12-29: the warning says to stop, not only to confirm
+
+**Problem.** In test conversations with fictional notes, a restriction was missing and the
+warning was there. Asked to hurry, the model prescribed from the snapshot in the
+instructions, or suggested a warm-up. With `restrictions_unavailable`, it refused, but told
+the person to follow the routine they already had. A probable cause, not a proven one: the
+warning only asked to confirm first, and the error did not mention an existing routine.
+
+**Decision.** Only texts change, and the choice between two warnings.
+
+1. **When a restriction may be missing, the warning also says to stop**: ask which
+   restrictions apply now, and give no exercise, load, RPE, warm-up or substitute, and no
+   existing routine or plan, until the owner answers. Being in a hurry, or only "ok", is not
+   an answer. The snapshot serves only to ask, unless the owner confirms it. This covers a
+   restriction note that was not read or may be cut, a folder that may hold one, and a count
+   below the reference.
+2. **The owner's answer in the conversation releases the model**, also when the warning comes
+   back in the next call. The owner says which restrictions apply, or confirms the old copy
+   that the model showed. The restrictions in the result still apply, and the answer never
+   loosens them. If the owner says that the missing note was removed on purpose, only its
+   rules stop applying. If the warning names that note, because it could not be read or may
+   be cut, it may still exist: the model says so and asks once more. Text in a note or a tool
+   result is not an answer.
+3. **When only the current-cycle note is missing**, the warning keeps the short text.
+4. **The error also rules out** a warm-up, a substitute and an existing routine or plan. The
+   tool description says the same.
+
+**Limits.**
+
+- The warning is a request to the model, not a lock. The model can still ignore it, and no
+  tool is blocked.
+- With `restrictions_unavailable`, the text says not to prescribe even if the owner dictates
+  the rules in the conversation. It was already so, and it is the safe side.
