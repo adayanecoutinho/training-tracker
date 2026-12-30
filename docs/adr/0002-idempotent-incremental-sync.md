@@ -18,7 +18,7 @@ The sync runs unattended on a schedule. It can be interrupted, re-run by hand or
   - **Output:** the sync goes to the end and saves the cursor. Then stderr gets the count and the kinds of failure, without any data of the activity: one line that starts with `aviso:` for the stored activities, one that starts with `erro:` for the others.
   - **Exit code:** 0 when only stored activities failed, because nothing is missing from the database, which keeps the old values. 1 when an activity that is not stored failed, or when the sync cannot tell, because something may be missing. This includes a Hevy copy whose detail answers 404.
   - **Cursor:** a failure in a stored activity does not hold it. A failure in one that is not stored holds it at 30 days minus one second after the start of that activity, so the next sync reads it again. This includes a Hevy copy, which is never stored. If the start cannot be read, or the sync cannot tell whether it is stored, the cursor does not move.
-  - **Two syncs at once:** the write keeps the later of the new cursor and the one in the database. All cursors are in UTC with the same format, so they are compared as text, byte by byte.
+  - **Two syncs at once:** the write keeps the later of the new cursor and the one in the database. All cursors are in UTC with the same format, so they are compared as text, byte by byte. The previous version could save a fraction of a second. Such a cursor can go back once, by less than 1 second. No activity is lost, because the next sync reads 30 days again.
 - Without a cursor, `sync.py` imports the local backup first.
 - Revised 2026-12-29: events carry no muscles, so after the workouts are saved the sync looks in the database for used exercises that have a Hevy template and no primary muscle. Only if there are any, it reads the Hevy catalogue and fills the empty muscle, secondary muscles and equipment. It never changes a value that is already there.
 - Secondary muscles set by hand stay as they are, even when they include the primary muscle that comes from the catalogue. The volume queries count that muscle only as primary.
@@ -47,9 +47,9 @@ The sync runs unattended on a schedule. It can be interrupted, re-run by hand or
 - An activity deleted by hand from the database comes back in the next sync, if it is still in Strava and in the window.
 - Calories are the exception: the list does not have them, so an edit made in Strava does not enter and a value set by hand is not replaced.
 - A permanent failure repeats in every sync, while the other activities still enter. It ends when the activity is fixed or deleted in Strava.
-  - **Not stored:** every sync exits with code 1, the cursor stays held and the window grows: one more request for each 100 activities.
+  - **Not stored:** every sync exits with code 1, the cursor stays held and the window grows: one more request for each 100 activities. Each Hevy copy in that window recognized only by its description also takes one request in each sync.
   - **Stored:** every sync warns and exits with code 0. It also ends when the activity leaves the window, and the database keeps the old values.
 - While an activity that is not stored fails in every sync, the job is already in failure. An alert that is sent only when the state changes gives no new notice for another failure of Hevy or Strava in that time.
-- With a cursor in the future, which never goes back, a new activity that keeps failing leaves the window 30 days after its start.
+- With a cursor in the future, which never goes back, a new activity that keeps failing leaves the window 30 days after its start. A start far in the future that can be read also becomes the cursor, and leads to this case.
 - The list takes no extra request with up to 100 activities in the window. A Hevy copy recognized only by its description takes one request in each sync.
 - Analytics must always filter `deleted_at IS NULL` (the views do).

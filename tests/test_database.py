@@ -1540,6 +1540,32 @@ class StravaLateUploadTests(SyncRoleCase):
         self.assertEqual(self.ids(), [47, 9001])
         self.assertEqual(self.marker(), f"{self.day(20)}T09:59:59Z")
 
+    def test_stored_failure_older_than_30_days_does_not_hold_the_marker(self):
+        self.set_marker(f"{self.day(60)}T10:00:00Z")
+        old, new = self.activity(48, self.day(50), "Corrida"), self.activity(49, self.day(1), "Corrida")
+        self.sync(old, details=[old])
+        self.assertEqual(self.marker(), old["start_date"])
+        # Se ela segurasse o marcador, ele pararia 30 dias depois dela, antes da nova.
+        result = self.sync({**old, "distance": ""}, new, details=[new], check=False)
+        self.assert_skipped(result, outdated=["dado fora do formato"])
+        self.assertEqual(self.ids(), [48, 49, 9001])
+        self.assertEqual(self.marker(), new["start_date"])
+
+    def test_marker_held_by_a_start_with_a_fraction_is_in_whole_seconds(self):
+        self.set_marker(f"{self.day(60)}T10:00:00Z")
+        run = self.activity(51, self.day(50), "Corrida", start_date=f"{self.day(50)}T10:00:00.500Z")
+        new = self.activity(52, self.day(1), "Corrida")
+        failed = {"strava_detail_status": {"51": 404}, "check": False}
+        self.assert_skipped(self.sync(run, **failed), "detalhe com HTTP 404")
+        self.assertEqual(self.marker(), f"{self.day(50)}T10:00:00Z")
+        self.assert_skipped(self.sync(run, new, details=[new], **failed), "detalhe com HTTP 404")
+        self.assertEqual(self.ids(), [52, 9001])
+        self.assertEqual(self.marker(), f"{self.day(20)}T09:59:59Z")
+        # Continua na janela: a leitura seguinte pede o detalhe de novo e ela entra.
+        self.sync(run, new, details=[run])
+        self.assertEqual(self.ids(), [51, 52, 9001])
+        self.assertEqual(self.marker(), new["start_date"])
+
     def test_missing_detail_of_a_hevy_copy_holds_the_marker(self):
         self.set_marker(f"{self.day(60)}T10:00:00Z")
         # Só a descrição, que não vem na lista, diria que é uma cópia do Hevy.
