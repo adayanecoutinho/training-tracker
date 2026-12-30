@@ -178,7 +178,7 @@ class _Handler(BaseHTTPRequestHandler):
             fake.release.wait(5)
             return None
         land = action == "land_then_hang"
-        routine_match = re.fullmatch(r"/v1/routines/([0-9a-f-]+)", path)
+        routine_match = re.fullmatch(r"/v1/routines/([0-9A-Fa-f-]+)", path)
         if method == "GET" and path == "/v1/routines":
             return self._page(list(fake.routines.values()), "routines", query, 10)
         if method == "GET" and path == "/v1/routine_folders":

@@ -8,9 +8,9 @@ as outras propriedades da nota são ignoradas. As regras da fila (quais fichas
 alternam, quais são extras da semana e o que faz a semana contar) vêm do bloco,
 nunca do código.
 
-O mapa de rotinas (ids opacos do Hevy) não sai do servidor: `strip_cycle_block`
-remove as chaves do ciclo antes de a nota ser servida, e o estado devolve só a
-letra da ficha. Mensagens de erro citam o nome da chave, nunca o valor.
+O mapa de rotinas (ids do Hevy) não sai do servidor: `mcp_ids.hide_ids` troca cada id
+quando a nota é servida, e o estado devolve só a letra da ficha. Mensagens de erro citam
+só nomes de chave conhecidos (`_shown_key`), nunca o valor nem o que foi escrito na linha.
 """
 
 from __future__ import annotations
@@ -42,11 +42,22 @@ def _loose_key(line: str) -> str:
 
 
 def _looks_like_cycle_key(line: str) -> bool:
-    """Linha que parece chave do ciclo, escrita certa ou não (falha fechado para os ids)."""
+    """Linha que parece chave do ciclo, escrita certa ou não."""
     if ":" not in line:
         return False
     key = _loose_key(line)
     return key.startswith("rotina") or is_cycle_key(key)
+
+
+def _shown_key(key: str, line_number: int) -> str:
+    """Nome da chave para uma mensagem: só as fixas e `rotina_<letra>`; senão, o número da linha.
+
+    A chave pode ter um id, até deformado (`_loose_key` troca o hífen por `_`).
+    """
+    label = key[len(ROUTINE_PREFIX):] if key.startswith(ROUTINE_PREFIX) else ""
+    if key in LIST_KEYS or key in SCALAR_KEYS or _LABEL.match(label):
+        return key
+    return f"unrecognized routine key on line {line_number}"
 
 
 def _strict_cycle_line(line: str) -> bool:
@@ -109,39 +120,8 @@ def _cycle_entries(lines):
     return entries
 
 
-def _drop_cycle_lines(lines):
-    """Linhas sem as que parecem chave do ciclo nem os itens indentados ou `- ` logo abaixo."""
-    kept, dropping = [], False
-    for line in lines:
-        if _looks_like_cycle_key(line):
-            dropping = True
-            continue
-        if dropping and line.strip() and (line[:1] in (" ", "	") or line.lstrip().startswith("- ")):
-            continue
-        dropping = False
-        kept.append(line)
-    return kept
-
-
-def strip_cycle_block(text: str) -> str:
-    """Remove o front matter inteiro quando ele tem qualquer chave do ciclo, válida ou não.
-
-    Falha fechado: uma chave `rotina` indentada, entre aspas ou com hífen também tira o
-    front matter. Sem delimitador de fim, as linhas que parecem chave do ciclo saem.
-    """
-    all_lines = text.splitlines(keepends=True)
-    lines, end = _front_matter_lines(text)
-    if lines is None:
-        if all_lines and all_lines[0].strip() == "---":
-            return "".join(_drop_cycle_lines(all_lines))
-        return text
-    if not any(_looks_like_cycle_key(line) for line in lines):
-        return text
-    return "".join(all_lines[end:]).lstrip("\r\n")
-
-
 class BlockError(ValueError):
-    """Bloco inválido; a mensagem cita só nomes de chave."""
+    """Bloco inválido; a mensagem cita só nomes de chave conhecidos e números de linha."""
 
 
 @dataclass(frozen=True)
@@ -197,18 +177,21 @@ def parse_cycle_block(text: str) -> CycleBlock | None:
                 _looks_like_cycle_key(line) for line in all_lines):
             raise BlockError("front matter with cycle keys is not closed with ---")
         return None
-    loose = [line for line in lines if _looks_like_cycle_key(line)]
+    # O número da linha é o da nota: a linha 1 é o `---` que abre o bloco.
+    loose = [(number, line) for number, line in enumerate(lines, 2) if _looks_like_cycle_key(line)]
     if not loose:
         return None
-    bad = sorted({_loose_key(line) for line in loose if not _strict_cycle_line(line)})
+    bad = dict.fromkeys(_shown_key(_loose_key(line), number) for number, line in loose
+                        if not _strict_cycle_line(line))
     if bad:
         raise BlockError("cycle keys must start the line, unquoted, as key_name: value: "
                          + ", ".join(bad))
     entries = _cycle_entries(lines)
-    fields = {}
-    for key, raw, items, _span in entries:
+    fields, shown = {}, {}
+    for key, raw, items, (index, _end) in entries:
+        shown[key] = _shown_key(key, index + 2)
         if key in fields:
-            raise BlockError(f"{key} appears more than once")
+            raise BlockError(f"{shown[key]} appears more than once")
         fields[key] = (raw, items)
     missing = [key for key in REQUIRED_KEYS if key not in fields]
     if missing:
@@ -244,10 +227,10 @@ def parse_cycle_block(text: str) -> CycleBlock | None:
                 keys = sorted((ROUTINE_PREFIX + owner, key))
                 raise BlockError(f"{keys[0]} and {keys[1]} share the same routine id")
             routines[routine_id] = label
-    extra_keys = [key for key in fields if key.startswith(ROUTINE_PREFIX)
+    extra_keys = [shown[key] for key in fields if key.startswith(ROUTINE_PREFIX)
                   and key[len(ROUTINE_PREFIX):] not in labels]
     if extra_keys:
-        raise BlockError("routine keys without a queue entry: " + ", ".join(sorted(extra_keys)))
+        raise BlockError("routine keys without a queue entry: " + ", ".join(extra_keys))
     return CycleBlock(start, planned, alternating, extras, counts_with, routines)
 
 

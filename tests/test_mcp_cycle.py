@@ -1,6 +1,6 @@
-"""Estado do ciclo calculado (ADR 0010): bloco, fila, semanas, fuso e remoção do bloco.
+"""Estado do ciclo calculado (ADR 0010): bloco, fila, semanas, fuso e nota servida.
 
-Só dados fictícios: ids `rot-ficticia-*`, datas de 2026-11 e regras de exemplo.
+Só dados fictícios: ids `f1c71c1a-*`, datas de 2026-11 e regras de exemplo.
 """
 
 import json
@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from treino_evolucao import mcp_cycle, mcp_notes
 
-IDS = {"A": "rot-ficticia-a", "B": "rot-ficticia-b", "C": "rot-ficticia-c", "D": "rot-ficticia-d"}
+IDS = {label: f"f1c71c1a-0000-4000-8000-00000000000{label.lower()}" for label in "ABCD"}
 BLOCK = """---
 description: Ciclo fictício para testes.
 ciclo_inicio: 2026-11-02
@@ -21,16 +21,35 @@ ciclo_semanas: 6
 fila_alternada: [A, B]
 extras_na_semana: [D, C]
 semana_conta_com: [A, B]
-rotina_A: rot-ficticia-a
-rotina_B: rot-ficticia-b
-rotina_C: rot-ficticia-c
-rotina_D: rot-ficticia-d
+rotina_A: f1c71c1a-0000-4000-8000-00000000000a
+rotina_B: f1c71c1a-0000-4000-8000-00000000000b
+rotina_C: f1c71c1a-0000-4000-8000-00000000000c
+rotina_D: f1c71c1a-0000-4000-8000-00000000000d
 ---
 # Current cycle (fictional)
 
 - Block: hypertrophy.
 - Next session: B.
 """
+LINE = {label: f"rotina_{label}: {routine_id}" for label, routine_id in IDS.items()}
+
+
+HIDDEN = "[hidden id]"
+
+
+def served(text):
+    """O texto como `read_note` o serve, sem a linha de atualização e versão."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "current-cycle.md"
+        path.write_text(text, encoding="utf-8", newline="")
+        return mcp_notes.read_note(mcp_notes.Note(path.name, path), Path(tmp)).split("\n\n", 1)[1]
+
+
+def hidden(text):
+    """O esperado, escrito aqui: só os ids fictícios destes testes viram a marca."""
+    for last in ("a", "a1", "b", "c", "d", "e"):
+        text = text.replace(f"f1c71c1a-0000-4000-8000-{last:0>12}", HIDDEN)
+    return text
 
 
 def block():
@@ -140,11 +159,11 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(state([(3, "B")], 4)["next_routine"], "A")
 
     def test_unmapped_or_missing_routine_is_unclassified(self):
-        result = state([(2, "A"), (3, None), (4, "rot-ficticia-fora-do-mapa")], 5)
+        result = state([(2, "A"), (3, None), (4, "f1c71c1a-0000-4000-8000-0000000000ff")], 5)
         self.assertEqual(result["unclassified_sessions"], 2)
         self.assertEqual(result["current_week"]["done"], ["A"])
         self.assertEqual(result["last_session"], {"date": "2026-11-02", "routine": "A"})
-        self.assertNotIn("rot-ficticia", json.dumps(result))
+        self.assertNotIn("f1c71c1a", json.dumps(result))
 
     def test_sessions_before_start_or_after_today_are_ignored(self):
         rows = [(date(2026, 10, 30), 1, IDS["A"]), (date(2026, 11, 20), 1, IDS["A"])]
@@ -173,7 +192,7 @@ class BlockTests(unittest.TestCase):
         self.assertEqual(parsed.weekly_extras, ("D", "C"))
         self.assertEqual(parsed.week_counts_with, ("A", "B"))
         self.assertEqual(mcp_cycle.rules_summary(parsed)["weekly_extras"], ["D", "C"])
-        self.assertNotIn("rot-ficticia", json.dumps(mcp_cycle.rules_summary(parsed)))
+        self.assertNotIn("f1c71c1a", json.dumps(mcp_cycle.rules_summary(parsed)))
 
     def test_other_rules_change_the_result_without_code(self):
         text = BLOCK.replace("extras_na_semana: [D, C]", "extras_na_semana: [C, D]")
@@ -183,14 +202,36 @@ class BlockTests(unittest.TestCase):
 
     def test_obsidian_block_lists_and_quotes_are_accepted(self):
         text = BLOCK.replace("fila_alternada: [A, B]", "fila_alternada:\n  - A\n  - B").replace(
-            "rotina_A: rot-ficticia-a", 'rotina_A: "rot-ficticia-a"')
+            LINE["A"], f'rotina_A: "{IDS["A"]}"')
         parsed = mcp_cycle.parse_cycle_block(text)
         self.assertEqual(parsed.alternating, ("A", "B"))
-        self.assertEqual(parsed.routines["rot-ficticia-a"], "A")
+        self.assertEqual(parsed.routines[IDS["A"]], "A")
 
     def test_unrelated_properties_are_ignored(self):
         text = BLOCK.replace("description:", "tags:\n  - ficticio\naliases: [x]\ndescription:")
         self.assertEqual(mcp_cycle.parse_cycle_block(text).planned_weeks, 6)
+
+    def test_valid_block_next_to_other_lines_is_still_used(self):
+        def with_lines(lines):
+            return BLOCK.replace("ciclo_inicio:", f"{lines}\nciclo_inicio:", 1)
+        cases = {
+            "comentário entre itens": BLOCK_LIST.replace('\n  - "', '\n  # curta\n  - "'),
+            "comentário antes dos itens": BLOCK_LIST.replace("rotina_A:", "rotina_A:\n  # duas"),
+            "outras chaves": with_lines("# c\n\nlista: # b\n- c\ntags:\n\n  - a\n'com aspas': 1\n"
+                                        "nota: |\n  um\n\n  dois\na:b: c\nvazia:"),
+            "emoji e símbolos": with_lines("🏋️ foco: x\n📅: 2026-01-01\n$x: 1\n→ meta: x"),
+            "texto solto": with_lines("Max RPE 8\n> citação\nb]"),
+            "espaço no --- final": BLOCK.replace("\n---\n#", "\n---  \n#"),
+        }
+        for name, text in cases.items():
+            for newline in ("\n", "\r\n"):
+                with self.subTest(name, newline=newline):
+                    self.assertNotIn(text, (BLOCK, BLOCK_LIST))
+                    text = text.replace("\n", newline)
+                    expected = BLOCK_LIST if "itens" in name else BLOCK
+                    self.assertEqual(mcp_cycle.parse_cycle_block(text),
+                                     mcp_cycle.parse_cycle_block(expected))
+                    self.assertEqual(served(text), hidden(text))
 
     def test_note_without_block_is_none(self):
         self.assertIsNone(mcp_cycle.parse_cycle_block("# Current cycle (fictional)\n"))
@@ -201,14 +242,15 @@ class BlockTests(unittest.TestCase):
             "missing": (BLOCK.replace("ciclo_semanas: 6\n", ""), "ciclo_semanas"),
             "date": (BLOCK.replace("2026-11-02", "segunda"), "ciclo_inicio"),
             "weeks": (BLOCK.replace("ciclo_semanas: 6", "ciclo_semanas: 0"), "ciclo_semanas"),
-            "routine": (BLOCK.replace("rotina_D: rot-ficticia-d\n", ""), "rotina_D"),
-            "duplicate id": (BLOCK.replace("rotina_D: rot-ficticia-d", "rotina_D: rot-ficticia-c"),
+            "routine": (BLOCK.replace("rotina_D: f1c71c1a-0000-4000-8000-00000000000d\n", ""), "rotina_D"),
+            "duplicate id": (BLOCK.replace(LINE["D"], "rotina_D: f1c71c1a-0000-4000-8000-00000000000c"),
                              "rotina_D"),
             "both lists": (BLOCK.replace("extras_na_semana: [D, C]", "extras_na_semana: [D, C, A]"),
                            "fila_alternada"),
             "week rule": (BLOCK.replace("semana_conta_com: [A, B]", "semana_conta_com: [A, E]"),
                           "semana_conta_com"),
-            "orphan routine": (BLOCK.replace("---\n# Current", "rotina_E: rot-ficticia-e\n---\n# Current"),
+            "orphan routine": (BLOCK.replace("---\n# Current",
+                                             "rotina_E: f1c71c1a-0000-4000-8000-00000000000e\n---\n# Current"),
                                "rotina_E"),
             "not a list": (BLOCK.replace("fila_alternada: [A, B]", "fila_alternada: A B"),
                            "fila_alternada"),
@@ -219,50 +261,111 @@ class BlockTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(mcp_cycle.BlockError) as raised:
                 mcp_cycle.parse_cycle_block(text)
             self.assertIn(key, str(raised.exception))
-            self.assertNotIn("rot-ficticia", str(raised.exception))
+            self.assertNotIn("f1c71c1a", str(raised.exception))
 
 
-ALT_A = "rot-ficticia-a-min"
-INLINE_LIST = BLOCK.replace("rotina_A: rot-ficticia-a", f"rotina_A: [rot-ficticia-a, {ALT_A}]")
-BLOCK_LIST = BLOCK.replace("rotina_A: rot-ficticia-a",
-                           f"rotina_A:\n  - rot-ficticia-a\n  - \"{ALT_A}\"")
+class ErrorMessageTests(unittest.TestCase):
+    """A mensagem cita só chaves conhecidas e o número da linha, nunca o que a linha tem."""
+
+    def reason(self, text):
+        with self.assertRaises(mcp_cycle.BlockError) as raised:
+            mcp_cycle.parse_cycle_block(text)
+        message = str(raised.exception)
+        for piece in ("f1c71c1a", "0000"):
+            self.assertNotIn(piece, message.lower())
+        return message
+
+    def test_id_in_the_key_becomes_the_line_number(self):
+        routine_id = IDS["A"]
+        for key in (f"rotina_B {routine_id}", f"- rotina-{routine_id}", f"rotina_{routine_id}",
+                    f"rotina_{routine_id.upper()}", f"rotina {routine_id}", f"rotina-{routine_id}",
+                    f'"rotina_{routine_id}"', f"  rotina_A_{routine_id}", f"rotina{routine_id}"):
+            with self.subTest(key):
+                text = BLOCK.replace("rotina_B:", f"{key}: x\nrotina_B:")
+                self.assertEqual(self.reason(text),
+                                 "cycle keys must start the line, unquoted, as key_name: value: "
+                                 "unrecognized routine key on line 9")
+        for key in (f"rotina_{routine_id.replace('-', '_')}", f"rotina_{routine_id.replace('-', '')}",
+                    f"rotina_{routine_id.replace('-', '_').upper()}"):
+            with self.subTest(key):
+                line = f"{key}: x\n"
+                self.assertEqual(self.reason(BLOCK.replace("rotina_B:", f"{line}rotina_B:")),
+                                 "routine keys without a queue entry: "
+                                 "unrecognized routine key on line 9")
+                self.assertEqual(self.reason(BLOCK.replace("rotina_B:", f"{line}{line}rotina_B:")),
+                                 "unrecognized routine key on line 10 appears more than once")
+
+    def test_known_keys_keep_their_names(self):
+        for old, new, names in (
+                (LINE["A"], f"  {LINE['A']}", "rotina_a"),
+                ("ciclo_semanas:", "ciclo-semanas:", "ciclo_semanas"),
+                (f"{LINE['A']}\n{LINE['B']}", f"  {LINE['A']}\nrotina: x\nrotinas da casa: y\n- {LINE['B']}",
+                 "rotina_a, unrecognized routine key on line 9, unrecognized routine key on line 10, "
+                 "rotina_b")):
+            with self.subTest(names):
+                self.assertIn(old, BLOCK)
+                self.assertEqual(self.reason(BLOCK.replace(old, new)),
+                                 "cycle keys must start the line, unquoted, as key_name: value: " + names)
+
+    def test_id_in_the_value_never_shows(self):
+        routine_id = IDS["A"]
+        for old, new, message in (
+                (LINE["B"], f"rotina_B: {routine_id}", "rotina_A and rotina_B share the same routine id"),
+                ("fila_alternada: [A, B]", f"fila_alternada: [A, {routine_id}]",
+                 "fila_alternada has an invalid routine label"),
+                ("fila_alternada: [A, B]", f"fila_alternada: {routine_id}",
+                 "fila_alternada must be a list like [A, B]"),
+                (LINE["A"], f"rotina_A: [{routine_id}", "rotina_A must be an id or a list like [id1, id2]"),
+                ("ciclo_inicio: 2026-11-02", f"ciclo_inicio: {routine_id}",
+                 "ciclo_inicio must be a YYYY-MM-DD date"),
+                ("ciclo_semanas: 6", f"ciclo_semanas: {routine_id}", "ciclo_semanas must be an integer"),
+                (LINE["B"], f"{LINE['B']}\n{LINE['B']}", "rotina_B appears more than once")):
+            with self.subTest(message):
+                self.assertIn(old, BLOCK)
+                self.assertEqual(self.reason(BLOCK.replace(old, new, 1)), message)
+
+
+ALT_A = "f1c71c1a-0000-4000-8000-0000000000a1"
+INLINE_LIST = BLOCK.replace(LINE["A"], f"rotina_A: [f1c71c1a-0000-4000-8000-00000000000a, {ALT_A}]")
+BLOCK_LIST = BLOCK.replace(LINE["A"],
+                           f"rotina_A:\n  - f1c71c1a-0000-4000-8000-00000000000a\n  - \"{ALT_A}\"")
 
 
 class MultipleRoutineTests(unittest.TestCase):
     """Uma ficha com mais de uma rotina do Hevy (versões alternativas da mesma ficha)."""
 
     def test_scalar_inline_and_block_lists_map_ids_to_the_letter(self):
-        self.assertEqual(block().routines["rot-ficticia-a"], "A")
+        self.assertEqual(block().routines[IDS["A"]], "A")
         for name, text in {"inline": INLINE_LIST, "block": BLOCK_LIST}.items():
             with self.subTest(name):
                 parsed = mcp_cycle.parse_cycle_block(text)
-                self.assertEqual(parsed.routines["rot-ficticia-a"], "A")
+                self.assertEqual(parsed.routines[IDS["A"]], "A")
                 self.assertEqual(parsed.routines[ALT_A], "A")
-                self.assertEqual(parsed.routines["rot-ficticia-b"], "B")
+                self.assertEqual(parsed.routines[IDS["B"]], "B")
                 self.assertEqual(len(parsed.routines), 5)
 
     def test_same_id_in_two_letters_is_invalid_without_the_id(self):
         cases = {
-            "inline": BLOCK.replace("rotina_B: rot-ficticia-b", "rotina_B: [rot-ficticia-b, rot-ficticia-a]"),
-            "block": BLOCK.replace("rotina_C: rot-ficticia-c",
-                                   "rotina_C:\n  - rot-ficticia-c\n  - rot-ficticia-d"),
+            "inline": BLOCK.replace(LINE["B"], f"rotina_B: [{IDS['B']}, {IDS['A']}]"),
+            "block": BLOCK.replace(LINE["C"],
+                                   f"rotina_C:\n  - {IDS['C']}\n  - {IDS['D']}"),
         }
         for name, text in cases.items():
             with self.subTest(name), self.assertRaises(mcp_cycle.BlockError) as raised:
                 mcp_cycle.parse_cycle_block(text)
             self.assertIn("share the same routine id", str(raised.exception))
-            self.assertNotIn("rot-ficticia", str(raised.exception))
+            self.assertNotIn("f1c71c1a", str(raised.exception))
 
     def test_empty_or_broken_list_is_invalid(self):
         cases = {
-            "empty": BLOCK.replace("rotina_A: rot-ficticia-a", "rotina_A: []"),
-            "unclosed": BLOCK.replace("rotina_A: rot-ficticia-a", "rotina_A: [rot-ficticia-a"),
+            "empty": BLOCK.replace(LINE["A"], "rotina_A: []"),
+            "unclosed": BLOCK.replace(LINE["A"], "rotina_A: [f1c71c1a-0000-4000-8000-00000000000a"),
         }
         for name, text in cases.items():
             with self.subTest(name), self.assertRaises(mcp_cycle.BlockError) as raised:
                 mcp_cycle.parse_cycle_block(text)
             self.assertIn("rotina_A", str(raised.exception))
-            self.assertNotIn("rot-ficticia", str(raised.exception))
+            self.assertNotIn("f1c71c1a", str(raised.exception))
 
     def test_secondary_routine_counts_in_the_queue_and_the_week(self):
         for name, text in {"inline": INLINE_LIST, "block": BLOCK_LIST}.items():
@@ -283,82 +386,83 @@ class MultipleRoutineTests(unittest.TestCase):
                 self.assertEqual((result["queue_due"], result["mesocycle_week"]), ("B", 2))
                 self.assertEqual(result["counted_weeks"], 1)
 
-    def test_strip_and_state_never_show_any_id(self):
+    def test_served_note_and_state_never_show_any_id(self):
         for name, text in {"inline": INLINE_LIST, "block": BLOCK_LIST}.items():
             with self.subTest(name):
-                stripped = mcp_cycle.strip_cycle_block(text)
-                self.assertTrue(stripped.startswith("# Current cycle (fictional)"))
-                self.assertNotIn("rot-ficticia", stripped)
+                self.assertEqual(served(text), hidden(text))
+                self.assertNotIn("f1c71c1a", served(text))
                 result = mcp_cycle.compute_state(mcp_cycle.parse_cycle_block(text),
                                                  sessions((2, ALT_A)), date(2026, 11, 4))
                 rules = mcp_cycle.rules_summary(mcp_cycle.parse_cycle_block(text))
-                self.assertNotIn("rot-ficticia", json.dumps([result, rules]))
+                self.assertNotIn("f1c71c1a", json.dumps([result, rules]))
 
-    def test_unclosed_front_matter_drops_block_list_ids(self):
-        text = f"---\nrotina_A:\n  - rot-ficticia-a\n  - {ALT_A}\n# Nota\n\n- item real\n"
-        stripped = mcp_cycle.strip_cycle_block(text)
-        self.assertNotIn("rot-ficticia", stripped)
-        self.assertIn("- item real", stripped)
+    def test_unclosed_front_matter_hides_block_list_ids(self):
+        text = f"---\nrotina_A:\n  - f1c71c1a-0000-4000-8000-00000000000a\n  - {ALT_A}\n# Nota\n\n- item real\n"
+        self.assertEqual(served(text), "---\nrotina_A:\n  - [hidden id]\n  - [hidden id]\n# Nota\n\n"
+                         "- item real\n")
         with self.assertRaises(mcp_cycle.BlockError):
             mcp_cycle.parse_cycle_block(text)
 
 
-class StripTests(unittest.TestCase):
-    def test_strip_removes_the_whole_front_matter_of_the_block(self):
-        stripped = mcp_cycle.strip_cycle_block(BLOCK)
-        self.assertNotIn("rot-ficticia", stripped)
-        self.assertNotIn("fila_alternada", stripped)
-        self.assertNotIn("description:", stripped)
-        self.assertTrue(stripped.startswith("# Current cycle (fictional)"))
-        self.assertIn("- Block: hypertrophy.", stripped)
+class ServedNoteTests(unittest.TestCase):
+    def test_front_matter_of_the_block_is_served_without_the_ids(self):
+        text = served(BLOCK)
+        self.assertNotIn("f1c71c1a", text)
+        self.assertTrue(text.startswith("---\ndescription: Ciclo fictício para testes.\n"))
+        self.assertIn("fila_alternada: [A, B]\n", text)
+        self.assertIn("rotina_A: [hidden id]\nrotina_B: [hidden id]\n", text)
+        self.assertTrue(text.endswith("---\n# Current cycle (fictional)\n\n- Block: hypertrophy.\n"
+                                      "- Next session: B.\n"))
 
     def test_malformed_routine_keys_never_leak_and_are_invalid(self):
         variants = {
-            "indented": BLOCK.replace("rotina_A: rot-ficticia-a", "  rotina_A: rot-ficticia-a"),
-            "quoted": BLOCK.replace("rotina_A: rot-ficticia-a", '"rotina_A": rot-ficticia-a'),
-            "hyphen": BLOCK.replace("rotina_A: rot-ficticia-a", "rotina-A: rot-ficticia-a"),
-            "list item": BLOCK.replace("rotina_A: rot-ficticia-a", "- rotina_A: rot-ficticia-a"),
-            "only bad key": "---\ndescription: x\n  rotina_A: rot-ficticia-a\n---\n# Nota\n",
-            "not closed": "---\nrotina_A: rot-ficticia-a\n# Nota\n",
+            "indented": BLOCK.replace(LINE["A"], "  rotina_A: f1c71c1a-0000-4000-8000-00000000000a"),
+            "quoted": BLOCK.replace(LINE["A"], '"rotina_A": f1c71c1a-0000-4000-8000-00000000000a'),
+            "hyphen": BLOCK.replace(LINE["A"], "rotina-A: f1c71c1a-0000-4000-8000-00000000000a"),
+            "list item": BLOCK.replace(LINE["A"], "- rotina_A: f1c71c1a-0000-4000-8000-00000000000a"),
+            "only bad key": "---\ndescription: x\n  rotina_A: f1c71c1a-0000-4000-8000-00000000000a\n---\n# Nota\n",
+            "not closed": "---\nrotina_A: f1c71c1a-0000-4000-8000-00000000000a\n# Nota\n",
         }
         for name, text in variants.items():
             with self.subTest(name):
-                self.assertNotIn("rot-ficticia", mcp_cycle.strip_cycle_block(text))
+                self.assertNotEqual(text, BLOCK)
+                self.assertEqual(served(text), hidden(text))
+                self.assertNotIn("f1c71c1a", served(text))
                 with self.assertRaises(mcp_cycle.BlockError) as raised:
                     mcp_cycle.parse_cycle_block(text)
-                self.assertNotIn("rot-ficticia", str(raised.exception))
+                self.assertNotIn("f1c71c1a", str(raised.exception))
 
-    def test_strip_drops_empty_front_matter_and_block_lists(self):
+    def test_block_lists_of_the_front_matter_are_served(self):
         text = BLOCK.replace("description: Ciclo fictício para testes.\n", "").replace(
             "fila_alternada: [A, B]", "fila_alternada:\n  - A\n  - B")
-        stripped = mcp_cycle.strip_cycle_block(text)
-        self.assertTrue(stripped.startswith("# Current cycle (fictional)"))
-        self.assertNotIn("  - A", stripped)
+        self.assertEqual(served(text), hidden(text))
+        self.assertIn("fila_alternada:\n  - A\n  - B\n", served(text))
 
     def test_note_without_block_is_unchanged(self):
         text = "---\ndescription: x\ntags: [a]\n---\n# Nota\n"
-        self.assertEqual(mcp_cycle.strip_cycle_block(text), text)
-        self.assertEqual(mcp_cycle.strip_cycle_block("# Nota\n"), "# Nota\n")
+        self.assertEqual(served(text), text)
+        self.assertEqual(served("# Nota\n"), "# Nota\n")
 
-    def test_read_note_strips_the_block_from_every_note(self):
+    def test_read_note_hides_the_ids_of_every_note(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "rules").mkdir()
             (root / "current-cycle.md").write_text(BLOCK, encoding="utf-8")
-            (root / "rules" / "other.md").write_text(BLOCK, encoding="utf-8")
+            (root / "rules" / "other.md").write_text(BLOCK, encoding="utf-8", newline="")
             cycle = mcp_notes.Note("current-cycle.md", root / "current-cycle.md")
             other = mcp_notes.Note("rules/other.md", root / "rules" / "other.md")
-            self.assertNotIn("rot-ficticia", mcp_notes.read_note(cycle, root))
-            self.assertIn("rot-ficticia", mcp_notes.read_raw(cycle, root))
+            self.assertNotIn("f1c71c1a", mcp_notes.read_note(cycle, root))
+            self.assertIn("f1c71c1a", mcp_notes.read_raw(cycle, root))
             # ADR 0011: um ciclo arquivado com o bloco também não leva os ids ao cliente.
-            self.assertNotIn("rot-ficticia", mcp_notes.read_note(other, root))
+            self.assertNotIn("f1c71c1a", mcp_notes.read_note(other, root))
+            self.assertTrue(mcp_notes.read_note(other, root).endswith(hidden(BLOCK)))
 
     def test_bom_does_not_hide_the_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "current-cycle.md").write_text("﻿" + BLOCK, encoding="utf-8")
             cycle = mcp_notes.Note("current-cycle.md", root / "current-cycle.md")
-            self.assertNotIn("rot-ficticia", mcp_notes.read_note(cycle, root))
+            self.assertNotIn("f1c71c1a", mcp_notes.read_note(cycle, root))
             self.assertIsNotNone(mcp_cycle.parse_cycle_block(mcp_notes.read_raw(cycle, root)))
 
 
@@ -433,7 +537,7 @@ class CycleServerTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def server(self, note_text, rows=(), connect=None):
-        (self.root / "current-cycle.md").write_text(note_text, encoding="utf-8")
+        (self.root / "current-cycle.md").write_text(note_text, encoding="utf-8", newline="")
         connect = connect or (lambda: CycleConn(list(rows)))
         with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(self.root)}):
             return mcp_server.build_server(connect=connect, today=lambda: date(2026, 11, 4))
@@ -456,7 +560,7 @@ class CycleServerTests(unittest.TestCase):
         (logs / "00-Ciclo Atual.md").write_text(BLOCK, encoding="utf-8")
         (logs / "2026-04 registro ficticio.md").write_text("# Registro fictício\n", encoding="utf-8")
         (archived / "Ciclo Atual (até 2026-01-04).md").write_text(
-            BLOCK.replace("rot-ficticia", "rot-antiga"), encoding="utf-8")
+            BLOCK.replace("f1c71c1a", "a9719a00"), encoding="utf-8")
         (self.root / "Pasta ficticia" / "nota.md").write_text("# Nota fictícia\n", encoding="utf-8")
 
     def test_current_cycle_note_inside_a_logs_folder_is_the_current_cycle(self):
@@ -487,8 +591,8 @@ class CycleServerTests(unittest.TestCase):
         constraints_payload = json.loads(constraints.content[0].text)
         self.assertEqual(len(constraints_payload["current_cycle"]), 1)
         for text in (state.content[0].text, constraints.content[0].text):
-            self.assertNotIn("rot-ficticia", text)
-            self.assertNotIn("rot-antiga", text)
+            self.assertNotIn("f1c71c1a", text)
+            self.assertNotIn("a9719a00", text)
 
     def test_two_current_cycle_notes_outside_the_archive_stay_an_error(self):
         self.vault_with_cycle_in_logs()
@@ -505,7 +609,7 @@ class CycleServerTests(unittest.TestCase):
         # "mais de uma nota do ciclo" e não leva ids ao cliente.
         (self.root / "98-Arquivo").mkdir()
         (self.root / "98-Arquivo" / "ciclo atual antigo.md").write_text(
-            BLOCK.replace("rot-ficticia", "rot-antiga"), encoding="utf-8")
+            BLOCK.replace("f1c71c1a", "a9719a00"), encoding="utf-8")
         server = self.server(BLOCK, sessions((2, "A"), (3, "B")))
 
         async def fn(client):
@@ -521,8 +625,8 @@ class CycleServerTests(unittest.TestCase):
         self.assertEqual(len(json.loads(constraints.content[0].text)["current_cycle"]), 1)
         self.assertIn("98-Arquivo/ciclo atual antigo.md", names)
         for text in texts:
-            self.assertNotIn("rot-antiga", text)
-            self.assertNotIn("rot-ficticia", text)
+            self.assertNotIn("a9719a00", text)
+            self.assertNotIn("f1c71c1a", text)
 
     def test_cycle_state_ok_and_ids_never_leave(self):
         server = self.server(BLOCK, sessions((2, "A"), (3, "B")))
@@ -548,8 +652,12 @@ class CycleServerTests(unittest.TestCase):
         self.assertEqual(constraints_payload["cycle_state"]["state"]["next_routine"], "D")
         self.assertIn("hypertrophy", constraints_payload["current_cycle"][0]["text"])
         for text in [state.content[0].text, constraints.content[0].text, *texts, instructions or ""]:
-            self.assertNotIn("rot-ficticia", text)
+            self.assertNotIn("f1c71c1a", text)
+        for text in (state.content[0].text, json.dumps(constraints_payload["cycle_state"])):
             self.assertNotIn("rotina_", text)
+        resource = next(text for text in texts if "`current-cycle.md`" in text)
+        for text in (constraints_payload["current_cycle"][0]["text"], resource, instructions):
+            self.assertIn("rotina_A: [hidden id]", text)
         self.assertIn("use the computed cycle_state", instructions)
 
     def test_routine_lists_never_leave_the_server(self):
@@ -570,8 +678,12 @@ class CycleServerTests(unittest.TestCase):
                 self.assertEqual(payload["state"]["next_routine"], "D")
                 for served in [state.content[0].text, constraints.content[0].text, *texts,
                                instructions or ""]:
-                    self.assertNotIn("rot-ficticia", served)
+                    self.assertNotIn("f1c71c1a", served)
+                constraints_payload = json.loads(constraints.content[0].text)
+                for served in (state.content[0].text, json.dumps(constraints_payload["cycle_state"])):
                     self.assertNotIn("rotina_", served)
+                note = constraints_payload["current_cycle"][0]["text"]
+                self.assertTrue(note.endswith(hidden(text)))
 
     def test_not_configured_does_not_open_the_database(self):
         def connect():
@@ -585,7 +697,7 @@ class CycleServerTests(unittest.TestCase):
         self.assertIsNone(payload["rules_from"])
 
     def test_invalid_block_names_the_key(self):
-        server = self.server(BLOCK.replace("rotina_C: rot-ficticia-c\n", ""))
+        server = self.server(BLOCK.replace("rotina_C: f1c71c1a-0000-4000-8000-00000000000c\n", ""))
 
         async def fn(client):
             return await client.call_tool("training_constraints", {})
@@ -596,7 +708,7 @@ class CycleServerTests(unittest.TestCase):
         self.assertEqual(CycleConn.calls, [])
 
     def test_invalid_routine_key_in_server_is_invalid_block_and_never_served(self):
-        server = self.server(BLOCK.replace("rotina_A: rot-ficticia-a", "  rotina_A: rot-ficticia-a"))
+        server = self.server(BLOCK.replace(LINE["A"], "  rotina_A: f1c71c1a-0000-4000-8000-00000000000a"))
 
         async def fn(client):
             constraints = await client.call_tool("training_constraints", {})
@@ -607,7 +719,7 @@ class CycleServerTests(unittest.TestCase):
         payload = json.loads(constraints.content[0].text)
         self.assertEqual(payload["cycle_state"]["state"]["status"], "invalid_block")
         for text in [constraints.content[0].text, *texts, instructions or ""]:
-            self.assertNotIn("rot-ficticia", text)
+            self.assertNotIn("f1c71c1a", text)
 
     def test_unexpected_failure_keeps_training_constraints_working(self):
         server = self.server(BLOCK, sessions((2, "A")))

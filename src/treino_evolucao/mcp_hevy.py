@@ -39,6 +39,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .mcp_ids import UUID
+
 KEY_VAR = "TREINO_HEVY_WRITE_KEY"
 SNAPSHOT_DIR_VAR = "TREINO_HEVY_SNAPSHOT_DIR"
 SNAPSHOT_KEEP_VAR = "TREINO_HEVY_SNAPSHOT_KEEP"
@@ -70,17 +72,16 @@ TOOL_SCOPES = {LIST_TOOL: READ_SCOPE, GET_TOOL: READ_SCOPE, FIND_TOOL: READ_SCOP
 TOOLS = frozenset(TOOL_SCOPES)
 
 # Os seis pares do ADR 0014 §7. Um id de rotina do Hevy é um UUID.
-_UUID = r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
 ROUTES = (
     ("GET", re.compile(r"/v1/routines")),
-    ("GET", re.compile(rf"/v1/routines/{_UUID}")),
+    ("GET", re.compile(rf"/v1/routines/{UUID}")),
     ("GET", re.compile(r"/v1/routine_folders")),
     ("GET", re.compile(r"/v1/exercise_templates")),
     ("POST", re.compile(r"/v1/routines")),
-    ("PUT", re.compile(rf"/v1/routines/{_UUID}")),
+    ("PUT", re.compile(rf"/v1/routines/{UUID}")),
 )
 QUERY_KEYS = frozenset({"page", "pageSize"})
-ROUTINE_ID = re.compile(_UUID)
+ROUTINE_ID = re.compile(UUID)
 TEMPLATE_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 PROPOSAL_HASH = re.compile(f"[0-9a-f]{{{HASH_CHARS}}}")
 SNAPSHOT_ID = re.compile(r"[0-9a-f]{16}-[0-9]{8}T[0-9]{12}Z-[0-9a-f]{8}")

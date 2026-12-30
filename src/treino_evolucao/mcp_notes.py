@@ -19,7 +19,7 @@ from urllib.parse import unquote
 from .env import ROOT, load_env
 from .mcp_agent_notes import folder_name as agent_folder_name
 from .mcp_agent_notes import version_of
-from .mcp_cycle import strip_cycle_block
+from .mcp_ids import hide_ids
 
 DIR_VAR = "TREINO_NOTES_DIR"
 DEFAULT_DIR = ROOT / "examples" / "notes"
@@ -33,6 +33,9 @@ CYCLE_ONLY_AREAS = ("logs",)
 _HEADING = re.compile(r"\s{0,3}#{1,6}(\s|$)")
 # Título sublinhado: uma linha de texto, que não seja item de lista nem citação, sobre `===` ou `---`.
 _UNDERLINE = re.compile(r"\s{0,3}(=+|-{2,})\s*$")  # um `-` sozinho é item de lista vazio
+# No front matter: item de lista na coluna zero, e nome de propriedade, com ou sem aspas.
+_ITEM = re.compile(r"-(\s|$)")
+_PROPERTY_NAME = re.compile(r"""(["']?)\w[\w ./-]*\1""")
 _UNDERLINED = re.compile(r"\s{0,3}(?!([-*+]|\d{1,9}[.)])(\s|$)|>)\S")
 
 
@@ -268,7 +271,7 @@ def read_bytes(note, root=None):
 
 
 def _decode(data):
-    # utf-8-sig: um BOM antes do `---` esconderia o bloco e os ids sairiam na nota servida.
+    # utf-8-sig: um BOM antes do `---` esconderia o bloco do cálculo do ciclo.
     return data.decode("utf-8-sig")
 
 
@@ -300,26 +303,53 @@ def _body_start(lines):
     return (1, True) if end is None else (end + 1, False)
 
 
+def _header_has_text(lines):
+    """True quando o front matter tem uma linha que não é dele: talvez falte o `---` final.
+
+    Conta a linha com letra ou número que não é propriedade, comentário nem linha recuada, e o
+    item de lista que não vem logo abaixo da sua chave vazia ou de outro item. A última linha
+    antes do `---` também conta, embora em Markdown ela fosse um título.
+    """
+    list_open = False
+    for line in lines:
+        if line[:1] in (" ", "\t") and line.strip():
+            continue  # continua a chave ou o item de cima
+        name, colon, value = line.partition(":")
+        is_property = (colon and value[:1].strip() == ""
+                       and _PROPERTY_NAME.fullmatch(name.rstrip()))
+        is_item = list_open and _ITEM.match(line)
+        if not (is_property or is_item or line.startswith("#")) and any(
+                char.isalnum() for char in line):
+            return True
+        list_open = is_item or (is_property and value.strip()[:1] in ("", "#"))
+    return False
+
+
 def check_text(text):
     """True quando o texto pode estar incompleto; EmptyNoteError quando não há texto.
 
     Vazia é a nota sem nada ou só com front matter e títulos; `#tag` é texto. Com um front
     matter que nunca fecha, o arquivo pode ter sido cortado. Não dá para saber onde o bloco
     acabaria: tudo depois do `---` conta como texto, e quem lê recebe o aviso (ADR 0009).
+    O mesmo vale para a nota sem corpo com texto no meio do front matter: um `---` do corpo
+    pode ter fechado o bloco no lugar do que falta.
     """
     lines = text.splitlines()
     start, never_closes = _body_start(lines)
     if not any(char.isalnum() for index in range(start, len(lines))
                if not _is_title(lines, index) for char in lines[index]):
+        if not never_closes and start and _header_has_text(lines[1:start - 1]):
+            return True
         raise EmptyNoteError
     return never_closes
 
 
 def read_note(note, root=None, doubts=None):
-    """Texto servido: cabeçalho de atualização e versão, e a nota sem as chaves do bloco do ciclo.
+    """Texto servido: a linha de atualização e versão, e a nota inteira com os ids escondidos.
 
     Vale para toda nota, não só a do ciclo atual: um ciclo arquivado com o bloco
-    também não pode levar os ids das rotinas ao cliente (ADR 0010). A versão é o hash
+    também não pode levar os ids das rotinas ao cliente (ADR 0010). Só o corpo passa por
+    `hide_ids`: o endereço e a versão da primeira linha ficam como são. A versão é o hash
     curto dos bytes brutos, o `base_version` de `write_agent_note` (ADR 0013). Com
     a lista `doubts`, uma nota sem texto levanta EmptyNoteError, e a que pode estar cortada
     põe `incomplete` na lista; o texto servido é o mesmo.
@@ -330,4 +360,4 @@ def read_note(note, root=None, doubts=None):
         doubts.append("incomplete")
     header = (f"> Note `{note.relative}`, last updated {note.updated} (file modification time, "
               f"UTC), version `{version_of(data)}`.\n\n")
-    return header + strip_cycle_block(raw)
+    return header + hide_ids(raw)

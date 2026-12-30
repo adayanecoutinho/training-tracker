@@ -25,8 +25,8 @@ The current-cycle note says in prose which routine is next and which week of the
 | `rotina_<letter>` | Hevy routine id for each letter in the two lists, or a list of ids |
 
 3. **The computation.** A routine of `fila_alternada` advances the queue only when it is the due one. A repetition out of turn and the extras do not move it. Before the first one in the cycle, the due one is the first of the list. A week counts when it has every routine of `semana_conta_com`. `mesocycle_week` is 1 plus the counted weeks before the current one. In the current week, once it counts, the next extra is the first of `extras_na_semana` not done yet in the week, by label, not by the count of workouts: A, B, C gives D, and A, B, A also gives D. Otherwise, it is the due one. With every extra done, it is the due one and `current_week.complete` is true. A workout without a mapped id is counted in `unclassified_sessions`. "Today" is the São Paulo date.
-4. **Exposure.** A read-only tool `cycle_state`, and the same object inside `training_constraints`. Any failure of the computation, of the database or not, returns `status: unavailable` there, and the restrictions and the notes are still served. A missing block returns `not_configured`. An invalid one returns `invalid_block` with the key name, never the value.
-5. **The block never leaves.** When the front matter of the current-cycle note has anything that looks like a cycle key, valid or not, `read_note` removes the whole front matter before serving the note in the tool, the resource and the instructions. It fails closed: a malformed key is never served. The state returns letters only.
+4. **Exposure.** A read-only tool `cycle_state`, and the same object inside `training_constraints`. Any failure of the computation, of the database or not, returns `status: unavailable` there, and the restrictions and the notes are still served. A missing block returns `not_configured`. An invalid one returns `invalid_block` with the key name, never the value (since the revision of 2026-12-30, a key that is not known is given by its line number).
+5. **The block never leaves.** *Superseded by the revision of 2026-12-30: the note is served whole and only the ids are hidden.* When the front matter of the current-cycle note has anything that looks like a cycle key, valid or not, `read_note` removes the whole front matter before serving the note in the tool, the resource and the instructions. It fails closed: a malformed key is never served. The state returns letters only.
 6. **Precedence.** For the next routine and the mesocycle week, the state wins. The prose wins for everything else: phase, intent, swaps. Phase, RPE range and deload stay in the prose (`TODO(metodologia)`).
 
 Fictional example:
@@ -39,10 +39,10 @@ ciclo_semanas: 6
 fila_alternada: [A, B]
 extras_na_semana: [D, C]
 semana_conta_com: [A, B]
-rotina_A: rot-ficticia-a
-rotina_B: rot-ficticia-b
-rotina_C: rot-ficticia-c
-rotina_D: rot-ficticia-d
+rotina_A: f1c71c1a-0000-4000-8000-00000000000a
+rotina_B: f1c71c1a-0000-4000-8000-00000000000b
+rotina_C: f1c71c1a-0000-4000-8000-00000000000c
+rotina_D: f1c71c1a-0000-4000-8000-00000000000d
 ---
 ```
 
@@ -51,7 +51,7 @@ rotina_D: rot-ficticia-d
 - **Classify by workout title.** Rejected: the role would read free text. Every current-cycle workout has a `routine_id`.
 - **The `mesocycles` tables or a config file.** Rejected: the methodology stays in the note (0006), and the rules would have two sources.
 - **A JSON block or full YAML.** Rejected: Obsidian does not show JSON as properties, and YAML needs PyYAML.
-- **Serve the block with the note.** Rejected: the routine ids would reach every client and take up the instructions budget.
+- **Serve the block with the note.** Rejected: the routine ids would reach every client and take up the instructions budget. (Adopted by the revision of 2026-12-30, without the ids.)
 
 ## Consequences
 
@@ -61,6 +61,8 @@ rotina_D: rot-ficticia-d
 
 ## Revision 2026-12-09 (ADR 0011)
 
+*The first sentence is superseded by the revision of 2026-12-30.*
+
 The cycle block is stripped from every served note, not only the current-cycle one, because archived cycles are now served. A current-cycle copy under archive or inbox is not a current-cycle note and does not count as a second block ([0011](0011-serve-the-whole-training-vault.md)).
 
 ## Revision 2026-12-29 (ADR 0009)
@@ -69,3 +71,34 @@ The cycle block is stripped from every served note, not only the current-cycle o
 - When the state has no block to use and a current-cycle note, or a folder that may hold one, could not be read, the status is `unavailable`, not `not_configured`: a note that failed to load is not a note without a block.
 - When one current-cycle note has a valid block and another could not be read, `cycle_state` alone answers `ok` with the block it has, and does not say that a note is missing. `training_constraints` lists that note in `unavailable`.
 - A current-cycle note with only front matter and headings is listed in `unavailable` of `training_constraints` as `empty`, because it has no prose to follow. Its block is still used ([0009](0009-training-constraints-and-instructions.md)).
+
+## Revision 2026-12-30: hide the id, not the text
+
+**Problem.** To keep the ids in, the server removed the front matter, so it had to guess where the front matter ends. When it was cut or malformed, an id came out or text was lost. The worst case gave no warning: with the closing `---` missing, a valid block and another `---` further down, everything between them was gone, and it could be a restriction.
+
+**Decision.** It replaces decision 5 and the first sentence of the revision of 2026-12-09.
+
+1. **The whole text of every note is served, and each id becomes `[hidden id]`.** Nothing else is removed. It does not depend on lines, on the front matter or on the role of the note. The update line, with the address and the version, is not changed.
+2. **What counts as an id**, in any letter case:
+   - a UUID, the form the Hevy tools already require ([0014](0014-agent-sends-approved-routines-to-hevy.md));
+   - a UUID with another kind of dash in place of the hyphen, as an editor may write it;
+   - the same 32 characters with no hyphens, with no letter or number next to them;
+   - at the very end of the file only, the start of a UUID with its first two groups and the hyphen after them: an id cut by an unfinished copy.
+3. **One function**, `hide_ids` in `mcp_ids.py`, applied where the note is read for the client (`read_note`) and to the living plan on the dashboard, always before the text is clipped.
+4. **The error of an invalid block** names only the fixed keys and `rotina_<letter>`. Any other key is "unrecognized routine key on line N", because an id may be in the key itself.
+5. **The Hevy tools still return `routine_id`.** They need it to update a routine, and they have their own scope.
+
+**Why "Serve the block with the note" is no longer rejected.** Its first reason was the ids, and they no longer leave. The second was the instructions budget: the front matter is short, and the restrictions come first, so it can only push out text of the current-cycle note, which `training_constraints` returns whole. The client now sees the rules of the block, which `cycle_state` already returned, how many ids each routine has, and the other properties of the note. For the next routine and the week, the computed state still wins (decision 6).
+
+**Limits.**
+
+- A UUID that is not a routine id, or any code of 32 hexadecimal characters, such as the one in some page links, also becomes the mark. The rest of the line stays.
+- An id split by a space, a line break or an invisible character is not recognized.
+- At the end of the file, a piece shorter than two groups and a hyphen is shown. It does not identify the routine. So is a cut id written with no hyphens.
+- An id cut at the end of the file and followed by a line break, a space or a period is shown, almost whole. Text appended to a record that ends in a cut id also makes that id appear. This is true of the notes and of the dashboard.
+- Plain text with the form of the start of a UUID, such as `20261230-0915-1030`, becomes the mark when it is the end of the file.
+- A code in any other form is shown, even when a person can still tell the routine from it. An id written with `_` in place of the hyphens is shown in the text of the note. Only the error of an invalid block does not show it.
+- An id in a file name is shown in the address of the note.
+- If the agent deletes, translates or rewrites the mark in its plan instead of copying it, the id is lost with no refusal. The previous version stays in the history ([0013](0013-agent-writes-notes-in-its-own-folder.md)).
+
+**Alternatives.** Hide only the values of `rotina_` keys: it depends again on recognizing the key. Keep removing the front matter and always warn: a warning on every read is soon ignored. Compare with the ids of the parsed block: it depends on parsing the block, which is what fails. Stop hiding ids: simpler, but a client with only read access to the training data would get them.
