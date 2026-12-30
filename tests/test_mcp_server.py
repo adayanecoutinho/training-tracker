@@ -151,9 +151,10 @@ class McpServerTests(unittest.TestCase):
             instructions = mcp_server.build_server(connect=FakeConn).instructions
         self.assertIn(
             "use the computed cycle_state (also returned inside training_constraints). "
-            "When the status of cycle_state is not ok, the cycle could not be computed. In every "
-            "answer that names a routine or a week, or plans a session, say that first, and say "
-            "that the routine and the week are your own estimate, before you name them. "
+            "When the status of cycle_state is not ok, the next routine and the mesocycle week could "
+            "not be computed. Then, in every answer that gives one of them or plans a session, say "
+            "that first, and say that the next routine and the week you give are your own "
+            "estimate, before you name them. "
             "Precedence, highest first: ", instructions)
 
     def test_tool_descriptions_carry_data_facts(self):

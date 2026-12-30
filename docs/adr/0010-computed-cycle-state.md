@@ -95,7 +95,7 @@ The cycle block is stripped from every served note, not only the current-cycle o
 - A UUID that is not a routine id, or any code of 32 hexadecimal characters, such as the one in some page links, also becomes the mark. The rest of the line stays.
 - An id split by a space, a line break or an invisible character is not recognized.
 - At the end of the file, a piece shorter than two groups and a hyphen is shown. It does not identify the routine. So is a cut id written with no hyphens.
-- An id cut at the end of the file and followed by a line break, a space or a period is shown, almost whole. Text appended to a record that ends in a cut id also makes that id appear. This is true of the notes and of the dashboard. In some of these cases the previous version showed nothing, because it removed the whole front matter. The trade is deliberate: a piece of an id may appear, and no text disappears.
+- An id cut at the end of the file and followed by a line break, a space or a period is shown, almost whole. Text appended to a record that ends in a cut id also makes that id appear. This is true of the notes and of the dashboard. In some of these cases the previous version showed nothing, because it removed the lines of the cycle block. The trade is deliberate: a piece of an id may appear, and no text disappears.
 - Plain text with the form of the start of a UUID, such as `20261230-0915-1030` or the telephone number `55619999-1234-5678`, becomes the mark when it is the end of the file, with no warning.
 - A code in any other form is shown, even when a person can still tell the routine from it. An id written with `_` in place of the hyphens is shown in the text of the note. Only the error of an invalid block does not show it.
 - An id in a file name is shown in the address of the note.
@@ -107,7 +107,7 @@ The cycle block is stripped from every served note, not only the current-cycle o
 
 **Problem.** In a test conversation with the status `invalid_block`, the model worked out the routine and the week by itself, and said that it was an estimate only after naming them. When it then planned the session, it did not repeat that the computation had failed.
 
-**Decision.** Only the server instructions change. Right after the sentence that sends the model to `cycle_state`, they say that, when its status is not `ok`, the cycle could not be computed. In every answer that names a routine or a week, or plans a session, the model says that first, and says that the routine and the week are its own estimate, before naming them.
+**Decision.** Only the server instructions change. Right after the sentence that sends the model to `cycle_state`, they say that, when its status is not `ok`, the next routine and the mesocycle week could not be computed. In every answer that gives one of them or plans a session, the model says that first, and says that the next routine and the week it gives are its own estimate, before naming them. The rule covers only these two because only they come from the failed computation: a routine already done, or one read from Hevy, is a fact, and calling it an estimate would be false.
 
 **Why.** The estimate is still useful, so the model may give it. But a person who reads the routine first may act on it before reaching the warning, and an answer that plans a session may be read alone.
 
