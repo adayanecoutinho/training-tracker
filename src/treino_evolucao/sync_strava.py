@@ -1,9 +1,18 @@
-"""Cardio incremental, sem persistir mapas, coordenadas ou JSON bruto."""
+"""Cardio incremental, sem persistir mapas, coordenadas ou JSON bruto.
+
+Uma atividade que não dá para ler ou gravar é pulada e contada, e o sync sai com código 1.
+Falha geral (rede, token, banco, página da lista) para o sync, sem mover o marcador (ADR 0002).
+"""
+import math
+import sys
 import time
-from datetime import datetime
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+
+import psycopg
 
 from .db import connect
-from .strava_client import Client
+from .strava_client import Client, NotFound
 
 FIELDS = ('strava_id', 'start_time', 'local_date', 'name', 'sport_type', 'distance_m',
           'moving_time_s', 'elapsed_time_s', 'elevation_gain_m', 'avg_speed_mps',
@@ -13,6 +22,11 @@ SOURCE = ('id', 'start_date', 'start_date_local', 'name', 'sport_type', 'distanc
           'moving_time', 'elapsed_time', 'total_elevation_gain', 'average_speed',
           'max_speed', 'average_heartrate', 'max_heartrate', 'suffer_score',
           'calories', 'commute', 'trainer')
+NUMBERS = SOURCE[5:15]
+FLAGS = SOURCE[15:]
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+# O que ler um dado sem a forma esperada levanta. Só vale em volta de leitura pura, sem rede nem banco.
+BAD_SHAPE = (AttributeError, KeyError, OverflowError, TypeError, ValueError)
 
 # Cada sync relê esta folga antes do marcador: uma atividade pode ser enviada depois de outra
 # mais recente. O que chegar com atraso maior não entra (ADR 0002).
@@ -35,58 +49,147 @@ def is_hevy(activity):
             (activity.get('description') or '').startswith('Registrado com hevyapp.com'))
 
 
+class Skipped(Exception):
+    """Falha de uma atividade só. `kind` é um texto fixo, sem dado dela.
+
+    `stored`: já estava no banco? None quando não deu para saber.
+    """
+
+    def __init__(self, kind, stored):
+        super().__init__(kind)
+        self.kind, self.stored = kind, stored
+
+
+def read_start(activity):
+    """Início da atividade, em segundos inteiros."""
+    start = datetime.fromisoformat(activity['start_date'].replace('Z', '+00:00'))
+    if start.tzinfo is None:
+        raise ValueError('sem fuso')
+    return (start - EPOCH) // timedelta(seconds=1)
+
+
+def read_id(activity):
+    if type(activity['id']) is not int:
+        raise TypeError('id')
+    return activity['id']
+
+
+def read_values(activity):
+    """Valores na ordem de FIELDS. Campo opcional ausente vira None."""
+    values = {key: activity.get(key) for key in SOURCE}
+    read_id(activity)
+    read_start(activity)
+    values['start_date_local'] = date.fromisoformat(activity['start_date_local'][:10]).isoformat()
+    values['sport_type'] = activity.get('sport_type') or activity['type']
+    for key in ('sport_type', 'name'):
+        if values[key] is not None:
+            values[key].encode('utf-8')
+    for key in NUMBERS:
+        if values[key] is not None and (isinstance(values[key], bool) or not math.isfinite(values[key])):
+            raise TypeError(key)
+    for key in FLAGS:
+        if values[key] is not None and not isinstance(values[key], bool):
+            raise TypeError(key)
+    return list(values.values())
+
+
+def shaped(read, activity, stored):
+    try:
+        return read(activity)
+    except BAD_SHAPE:
+        raise Skipped('dado fora do formato', stored) from None
+
+
+def save(values, stored):
+    # A releitura vem do resumo da lista: campo ausente ali não apaga o valor gravado.
+    changes = ','.join(f'{f}=COALESCE(EXCLUDED.{f},cardio_sessions.{f})' for f in FIELDS[1:])
+    changes += ',synced_at=now()'
+    try:
+        with connect() as conn:
+            conn.execute(f"INSERT INTO cardio_sessions ({','.join(FIELDS)}) VALUES "
+                         f"({','.join(['%s'] * len(FIELDS))}) ON CONFLICT (strava_id) "
+                         f"DO UPDATE SET {changes}", values)
+    except (psycopg.DataError, psycopg.IntegrityError) as exc:
+        # Só o tipo: a mensagem do banco pode trazer o valor.
+        raise Skipped(f'recusada pelo banco, {type(exc).__name__}', stored) from None
+
+
+def sync_activity(client, activity):
+    """Grava uma atividade da lista: 'nova', 'atualizada' ou 'copia'. Levanta Skipped se só ela falhar."""
+    if shaped(is_hevy, activity, None):
+        return 'copia'
+    strava_id = shaped(read_id, activity, None)
+    with connect() as conn:
+        stored = conn.execute('SELECT 1 FROM cardio_sessions WHERE strava_id=%s',
+                              (strava_id,)).fetchone() is not None
+    if not stored:
+        shaped(read_start, activity, stored)
+        time.sleep(1)
+        try:
+            activity = client.get(f'/activities/{strava_id}')
+        except NotFound:
+            raise Skipped('detalhe com HTTP 404', stored) from None
+        if shaped(is_hevy, activity, stored):
+            return 'copia'
+    save(shaped(read_values, activity, stored), stored)
+    return 'atualizada' if stored else 'nova'
+
+
 def main(argv=None):
     client = Client()
-    imported = updated = ignored = 0
+    done, skipped = Counter(), Counter()
     with connect() as conn:
         row = conn.execute("SELECT value FROM sync_state WHERE key='strava_last_start'").fetchone()
-        cursor = row[0] if row else None
-    after = read_after(cursor, time.time())
-    latest = cursor
+    after = read_after(row[0] if row else None, time.time())
+    latest = None   # início da atividade mais recente da lista
+    limits = []     # até onde o marcador pode ir sem perder uma atividade nova que falhou
+    stuck = False   # falhou uma que não dá para situar na janela
     page = 1
     while True:
         params = dict(per_page=100, page=page)
         if after is not None:
             params['after'] = after
         activities = client.get('/athlete/activities', **params)
+        if not isinstance(activities, list):
+            raise RuntimeError('Resposta inesperada do Strava: a página de atividades não é uma lista.')
         if not activities:
             break
         for activity in activities:
-            stamp = activity['start_date']
-            if latest is None or stamp > latest:
-                latest = stamp
-            if is_hevy(activity):
-                ignored += 1
-                continue
-            with connect() as conn:
-                exists = conn.execute('SELECT 1 FROM cardio_sessions WHERE strava_id=%s',
-                                      (activity['id'],)).fetchone() is not None
-            if not exists:
-                time.sleep(1)
-                activity = client.get(f"/activities/{activity['id']}")
-                if is_hevy(activity):
-                    ignored += 1
+            try:
+                start = read_start(activity)
+            except BAD_SHAPE:
+                start = None
+            if start is not None:
+                latest = start if latest is None else max(latest, start)
+            try:
+                done[sync_activity(client, activity)] += 1
+            except Skipped as failure:
+                skipped[failure.kind] += 1
+                if failure.stored:
                     continue
-            values = [activity.get(k) for k in SOURCE]
-            values[2] = activity['start_date_local'][:10]
-            values[4] = activity.get('sport_type') or activity['type']
-            # A releitura vem do resumo da lista: campo ausente ali não apaga o valor gravado.
-            changes = ','.join(f'{f}=COALESCE(EXCLUDED.{f},cardio_sessions.{f})' for f in FIELDS[1:])
-            changes += ',synced_at=now()'
-            with connect() as conn:
-                conn.execute(f"INSERT INTO cardio_sessions ({','.join(FIELDS)}) VALUES "
-                             f"({','.join(['%s'] * len(FIELDS))}) ON CONFLICT (strava_id) "
-                             f"DO UPDATE SET {changes}", values)
-            imported += not exists
-            updated += exists
+                if failure.stored is None or start is None:
+                    stuck = True
+                else:
+                    limits.append(start + OVERLAP_SECONDS - 1)
         page += 1
-    # Só avançar o cursor após concluir todas as páginas; falhas são retomáveis por upsert.
+    # O marcador só anda depois de todas as páginas; uma falha geral é retomável por upsert.
     with connect() as conn:
-        if latest:
+        if latest is not None and not stuck:
+            marker = EPOCH + timedelta(seconds=min([latest, *limits]))
+            # Compara com o banco de agora: outro sync pode ter gravado um marcador mais novo.
+            # O formato é fixo (UTC, com Z), então a ordem do texto, byte a byte, é a do tempo.
             conn.execute("INSERT INTO sync_state(key,value) VALUES ('strava_last_start',%s) "
-                         "ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", (latest,))
+                         "ON CONFLICT(key) DO UPDATE SET value="
+                         'GREATEST(sync_state.value COLLATE "C",EXCLUDED.value COLLATE "C")',
+                         (marker.isoformat().replace('+00:00', 'Z'),))
         total = conn.execute('SELECT count(*) FROM cardio_sessions').fetchone()[0]
-    print(f'Importadas: {imported}; atualizadas: {updated}; ignoradas por serem cópias do Hevy: {ignored}; total no banco: {total}')
+    print(f"Importadas: {done['nova']}; atualizadas: {done['atualizada']}; ignoradas por serem "
+          f"cópias do Hevy: {done['copia']}; total no banco: {total}", flush=True)
+    if skipped:
+        kinds = '; '.join(f'{kind}: {count}' for kind, count in sorted(skipped.items()))
+        print(f'erro: atividades do Strava puladas: {skipped.total()} ({kinds})', file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == '__main__':

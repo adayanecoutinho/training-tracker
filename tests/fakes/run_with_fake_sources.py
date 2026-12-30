@@ -10,7 +10,10 @@ resumo das atividades) e `strava_details` (id -> atividade completa). Opcionais:
 catálogo. `during_catalogue`, {"url", "statement"}, roda um SQL enquanto o sync o consulta.
 Cada página pedida do catálogo vira uma linha em `<fontes.json>.catalogo`. A lista do Strava
 respeita `after`, `per_page` e `page`; `strava_page_size` encurta as páginas e
-`strava_fail_page` derruba uma delas. Todo pedido HTTP do processo passa por aqui.
+`strava_fail_page` derruba uma delas, com `strava_fail_status` (500) ou, se houver, com o corpo
+`strava_fail_body`. Atividade sem início legível sempre vem na lista. `strava_detail_status`
+(id -> código HTTP) derruba o detalhe, e `during_strava`, {"url", "statement"}, roda um SQL
+enquanto o sync lê a lista. Todo pedido HTTP do processo passa por aqui.
 Endereço, chave ou token fora do previsto derruba o comando; isso inclui a renovação do
 token do Strava.
 """
@@ -39,6 +42,14 @@ class CutResponse(Response):
         raise http.client.IncompleteRead(b"{", 100)
 
 
+def run_during(during):
+    if during:
+        import psycopg
+
+        with psycopg.connect(during["url"]) as conn:
+            conn.execute(during["statement"])
+
+
 def catalogue_page(sources, request, query, log):
     page, size = int(query["page"][0]), int(query["pageSize"][0])
     with log.open("a", encoding="utf-8") as file:
@@ -55,11 +66,7 @@ def catalogue_page(sources, request, query, log):
         raise TimeoutError("fictional")
     if kind == "cut":
         return CutResponse()
-    if during := sources.get("during_catalogue"):
-        import psycopg
-
-        with psycopg.connect(during["url"]) as conn:
-            conn.execute(during["statement"])
+    run_during(sources.get("during_catalogue"))
     if "hevy_templates_body" in sources:
         return Response(json.dumps(sources["hevy_templates_body"]).encode("utf-8"))
     body = json.dumps({"page": page, "page_count": max(1, -(-len(items) // size)),
@@ -70,11 +77,18 @@ def catalogue_page(sources, request, query, log):
 def strava_page(sources, request, query):
     """Página da lista. Suposição do sync: `after` filtra pela hora de início da atividade."""
     def start(activity):
-        return datetime.fromisoformat(activity["start_date"].replace("Z", "+00:00")).timestamp()
+        try:
+            return datetime.fromisoformat(activity["start_date"].replace("Z", "+00:00")).timestamp()
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return float("inf")
 
     page = int(query["page"][0])
     if page == sources.get("strava_fail_page"):
-        raise urllib.error.HTTPError(request.full_url, 500, "fictional", {}, None)
+        if "strava_fail_body" in sources:
+            return sources["strava_fail_body"]
+        raise urllib.error.HTTPError(request.full_url, sources.get("strava_fail_status", 500),
+                                     "fictional", {}, None)
+    run_during(sources.get("during_strava"))
     after = int(query.get("after", ["0"])[0])
     size = min(int(query["per_page"][0]), sources.get("strava_page_size", 200))
     found = sorted((item for item in sources["strava"] if start(item) > after), key=start)
@@ -98,7 +112,10 @@ def fake_urlopen(sources, log):
             if url.path.endswith("/athlete/activities"):
                 body = strava_page(sources, request, query)
             else:
-                body = sources["strava_details"][url.path.rsplit("/", 1)[1]]
+                strava_id = url.path.rsplit("/", 1)[1]
+                if status := sources.get("strava_detail_status", {}).get(strava_id):
+                    raise urllib.error.HTTPError(request.full_url, status, "fictional", {}, None)
+                body = sources["strava_details"][strava_id]
         else:
             raise AssertionError(f"pedido fora do previsto: {where}")
         return Response(json.dumps(body).encode("utf-8"))

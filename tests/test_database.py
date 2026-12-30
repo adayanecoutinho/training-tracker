@@ -1267,6 +1267,15 @@ class SyncMuscleTests(SyncRoleCase):
         self.assertEqual(len(self.hevy_sets("n10")), 3)
         self.assertEqual(self.query("SELECT strava_id FROM cardio_sessions ORDER BY 1"), [(9001,), (9002,)])
 
+    def test_scheduled_job_fails_when_a_strava_activity_is_skipped(self):
+        bad = self.activity(9001, self.day(15), "Nome novo", distance="")
+        good = self.activity(9002, self.day(2), "Corrida ficticia")
+        result = self.sync(self.event("n11", "T1"), job=True, check=False, strava=[bad, good])
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.hevy_sets("n11")), 3)
+        self.assertEqual(self.query("SELECT strava_id, name FROM cardio_sessions ORDER BY 1"),
+                         [(9001, "Nome antigo"), (9002, "Corrida ficticia")])
+
     def test_malformed_items_are_skipped_and_the_good_ones_fill(self):
         bad = {"SEM_ID": {"id": None}, "ID_OBJETO": {"id": {"x": 1}},
                "MUSCULO_OBJETO": {"primary_muscle_group": {"x": 1}},
@@ -1478,6 +1487,132 @@ class StravaLateUploadTests(SyncRoleCase):
         self.sync(*runs, details=runs[2:])
         self.assertEqual(self.ids(), [5, 6, 8, 9001])
         self.assertEqual(self.marker(), runs[2]["start_date"])
+
+    def set_marker(self, value):
+        self.query("UPDATE sync_state SET value = %s WHERE key = 'strava_last_start' RETURNING key", (value,))
+
+    def assert_skipped(self, result, *kinds):
+        """Código 1, o resumo de sempre e uma linha só no stderr, com contagem e tipos."""
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Importadas: ", result.stdout)
+        self.assertEqual(result.stderr.strip(), f"erro: atividades do Strava puladas: {len(kinds)} "
+                         f"({'; '.join(f'{kind}: 1' for kind in kinds)})")
+
+    def test_unreadable_stored_activity_stays_as_it_was_and_the_new_one_enters(self):
+        shape, refused = "dado fora do formato", "recusada pelo banco, "
+        cases = (({"distance": ""}, shape), ({"distance": {"km": 5}}, shape), ({"distance": True}, shape),
+                 ({"commute": "sim"}, shape), ({"start_date_local": "ontem"}, shape),
+                 ({"sport_type": None}, shape), ({"name": "\ud800"}, shape), ({"start_date": None}, shape),
+                 ({"moving_time": 10 ** 12}, refused + "NumericValueOutOfRange"),
+                 ({"name": "Nome\0secreto"}, refused + "DataError"))
+        stored = "SELECT to_jsonb(c) FROM cardio_sessions c WHERE strava_id = 9001"
+        before = self.query(stored)
+        for number, (bad, kind) in enumerate(cases):
+            with self.subTest(bad):
+                old = {**self.activity(9001, self.day(15), "Nome secreto"), **bad}
+                new = self.activity(20 + number, self.day(1), "Corrida",
+                                    start_date=f"{self.day(1)}T10:00:{number:02}Z")
+                result = self.sync(old, new, details=[new], check=False)
+                self.assert_skipped(result, kind)
+                self.assertIn("Importadas: 1; atualizadas: 0", result.stdout)
+                self.assertEqual(self.query(stored), before)
+                self.assertIn(new["id"], self.ids())
+                self.assertEqual(self.marker(), new["start_date"])
+
+    def test_missing_detail_of_a_hevy_copy_holds_the_marker(self):
+        self.set_marker(f"{self.day(60)}T10:00:00Z")
+        # Só a descrição, que não vem na lista, diria que é uma cópia do Hevy.
+        copy = self.activity(40, self.day(50), "Copia do Hevy", sport="Workout")
+        new = self.activity(41, self.day(1), "Corrida")
+        for new_details in ([new], []):
+            result = self.sync(copy, new, details=new_details, strava_detail_status={"40": 404}, check=False)
+            self.assert_skipped(result, "detalhe com HTTP 404")
+            self.assertEqual(self.ids(), [41, 9001])
+            self.assertEqual(self.marker(), f"{self.day(20)}T09:59:59Z")
+
+    def test_new_activity_that_failed_enters_when_it_is_fixed(self):
+        self.set_marker(f"{self.day(60)}T10:00:00Z")
+        run = self.activity(42, self.day(50), "Corrida")
+        bad = {**run, "distance": ""}
+        newer = [self.activity(43, self.day(10), "Corrida"), self.activity(44, self.day(9), "Corrida")]
+        self.assert_skipped(self.sync(run, details=[bad], check=False), "dado fora do formato")
+        self.assertEqual(self.marker(), run["start_date"])
+        for _ in range(3):
+            self.assert_skipped(self.sync(run, *newer, details=[bad, *newer], check=False),
+                                "dado fora do formato")
+            self.assertEqual(self.ids(), [43, 44, 9001])
+            self.assertEqual(self.marker(), f"{self.day(20)}T09:59:59Z")
+        fixed = self.sync(run, *newer, details=[run])
+        self.assertEqual((fixed.returncode, fixed.stderr), (0, ""))
+        self.assertEqual(self.ids(), [42, 43, 44, 9001])
+        self.assertEqual(self.marker(), newer[1]["start_date"])
+
+    def test_activity_that_cannot_be_placed_in_time_stops_the_marker(self):
+        before = self.marker()
+        run = self.activity(50, self.day(1), "Corrida")
+        without_start = {key: value for key, value in run.items() if key != "start_date"}
+        without_id = {key: value for key, value in run.items() if key != "id"}
+        cases = (without_start, {**run, "start_date": None}, {**run, "start_date": "ontem"},
+                 {**run, "start_date": f"{self.day(1)}T10:00:00"}, without_id, {**run, "id": "50"}, None)
+        for number, bad in enumerate(cases):
+            with self.subTest(bad):
+                new = self.activity(60 + number, self.day(1), "Corrida")
+                self.assert_skipped(self.sync(bad, new, details=[run, new], check=False),
+                                    "dado fora do formato")
+                self.assertIn(new["id"], self.ids())
+                self.assertNotIn(50, self.ids())
+                self.assertEqual(self.marker(), before)
+
+    def test_first_sync_with_a_failure(self):
+        self.query("DELETE FROM sync_state WHERE key = 'strava_last_start' RETURNING key")
+        old, new = self.activity(70, self.day(50), "Corrida"), self.activity(71, self.day(1), "Corrida")
+        self.sync({**old, "start_date": None}, new, details=[new], check=False)
+        self.assertEqual(self.query("SELECT value FROM sync_state WHERE key = 'strava_last_start'"), [])
+        self.assertEqual(self.ids(), [71, 9001])
+        self.sync(old, new, strava_detail_status={"70": 404}, check=False)
+        self.assertEqual(self.marker(), f"{self.day(20)}T09:59:59Z")
+
+    def test_general_failure_stops_the_sync_and_keeps_the_marker(self):
+        before = self.marker()
+        runs = [self.activity(80, self.day(1), "Corrida"),
+                self.activity(81, self.day(1), "Corrida", start_date=f"{self.day(1)}T11:00:00Z")]
+        for status in (401, 403, 500):
+            with self.subTest("detalhe", status=status):
+                result = self.sync(*runs, details=runs, strava_detail_status={"80": status}, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"HTTP {status}", result.stderr)
+                self.assertNotIn("puladas", result.stderr)
+                self.assertEqual(self.ids(), [9001])
+                self.assertEqual(self.marker(), before)
+        for name, options, message in (
+                *((str(status), {"strava_fail_status": status}, f"HTTP {status}") for status in (401, 404, 500)),
+                *((json.dumps(body), {"strava_fail_body": body}, "não é uma lista")
+                  for body in ({"message": "fictional"}, {}, None))):
+            with self.subTest("lista", case=name):
+                result = self.sync(*runs, details=runs, strava_page_size=1, strava_fail_page=2,
+                                   check=False, **options)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.ids(), [80, 9001])
+                self.assertEqual(self.marker(), before)
+
+    def test_missing_database_permission_is_a_general_failure(self):
+        before = self.marker()
+        with self.psycopg.connect(self.admin_url) as conn:
+            conn.execute("REVOKE INSERT ON cardio_sessions FROM treino_sync")
+        run = self.activity(82, self.day(1), "Corrida")
+        result = self.sync(run, details=[run], check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("InsufficientPrivilege", result.stderr)
+        self.assertEqual(self.marker(), before)
+
+    def test_older_sync_that_ends_later_does_not_move_the_marker_back(self):
+        newer = f"{self.day(0)}T00:00:00Z"
+        run = self.activity(83, self.day(1), "Corrida")
+        self.sync(run, details=[run], during_strava={"url": self.admin_url, "statement":
+                  f"UPDATE sync_state SET value = '{newer}' WHERE key = 'strava_last_start'"})
+        self.assertEqual(self.ids(), [83, 9001])
+        self.assertEqual(self.marker(), newer)
 
 
 # Papel é do servidor inteiro: apagar o banco de teste não apaga o papel que as migrations

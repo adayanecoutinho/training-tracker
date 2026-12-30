@@ -212,7 +212,7 @@ flowchart TB
 Left out: the map of Hevy exercise templates, the sync cursors and the tables that are still little used (body measurements, daily check-ins and training blocks).
 
 1. **Hevy.** `dump.py` saves the full history to `data/raw/*.json`. `import_hevy.py` loads it in one transaction. Afterwards, `sync.py` reads `/v1/workouts/events` from the cursor in `sync_state` (`hevy_events_since`), applies `updated` events as upserts and `deleted` events as soft deletes (`deleted_at`), oldest first. Then, only if a used exercise with a Hevy template has no primary muscle, it reads the Hevy catalogue and fills what is empty; a catalogue failure is a warning, and the next sync tries again ([ADR 0002](docs/adr/0002-idempotent-incremental-sync.md)).
-2. **Strava.** `sync_strava.py` pages activities from 30 days before the last stored start time, so a late upload still enters ([ADR 0002](docs/adr/0002-idempotent-incremental-sync.md)), skips strength sessions, because Hevy is their source, stores only summary fields (no maps, coordinates or location) and advances `strava_last_start` only after all pages succeed.
+2. **Strava.** `sync_strava.py` pages activities from 30 days before the last stored start time, so a late upload still enters ([ADR 0002](docs/adr/0002-idempotent-incremental-sync.md)), skips strength sessions, because Hevy is their source, stores only summary fields (no maps, coordinates or location) and advances `strava_last_start` only after all pages succeed. An activity that cannot be read or saved is skipped: the others enter, the sync exits with code 1, and the cursor never leaves a new one behind.
 3. **Obsidian.** `import_obsidian.py` parses the markdown log tables. On a date that already has a Hevy workout it only fills missing RIR and notes on matching sets; otherwise it creates an `obsidian` workout with a deterministic id.
 4. **Catalogue.** `apply_aliases.py` applies the reviewed CSV and merges exercises that share a canonical name, re-pointing their sets.
 5. **Analytics.** Views compute effective sets (everything except warm-ups), tonnage, average RPE, weekly volume per muscle (primary 1, each distinct secondary 0.5), best set by Epley e1RM and weekly cardio. Soft-deleted workouts are excluded.
@@ -226,7 +226,7 @@ Left out: the map of Hevy exercise templates, the sync cursors and the tables th
 - **Removed positions are pruned.** After an upsert, set positions that no longer exist in the source are deleted; unchanged sets keep their ids.
 - **Cross-source merge, not copy.** A log row for a day that Hevy already has never creates a second workout; it only enriches the Hevy sets, and never overwrites Hevy loads or reps.
 - **Strength sessions in Strava are skipped**, by activity type or by the text Hevy adds to its copies, so one never counts twice as cardio. This also skips a strength session that exists only in Strava.
-- **Cursors move last.** The Hevy cursor is the timestamp taken before downloading events, written in the same transaction as the changes; the Strava cursor moves only after all pages are processed. A crash means re-reading, never skipping.
+- **Cursors move last.** The Hevy cursor is the timestamp taken before downloading events, written in the same transaction as the changes; the Strava cursor moves only after all pages are processed, never goes back, and is held by a new activity that failed. A crash means re-reading, never skipping.
 
 ## Verification
 

@@ -75,6 +75,10 @@ def rate_wait(headers, limited=False):
     return wait
 
 
+class NotFound(RuntimeError):
+    """HTTP 404: o endereço pedido não existe. Quem chama decide se isso para o sync."""
+
+
 class Client:
     def __init__(self):
         self.ready_at = 0
@@ -100,4 +104,5 @@ class Client:
                 if exc.code == 429:
                     self.ready_at = time.time() + rate_wait(exc.headers, limited=True)
                     continue
-                raise RuntimeError(f'Falha na consulta Strava (HTTP {exc.code}).') from None
+                kind = NotFound if exc.code == 404 else RuntimeError
+                raise kind(f'Falha na consulta Strava (HTTP {exc.code}).') from None
