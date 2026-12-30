@@ -90,16 +90,17 @@ class VaultNotesTests(unittest.TestCase):
         self.assertIn(f"last updated {note.updated}", text.splitlines()[0])
         self.assertIn("# Current cycle (fictional)", text)
 
-    def test_cycle_block_is_stripped_from_any_note(self):
+    def test_routine_ids_are_hidden_in_any_note(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "98-Arquivo").mkdir()
             path = root / "98-Arquivo" / "ciclo antigo.md"
-            path.write_text("---\nciclo_inicio: 2025-01-06\nrotina_A: id-ficticio-a\n---\n# Ciclo antigo\n",
-                            encoding="utf-8")
+            path.write_text("---\nciclo_inicio: 2025-01-06\nrotina_A: f1c71c1a-0000-4000-8000-00000000000a\n---\n# Ciclo antigo\n",
+                            encoding="utf-8", newline="")
             text = mcp_notes.read_note(mcp_notes.Note("98-Arquivo/ciclo antigo.md", path), root=root)
-            self.assertNotIn("id-ficticio-a", text)
-            self.assertIn("# Ciclo antigo", text)
+            self.assertNotIn("f1c71c1a", text)
+            self.assertTrue(text.endswith("\n\n---\nciclo_inicio: 2025-01-06\nrotina_A: [hidden id]\n---\n"
+                                          "# Ciclo antigo\n"))
 
     def test_area_comes_from_the_first_matching_folder(self):
         cases = {

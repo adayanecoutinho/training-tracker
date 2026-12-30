@@ -38,6 +38,7 @@ from . import mcp_data
 from .env import ROOT, load_env
 from . import mcp_agent_notes, mcp_cycle
 from .mcp_cycle import today_sao_paulo
+from .mcp_ids import hide_ids
 
 URL_VAR = "TREINO_PAINEL_DATABASE_URL"
 DEFAULT_OUT = ROOT / "data" / "painel"
@@ -311,7 +312,7 @@ def load_plan(path=None):
         stamp = note.stat().st_mtime
         if len(data) > PLAN_MAX_BYTES:
             return {"status": "unavailable"}
-        text = data.decode("utf-8")
+        text = hide_ids(data.decode("utf-8"))  # antes de separar a seção e de cortar
     except (OSError, UnicodeDecodeError, ValueError):
         return {"status": "unavailable"}
     section = plan_section(text.replace("\r\n", "\n").replace("\r", "\n"))

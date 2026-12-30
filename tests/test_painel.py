@@ -109,19 +109,19 @@ ciclo_semanas: 6
 fila_alternada: [A, B]
 extras_na_semana: [C, D]
 semana_conta_com: [A, B]
-rotina_A: rotina-ficticia-a
-rotina_B: [rotina-ficticia-b1, rotina-ficticia-b2]
-rotina_C: rotina-ficticia-c
-rotina_D: rotina-ficticia-d
+rotina_A: f1c71c1a-0000-4000-8000-00000000000a
+rotina_B: [f1c71c1a-0000-4000-8000-0000000000b1, f1c71c1a-0000-4000-8000-0000000000b2]
+rotina_C: f1c71c1a-0000-4000-8000-00000000000c
+rotina_D: f1c71c1a-0000-4000-8000-00000000000d
 ---
 # Ciclo fictício
 """
 CYCLE_SESSIONS = [
-    (date(2026, 3, 2), 1, "rotina-ficticia-a"), (date(2026, 3, 3), 1, "rotina-ficticia-b1"),
-    (date(2026, 3, 10), 1, "rotina-ficticia-a"),
-    (date(2026, 3, 16), 1, "rotina-ficticia-b2"), (date(2026, 3, 18), 1, "rotina-ficticia-a"),
-    (date(2026, 3, 19), 1, "rotina-ficticia-c"),
-    (date(2026, 3, 24), 1, "rotina-desconhecida"), (date(2026, 3, 26), 1, "rotina-ficticia-a"),
+    (date(2026, 3, 2), 1, "f1c71c1a-0000-4000-8000-00000000000a"), (date(2026, 3, 3), 1, "f1c71c1a-0000-4000-8000-0000000000b1"),
+    (date(2026, 3, 10), 1, "f1c71c1a-0000-4000-8000-00000000000a"),
+    (date(2026, 3, 16), 1, "f1c71c1a-0000-4000-8000-0000000000b2"), (date(2026, 3, 18), 1, "f1c71c1a-0000-4000-8000-00000000000a"),
+    (date(2026, 3, 19), 1, "f1c71c1a-0000-4000-8000-00000000000c"),
+    (date(2026, 3, 24), 1, "f1c71c1a-0000-4000-8000-0000000000ff"), (date(2026, 3, 26), 1, "f1c71c1a-0000-4000-8000-00000000000a"),
 ]
 
 
@@ -472,16 +472,16 @@ class CycleTests(unittest.TestCase):
                 for row in calendar(page).split("<tr")[2:]}, page
 
     def test_a_and_b_with_a_session_outside_the_block_is_yes(self):
-        routines = [(date(2026, 3, 9), 1, "rotina-ficticia-a"),
-                    (date(2026, 3, 10), 1, "rotina-desconhecida"),
-                    (date(2026, 3, 11), 1, "rotina-ficticia-b1")]
+        routines = [(date(2026, 3, 9), 1, "f1c71c1a-0000-4000-8000-00000000000a"),
+                    (date(2026, 3, 10), 1, "f1c71c1a-0000-4000-8000-0000000000ff"),
+                    (date(2026, 3, 11), 1, "f1c71c1a-0000-4000-8000-0000000000b1")]
         rows, page = self.verdicts(routines)
         self.assertIn('<td class="v"><span aria-hidden="true">sim</span>', rows["09/03"])
         self.assertIn("<strong>1 de 4</strong> semanas do ciclo com A + B", page)
 
     def test_only_a_with_a_session_outside_the_block_has_no_verdict(self):
-        routines = [(date(2026, 3, 9), 1, "rotina-ficticia-a"),
-                    (date(2026, 3, 10), 1, "rotina-desconhecida")]
+        routines = [(date(2026, 3, 9), 1, "f1c71c1a-0000-4000-8000-00000000000a"),
+                    (date(2026, 3, 10), 1, "f1c71c1a-0000-4000-8000-0000000000ff")]
         rows, _ = self.verdicts(routines)
         self.assertIn('<td class="v"><span class="sr">sem conta do ciclo</span></td>',
                       rows["09/03"])
@@ -916,6 +916,27 @@ class LivingPlanTests(unittest.TestCase):
         self.assertEqual(len(plan["text"].splitlines()), painel.PLAN_MAX_LINES)
         self.assertTrue(plan["text"].endswith("…"))
         self.assertNotIn("item fictício 59", plan["text"])
+
+    def test_ids_are_hidden_before_the_text_is_clipped(self):
+        routine_id = "f1c71c1a-0b2d-4e5f-8a9b-0123456789ab"
+        start = "## Proposta para o próximo treino\n"
+        for name, value in {"hífens": routine_id, "maiúsculas": routine_id.upper(),
+                            "sem hífens": routine_id.replace("-", ""),
+                            "outro traço": routine_id.replace("-", "\u2013")}.items():
+            with self.subTest(name):
+                plan = painel.load_plan(self.note(f"---\nx: {value}\n---\n{start}Ficha B: {value}.\n"))
+                self.assertEqual(plan["text"], "Ficha B: [hidden id].")
+                self.assertIn("Ficha B: [hidden id].", self.section(plan))
+        with self.subTest("cortado no fim do arquivo"):
+            plan = painel.load_plan(self.note(f"{start}Ficha B: {routine_id[:20]}"))
+            self.assertEqual(plan["text"], "Ficha B: [hidden id]")
+        for size in range(len(routine_id) + 1):  # o corte cai em cada caractere do id
+            with self.subTest("em cima do corte", size=size):
+                pad = "x" * (painel.PLAN_MAX_CHARS - size)
+                plan = painel.load_plan(self.note(f"{start}{pad}{routine_id} resto {'y ' * 50}"))
+                shown = plan["text"].removesuffix("…")
+                self.assertTrue(f"{pad}[hidden id] resto {'y ' * 50}".startswith(shown), shown[-40:])
+                self.assertGreaterEqual(len(shown), len(pad) + size - 1)  # menos o espaço final
 
     def test_variable_and_file_missing(self):
         with patch.dict(os.environ, {painel.PLAN_NOTE_VAR: ""}), patch.object(painel, "load_env"):

@@ -25,8 +25,8 @@ REASONS = {
     "too_large": "too_large: larger than the size limit for a note",
     "not_utf8": "not_utf8: the text is not UTF-8",
     "empty": "empty: no text besides front matter and headings",
-    "incomplete": "incomplete: the front matter never closes, so the file may be cut; the text "
-                  "that was read is served",
+    "incomplete": "incomplete: the front matter never closes, or has text where only properties "
+                  "belong, so the file may be cut; the text that was read is served",
     "not_found": "not_found: it was listed but was gone when it was read",
     "outside_vault": "outside_vault: a link to a place that is not served",
     "bad_name": "bad_name: the file name is not UTF-8, so the note cannot be served",

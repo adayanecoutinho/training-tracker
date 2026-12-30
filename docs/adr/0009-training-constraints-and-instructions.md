@@ -130,7 +130,11 @@ starting.
    note goes into `unavailable` as `incomplete`, and the result starts with the
    `warning`. The text that was read is still served, because a warning must not hide a
    restriction: such a note alone in the vault is a success with a warning, not an error.
-   With no text after the `---`, it is `empty`. An indented `---` is part of a value and
+   With no text after the `---`, it is `empty`. A front matter that closes with no text
+   below it, but has text among its properties, gets the same treatment: the closing `---`
+   may be one from the body. Text there is a line that is not a property, a comment, blank or
+   indented, or a list item that is not right below its key or another item. With only
+   properties and headings, the note is still `empty`. An indented `---` is part of a value and
    does not close the front matter. An incomplete note counts as read in item 7, but not as
    opened: a cut file suggests a transfer in progress. The computed cycle state does not
    change ([0010](0010-computed-cycle-state.md)).
@@ -203,8 +207,12 @@ a cut note could still count as read whole, with no warning.
 - Two kinds of note without restrictions still count as read: a title of two or more
   lines above the underline, and a note with only an HTML comment.
 - Some notes with text count as empty, which is an error or a warning and never a silent
-  loss: text between a forgotten `---` and a later `---`, and a single line of text right
-  above a `---`, with no blank line between them.
+  loss: a single line of text right above a `---`, with no blank line between them, and
+  text between a forgotten `---` and a later `---` when every line looks like a property
+  (`Max RPE: 8`), is indented, or is a list right below a key with no value.
+- Text between a forgotten `---` and a later `---`, with more text below, is served with no
+  warning: the note looks whole, and nothing is removed from it
+  ([0010](0010-computed-cycle-state.md), revision of 2026-12-30).
 - A transfer that stops for more than 2 minutes between the copy of the new
   version and the removal of the old one: a false warning until the restart.
 - A restriction in a note without a restriction name is still not recognized. The

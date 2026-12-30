@@ -105,6 +105,21 @@ class PathRulesTests(Case):
         self.assertFalse((self.root / PLAN).exists())
 
 
+class HiddenIdMarkTests(Case):
+    """A marca de um id escondido não vira conteúdo, em qualquer plataforma (ADR 0013)."""
+
+    def test_mark_is_refused_with_a_fixed_text_and_nothing_is_created(self):
+        for fn, args in ((self.folder.write, (PLAN, f"# {SECRET_TEXT}\nFicha A: [hidden id]\n", "")),
+                         (self.folder.write, (RECORD, "[hidden id]", "")),
+                         (self.folder.append, (RECORD, f"- {SECRET_TEXT} [hidden id]\n"))):
+            with self.subTest(fn.__name__, path=args[0]):
+                error = self.assertCode("hidden_id_refused", fn, *args)
+                self.assertNotIn(SECRET_TEXT, str(error))
+                for phrase in ("read from the Hevy routines", "tell the owner that the id will leave"):
+                    self.assertIn(phrase, str(error))
+        self.assertEqual(list((self.root / "Agente").iterdir()), [])
+
+
 class ContentTests(unittest.TestCase):
     def assertRefused(self, code, text):
         with self.assertRaises(AgentNoteError) as caught:
@@ -116,7 +131,7 @@ class ContentTests(unittest.TestCase):
 
     def test_cycle_block_keys_are_refused(self):
         for text in ("---\nciclo_inicio: 2026-01-05\n---\n# Plano\n",
-                     "\ufeff---\nrotina_A: id-ficticio\n---\n",
+                     "\ufeff---\nrotina_A: f1c71c1a-0000-4000-8000-00000000000a\n---\n",
                      "---\ntags: [x]\n  - rotina-b: y\n# sem fim do front matter\n",
                      '---\n"ciclo_semanas": 6\n---\n'):
             self.assertRefused("cycle_block_refused", text)
@@ -130,7 +145,7 @@ class ContentTests(unittest.TestCase):
                      "---\na: 1\n...\n---\n", "---\na: 1\n---\n---\nb: 2\n---\n",
                      "---\n? chave\n: valor\n---\n", "--- \na: 1\n---\n",
                      "---\na: 1\n# sem fim\n",
-                     "---\nlista:\n  - meta: {rotina_a: id-ficticio}\n---\n",
+                     "---\nlista:\n  - meta: {rotina_a: f1c71c1a-0000-4000-8000-00000000000a}\n---\n",
                      "---\nlista:\n  - nome: x\n---\n", "---\nlista:\n  - aninhado:\n---\n"):
             self.assertRefused("front_matter_refused", text)
         for text in ("# Sem front matter\n", "---\ntags: [plano, agente]\n---\n# Plano\n",
@@ -143,6 +158,37 @@ class ContentTests(unittest.TestCase):
 
 @unittest.skipUnless(LINUX, LINUX_ONLY)
 class LinuxWriteTests(Case):
+    def files(self):
+        return {path.relative_to(self.root).as_posix(): path.read_bytes()
+                for path in (self.root / "Agente").rglob("*") if path.is_file()}
+
+    def test_rewriting_the_plan_with_the_mark_changes_nothing(self):
+        routine_id = "f1c71c1a-0000-4000-8000-00000000000a"
+        _, _, first, _ = self.folder.write(PLAN, "# Plano ficticio v1\n", "")
+        _, _, version, _ = self.folder.write(PLAN, f"# Plano ficticio v2\nFicha A: {routine_id}\n", first)
+        served = mcp_notes.read_note(mcp_notes.Note(PLAN, self.root / PLAN),
+                                     self.root).split("\n\n", 1)[1]
+        self.assertEqual(served, "# Plano ficticio v2\nFicha A: [hidden id]\n")
+        before = self.files()
+        self.assertCode("hidden_id_refused", self.folder.write, PLAN,
+                        served.replace("v2", "v3"), version)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(version_of((self.root / PLAN).read_bytes()), version)
+        # Com o id de volta, ou sem a marca, a escrita segue.
+        _, code, version, _ = self.folder.write(PLAN, f"# v3\nFicha A: {routine_id}\n", version)
+        self.assertEqual(code, "replaced")
+        self.assertEqual(self.folder.write(PLAN, "# v4\n", version)[1], "replaced")
+
+    def test_append_checks_only_the_new_text(self):
+        path = self.root / RECORD
+        path.parent.mkdir()
+        path.write_bytes(b"- antigo: [hidden id]\n")
+        before = self.files()
+        self.assertCode("hidden_id_refused", self.folder.append, RECORD, "- novo: [hidden id]")
+        self.assertEqual(path.read_bytes(), before[RECORD])
+        self.assertEqual(self.folder.append(RECORD, "- Sessao ficticia.")[1], "appended")
+        self.assertEqual(path.read_bytes(), b"- antigo: [hidden id]\n- Sessao ficticia.\n")
+
     def test_create_replace_and_history(self):
         category, code, first, size = self.folder.write(PLAN, "# Plano ficticio v1\n", "")
         self.assertEqual((category, code), ("plan", "created"))
@@ -633,6 +679,23 @@ class HttpWriteTests(HttpCase):
             self.assertIn("jti='jti-", line)
             for secret in (SECRET_TEXT, SECRET_NAME, "Plano do ciclo", "Registros", "rules/"):
                 self.assertNotIn(secret, line)
+
+    def test_mark_of_a_hidden_id_is_refused_by_both_tools(self):
+        with self.assertLogs("treino_evolucao.agent_notes", level=logging.INFO) as logs:
+            responses = [
+                self.call_tool("write_agent_note",
+                               {"path": PLAN, "content": f"{SECRET_TEXT} [hidden id]"}),
+                self.call_tool("append_agent_note",
+                               {"path": RECORD, "text": f"{SECRET_TEXT} [hidden id]"})]
+        for response, line in zip(responses, logs.output, strict=True):
+            result = response.json()["result"]
+            self.assertTrue(result["isError"])
+            self.assertTrue(result["content"][0]["text"]
+                            .endswith(mcp_agent_notes.MESSAGES["hidden_id_refused"]))
+            self.assertIn("result=hidden_id_refused", line)
+            self.assertNotIn(SECRET_TEXT, response.text + line)
+        self.assertFalse((self.root / PLAN).exists())
+        self.assertFalse((self.root / RECORD).exists())
 
     def test_a_new_note_becomes_a_resource(self):
         self.call_tool("append_agent_note", {"path": RECORD, "text": "- fictional entry"})
