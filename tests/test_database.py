@@ -1509,6 +1509,7 @@ class StravaLateUploadTests(SyncRoleCase):
     def test_unreadable_stored_activity_stays_as_it_was_and_the_new_one_enters(self):
         shape, refused = "dado fora do formato", "recusada pelo banco, "
         cases = (({"distance": ""}, shape), ({"distance": {"km": 5}}, shape), ({"distance": True}, shape),
+                 ({"distance": float("inf")}, shape),
                  ({"commute": "sim"}, shape), ({"start_date_local": "ontem"}, shape),
                  ({"sport_type": None}, shape), ({"name": "\ud800"}, shape), ({"start_date": None}, shape),
                  ({"moving_time": 10 ** 12}, refused + "NumericValueOutOfRange"),
@@ -1596,11 +1597,12 @@ class StravaLateUploadTests(SyncRoleCase):
         before = self.marker()
         runs = [self.activity(80, self.day(1), "Corrida"),
                 self.activity(81, self.day(1), "Corrida", start_date=f"{self.day(1)}T11:00:00Z")]
-        for status in (401, 403, 500):
+        for status, message in ((401, "HTTP 401"), (403, "HTTP 403"), (500, "HTTP 500"),
+                                ("timeout", "TimeoutError"), ("json", "JSONDecodeError")):
             with self.subTest("detalhe", status=status):
                 result = self.sync(*runs, details=runs, strava_detail_status={"80": status}, check=False)
                 self.assertEqual(result.returncode, 1)
-                self.assertIn(f"HTTP {status}", result.stderr)
+                self.assertIn(message, result.stderr)
                 self.assertNotIn("que não entraram", result.stderr)
                 self.assertEqual(self.ids(), [9001])
                 self.assertEqual(self.marker(), before)
@@ -1624,6 +1626,23 @@ class StravaLateUploadTests(SyncRoleCase):
         result = self.sync(run, details=[run], check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("InsufficientPrivilege", result.stderr)
+        self.assertEqual(self.marker(), before)
+
+    def test_database_connection_lost_in_one_write_is_a_general_failure(self):
+        before = self.marker()
+        # Só a gravação da 84 perde a conexão; as outras conexões do sync funcionam.
+        with self.psycopg.connect(self.admin_url) as conn:
+            conn.execute("CREATE FUNCTION cut_connection() RETURNS trigger LANGUAGE plpgsql AS "
+                         "$$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END $$")
+            conn.execute("CREATE TRIGGER cut_connection BEFORE INSERT ON cardio_sessions FOR EACH ROW "
+                         "WHEN (NEW.strava_id = 84) EXECUTE FUNCTION cut_connection()")
+        runs = [self.activity(84, self.day(1), "Corrida"),
+                self.activity(85, self.day(1), "Corrida", start_date=f"{self.day(1)}T11:00:00Z")]
+        result = self.sync(*runs, details=runs, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("AdminShutdown", result.stderr)
+        self.assertNotIn("que não entraram", result.stderr)
+        self.assertEqual(self.ids(), [9001])
         self.assertEqual(self.marker(), before)
 
     def test_older_sync_that_ends_later_does_not_move_the_marker_back(self):

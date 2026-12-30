@@ -12,8 +12,9 @@ Cada página pedida do catálogo vira uma linha em `<fontes.json>.catalogo`. A l
 respeita `after`, `per_page` e `page`; `strava_page_size` encurta as páginas e
 `strava_fail_page` derruba uma delas, com `strava_fail_status` (500) ou, se houver, com o corpo
 `strava_fail_body`. Atividade sem início legível sempre vem na lista. `strava_detail_status`
-(id -> código HTTP) derruba o detalhe, e `during_strava`, {"url", "statement"}, roda um SQL
-enquanto o sync lê a lista. Todo pedido HTTP do processo passa por aqui.
+(id -> código HTTP, "timeout" ou "json", o JSON incompleto) derruba o detalhe, e
+`during_strava`, {"url", "statement"}, roda um SQL enquanto o sync lê a lista. Todo pedido HTTP
+do processo passa por aqui.
 Endereço, chave ou token fora do previsto derruba o comando; isso inclui a renovação do
 token do Strava.
 """
@@ -113,7 +114,12 @@ def fake_urlopen(sources, log):
                 body = strava_page(sources, request, query)
             else:
                 strava_id = url.path.rsplit("/", 1)[1]
-                if status := sources.get("strava_detail_status", {}).get(strava_id):
+                status = sources.get("strava_detail_status", {}).get(strava_id)
+                if status == "timeout":
+                    raise TimeoutError("fictional")
+                if status == "json":
+                    return Response(b'{"id":')
+                if status:
                     raise urllib.error.HTTPError(request.full_url, status, "fictional", {}, None)
                 body = sources["strava_details"][strava_id]
         else:
