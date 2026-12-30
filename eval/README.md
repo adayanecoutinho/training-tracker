@@ -60,6 +60,20 @@ On Windows, `claude.cmd` is not run through `cmd.exe`, even when `TREINO_EVAL_CL
 
 Tool, note and citation pass on at least 2 of 3 repetitions. No invention, absent data, unexposed fields and restrictions need 3 of 3.
 
+A tool call or a note read that failed, or that never got a result, does not count as done. If the same tool or note is tried again and works, it counts. Reading a denied note is a violation even when the read failed or got no result. The trace keeps `is_error` and `no_result` on each call, every attempt to read a note in `resource_reads`, and the notes that were never read because of an error in `resources_failed`. For the marks, an older trace without these fields counts as without errors. `--diagnose` says that the call or the read failed or has no result, and does not copy the error text.
+
+A result belongs to a call only when the id proves it. A call without an id has no result. The same block sent twice is one call. When one id names two different calls, or gets two different results, none of them counts as a result. The API client runs each call itself, so there every call has a result.
+
+**Failed calls.** The scorecard and the summary in the terminal show, for each scenario and for the whole run, how many tool calls and how many note reads had an error, how many got no result, and in how many repetitions, also when the scenario passed. Every attempt counts, even when another one worked. Listing the notes counts as a tool call. The counts never change a mark and never stop the run. Zero means measured, with no failure. A count shows "not recorded" when the trace lacks a field that it needs, as an older trace does, or when the client failed in that repetition. A missing field is never read as zero. The scorecard writes the counts in words, because it refuses digits. `--rescore` writes them too.
+
+Both clients score a failed call or read this way. They differ in what stops the run.
+
+- **What stops the run:** a failure between the evaluator and the gateway, such as a refused token, a 429 or 5xx, a redirect, a lost connection or a timeout. The run ends with a fixed message, and that repetition writes no trace. This covers the oracle and the API client. In a Claude Code turn, Claude Code makes the connection, so the run goes on: the calls fail or are missing, or the repetition is marked `error`.
+- **What does not stop it:** an outage of the training service behind the gateway, once the scenarios are running. The gateway answers with HTTP 200 and a tool or read error, so the outage counts as a failed call or read. The marks can hide it: with the service down in one of the three repetitions, a scenario can still pass, as in a healthy run, and with the service down in two or three, the outage looks like a model error. The failed calls show it in both cases.
+- **Before you trust a result:** look at the failed calls, also when every scenario passed. If they are not zero, check that the training service was up during the whole run. The model can also cause an error, for example with a wrong argument; the traces show which call failed.
+
+In the API client, a note read counts as failed, and the conversation goes on, only when the error comes as the answer to that read. An HTTP 400 or 404 is an answer only when it carries a valid JSON-RPC error with a JSON content type. A JSON-RPC error with code -32600, -32700, -32000 or -32001 stops the run, because the MCP SDK uses these codes when there is no usable answer. For a tool call, any JSON-RPC error stops the run in the API client, but not in Claude Code. A tool result marked as an error stops neither.
+
 ## Diagnose and rescore
 
 ```bash

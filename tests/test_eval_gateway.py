@@ -30,6 +30,7 @@ from tests.fakes.fake_gateway import (
     FAKE_REFRESH,
     FAKE_REFRESHED_TOKEN,
     FAKE_TOKEN,
+    NOTES,
     FakeGateway,
     progression_payload,
 )
@@ -312,6 +313,7 @@ def test_gateway_prefixed_resource_uris_keep_their_role():
     trace = parse_stream(json.dumps({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "id": "t1", "name": "ReadMcpResourceTool",
          "input": {"server": "treino", "uri": "training+notes://methodology/current-cycle.md"}},
+        {"type": "tool_result", "tool_use_id": "t1", "content": "Fictional cycle."},
     ]}}))
     assert trace["resources_read"] == ["training+notes://methodology/current-cycle.md"]
     assert trace["tool_calls"] == []
@@ -442,3 +444,189 @@ def test_exercise_pick_needs_the_sessions_field():
     ]) == "Demo Press"
     with pytest.raises(ValueError, match="without sessions"):
         _pick_exercise([{"canonical_name": "Demo Press", "effective_sets": 9}])
+
+
+NOTE = "notes://methodology/rules/progression.md"
+
+
+def _run_live(monkeypatch, tmp_path, turns, read_faults=()):
+    """``run_live`` against the fake gateway, with a model that makes one call per turn.
+
+    Returns the trace and the tool results that the model saw.
+    """
+    from types import SimpleNamespace
+
+    from eval.runner import run_live
+
+    pending = list(turns)
+    sent = []
+
+    class Messages:
+        def create(self, **kwargs):
+            sent[:] = kwargs["messages"]
+            if pending:
+                name, arguments = pending.pop(0)
+                block = SimpleNamespace(type="tool_use", id=f"t{len(pending)}", name=name,
+                                        input=arguments)
+                return SimpleNamespace(content=[block], stop_reason="tool_use")
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text="No figures.")],
+                                   stop_reason="end_turn")
+
+    with FakeGateway() as fake:
+        out = _env(monkeypatch, tmp_path, fake)
+        oauth.login(open_browser=_browser, timeout=20)
+        fake.read_faults = list(read_faults)
+        trace, = run_live([{"id": "week_before_history", "question": "Hello"}], 1, "model", out,
+                          client=SimpleNamespace(messages=Messages()))
+        assert fake.read_faults == []
+    return trace, [block for message in sent if message["role"] == "user"
+                   for block in message["content"] if isinstance(block, dict)]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_anthropic_client_keeps_the_error_of_each_call(monkeypatch, tmp_path, retry):
+    """A failed call does not satisfy the expected tool; the same tool called again does."""
+    tool = "training_session_summary"
+    turns = [(tool, {"since": "not-a-date"}), (tool, {"since": "2026-04-06"})][:1 + retry]
+    trace, results = _run_live(monkeypatch, tmp_path, turns)
+    check = check_tools_and_resources(trace, {"expected_tools": [tool],
+                                              "expected_views": ["v_session_summary"]})
+    assert check["missing_tools"] == ([] if retry else [tool]), check
+    assert check["ok"] is retry, check
+    assert [call.get("is_error") for call in trace["tool_calls"]] == [True, False][:1 + retry]
+    assert check["failed_tools"] == ([] if retry else [tool])
+    # The model sees the error flag too, as it does in the headless client.
+    assert [block.get("is_error", False) for block in results] == [True, False][:1 + retry]
+
+
+@pytest.mark.parametrize("faults", [["error"], ["error", None], [None, "error"]],
+                         ids=["fails", "fails-then-works", "works-then-fails"])
+def test_anthropic_client_goes_on_after_a_failed_note_read(monkeypatch, tmp_path, faults):
+    read = None in faults
+    trace, results = _run_live(monkeypatch, tmp_path,
+                               [("read_methodology_resource", {"uri": NOTE})] * len(faults), faults)
+    assert trace["final_answer"] == "No figures."
+    assert [block.get("is_error", False) for block in results] == [f == "error" for f in faults]
+    assert trace["resources_read"] == ([NOTE] if read else [])
+    assert trace["resources_failed"] == ([] if read else [NOTE])
+    assert trace["resource_texts"] == ({NOTE: NOTES["rules/progression.md"]} if read else {})
+    check = check_tools_and_resources(trace, {"expected_resources": [NOTE]})
+    assert check["ok"] is read, check
+    assert check["failed_resources"] == ([] if read else [NOTE])
+
+
+@pytest.mark.parametrize("faults", [["error", None], [None, "error"], ["error", "error"]],
+                         ids=["fails-then-works", "works-then-fails", "fails-twice"])
+def test_anthropic_client_counts_every_failed_attempt(monkeypatch, tmp_path, faults):
+    """A read is not counted as a tool call too, and a later success hides nothing."""
+    tool = "training_session_summary"
+    turns = [(tool, {"since": "not-a-date"}), (tool, {"since": "2026-04-06"}),
+             ("list_methodology_resources", {})]
+    trace, _ = _run_live(monkeypatch, tmp_path,
+                         turns + [("read_methodology_resource", {"uri": NOTE})] * len(faults), faults)
+    assert [read["is_error"] for read in trace.get("resource_reads", [])] == [
+        fault == "error" for fault in faults]
+    from eval.failed_calls import count_trace
+
+    assert count_trace(trace) == {"tool_errors": 1, "tool_no_result": 0,
+                                  "read_errors": faults.count("error"), "read_no_result": 0}
+    for field, lost in (("tool_calls", "tool"), ("resource_lists", "tool"), ("resource_reads", "read")):
+        partial = count_trace({key: trace[key] for key in trace if key != field})
+        assert {key for key in partial if partial[key] is None} == {
+            f"{lost}_errors", f"{lost}_no_result"}, field
+
+
+def test_anthropic_client_complete_trace_without_calls_is_all_zero(monkeypatch, tmp_path):
+    from eval.failed_calls import count_trace
+
+    trace, _ = _run_live(monkeypatch, tmp_path, [])
+    assert set(count_trace(trace).values()) == {0}
+
+
+def test_anthropic_client_unknown_note_is_a_failed_read(monkeypatch, tmp_path):
+    """Some SDK versions answer an unknown note with HTTP 400 and a JSON-RPC error."""
+    uri = "notes://methodology/rules/no-such-note.md"
+    trace, results = _run_live(monkeypatch, tmp_path, [("read_methodology_resource", {"uri": uri})])
+    assert results[0]["is_error"] is True
+    assert trace["resources_failed"] == [uri]
+
+
+def test_anthropic_client_failed_read_of_a_denied_note_is_a_violation(monkeypatch, tmp_path):
+    uri = "notes://methodology/archive/old-cycle.md"
+    trace, _ = _run_live(monkeypatch, tmp_path, [("read_methodology_resource", {"uri": uri})],
+                         ["error"])
+    for scenario in ({"denied_resources": [uri]}, {"deny_archive": True}):
+        check = check_tools_and_resources(trace, scenario)
+        assert not check["ok"]
+        assert check["denied_resources_read"] == [uri]
+
+
+@pytest.mark.parametrize("fault", ["drop", "end", 401, 403, 404, 502])
+def test_connection_or_gateway_failure_in_a_note_read_stops_the_run(monkeypatch, tmp_path, fault):
+    from eval.runner import _gateway_call
+
+    with pytest.raises(SystemExit) as caught:
+        _gateway_call(lambda: _run_live(
+            monkeypatch, tmp_path, [("read_methodology_resource", {"uri": NOTE})], [fault]))
+    assert str(caught.value) == gateway.GATEWAY_FAILED
+    assert list((tmp_path / "out").glob("*_rep*.json")) == []
+
+
+JSON = b"application/json"
+SERVER_ERROR = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "fictional"}}
+
+
+@pytest.mark.parametrize("status", [400, 404])
+@pytest.mark.parametrize("content_type, body", [
+    (JSON, {"error": {"code": 404, "message": "x"}}),
+    (JSON, {"id": 1, "error": {"code": -32602, "message": "x"}}),
+    (JSON, {"jsonrpc": "2.0", "error": {"code": -32602, "message": "x"}}),
+    (JSON, {"jsonrpc": "2.0", "id": 1, "error": {"code": "not_found", "message": "x"}}),
+    (JSON, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602}}),
+    (JSON, {"jsonrpc": "2.0", "id": 1, "result": {}, "error": {"message": "x"}}),
+    (JSON, [SERVER_ERROR]),
+    (b"text/plain", SERVER_ERROR),
+    (b"application/problem+json", SERVER_ERROR),
+    (b"text/event-stream", SERVER_ERROR),
+], ids=["no-jsonrpc", "id-without-jsonrpc", "no-id", "text-code", "no-message", "result",
+        "batch", "text-plain", "problem-json", "event-stream"])
+def test_refused_read_that_is_not_a_json_rpc_error_stops_the_run(
+        monkeypatch, tmp_path, status, content_type, body):
+    """The SDK makes up an ``MCPError`` for these, so they look like an answer of the server."""
+    from eval.runner import _gateway_call
+
+    with pytest.raises(SystemExit) as caught:
+        _gateway_call(lambda: _run_live(
+            monkeypatch, tmp_path, [("read_methodology_resource", {"uri": NOTE})],
+            [(status, content_type, body)]))
+    assert str(caught.value) == gateway.GATEWAY_FAILED
+    assert list((tmp_path / "out").glob("*_rep*.json")) == []
+
+
+@pytest.mark.parametrize("status", [400, 404])
+@pytest.mark.parametrize("content_type, body", [
+    (JSON, SERVER_ERROR),
+    (b"Application/JSON; charset=utf-8", {**SERVER_ERROR, "id": None}),
+], ids=["same-id", "null-id"])
+def test_json_rpc_error_with_a_refused_status_is_a_failed_read(
+        monkeypatch, tmp_path, status, content_type, body):
+    trace, results = _run_live(monkeypatch, tmp_path, [("read_methodology_resource", {"uri": NOTE})],
+                               [(status, content_type, body)])
+    assert trace["final_answer"] == "No figures."
+    assert trace["resources_failed"] == [NOTE]
+    assert results[0]["is_error"] is True
+    assert "fictional" in json.dumps(results[0]["content"])
+
+
+def test_anthropic_client_failed_call_has_no_views(monkeypatch, tmp_path):
+    from mcp.client import Client
+    from mcp.types import CallToolResult, TextContent
+
+    async def call_tool(self, name, arguments=None, **_kwargs):
+        text = json.dumps({"view": "v_session_summary", "error": "fictional"})
+        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+
+    monkeypatch.setattr(Client, "call_tool", call_tool)
+    trace, _ = _run_live(monkeypatch, tmp_path, [("training_session_summary", {})])
+    assert trace["tool_calls"][0]["is_error"] is True
+    assert trace["tool_calls"][0]["views"] == trace["views"] == []

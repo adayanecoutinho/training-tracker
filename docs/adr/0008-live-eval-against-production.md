@@ -48,6 +48,19 @@ rule scenarios too when the text ties it to a workout or to a value of that day.
 words, its name first, and a live run stops when no note matches. The accepted
 forms are in the [eval README](../../eval/README.md).
 
+## Revision 2026-12-29 (failed calls in the scorecard)
+
+Decision 5 says that `--scorecard` writes only the marks. It now also writes,
+for each scenario and for the whole run, how many tool calls and note reads had
+an error or got no result, and in how many repetitions. An outage of the
+training service behind the gateway in one of three repetitions could pass
+unseen. The counts are in words, so the scorecard still has no digits, no
+training numbers, no answer text and no note names. They never change a mark. A
+count shows "not recorded", never zero, when the trace lacks a field that it
+needs. The summary in the terminal shows the counts too, and `--rescore` writes
+them from the stored traces. A tool call or a note read without a result does
+not count as done. The rules are in the [eval README](../../eval/README.md).
+
 ## Amendment 1 (2026-12-18): accepted
 
 Status: accepted 2026-12-21. Changes decision 2 (how the server is reached), the tool names in decision 1 and the tools behind three scenarios of decision 3. Decisions 4 and 5 and the revision of 2026-12-08 stay as they are.

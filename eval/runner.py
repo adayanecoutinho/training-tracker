@@ -21,8 +21,9 @@ from .checkers.aggregate import aggregate, evaluate_trace, write_report
 from .diagnose import bind_scenario, diagnose_directory, rescore_directory, _templates_for
 from .checkers.restrictions import FakeRestrictionJudge, LiveRestrictionJudge
 from .claude_code import ClaudeCodeTextClient, run_scenario
+from .failed_calls import add_up
 from .live_score import score_scenarios, write_scorecard
-from .live_tools import dispatch_tool_use, merge_anthropic_tools
+from .live_tools import ToolCallError, dispatch_tool_use, merge_anthropic_tools
 from .oracle import load_snapshot, reference_for, restriction_text, tokens_from
 from . import gateway, oauth
 from .privacy import inside_git_worktree, require_live_out
@@ -69,15 +70,25 @@ def score_traces(
 class McpResourceSession:
     """Adapter from an MCP ClientSession to the ResourceSession protocol."""
 
-    def __init__(self, session):
+    def __init__(self, session, http_failures: list[int] | None = None):
         self.session = session
+        self.http_failures = http_failures if http_failures is not None else []
 
     async def list_resource_uris(self) -> list[str]:
         listed = await self.session.list_resources()
         return [str(resource.uri) for resource in listed.resources]
 
     async def read_resource_text(self, uri: str) -> str:
-        content = await self.session.read_resource(uri)
+        from mcp.shared.exceptions import MCPError
+
+        refused = len(self.http_failures)
+        try:
+            content = await self.session.read_resource(uri)
+        except MCPError as error:
+            # Only the server's own answer is a failed read. Anything else stops the run.
+            if len(self.http_failures) > refused or error.code in gateway.NO_ANSWER_CODES:
+                raise
+            raise ToolCallError({"error": error.message}) from None
         parts = []
         for item in getattr(content, "contents", []) or []:
             text = getattr(item, "text", None)
@@ -93,9 +104,12 @@ class McpResourceSession:
                 payload.append(item.text)
         text = "\n".join(payload) or json.dumps({"ok": True})
         try:
-            return json.loads(text)
+            parsed = json.loads(text)
         except json.JSONDecodeError:
-            return {"raw": text}
+            parsed = {"raw": text}
+        if getattr(result, "is_error", False):
+            raise ToolCallError(parsed)
+        return parsed
 
 
 def run_live(
@@ -123,7 +137,8 @@ def run_live(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     async def _one(scenario: dict, repetition: int) -> dict:
-        async with gateway.connect() as session:
+        http_failures: list[int] = []
+        async with gateway.connect(http_failures=http_failures) as session:
             tools_resp = await session.list_tools()
             mcp_tools = [
                 {
@@ -138,10 +153,12 @@ def run_live(
                 if tool.name in gateway.READ_TOOLS
             ]
             anthropic_tools = merge_anthropic_tools(mcp_tools)
-            bridge = McpResourceSession(session)
+            bridge = McpResourceSession(session, http_failures)
             messages = [{"role": "user", "content": scenario["question"].strip()}]
             tool_calls = []
             resources_read: list[str] = []
+            failed_reads: list[str] = []
+            resource_reads: list[dict] = []
             resource_texts: dict[str, str] = {}
             views: list[str] = []
             final_text = ""
@@ -180,23 +197,29 @@ def run_live(
                         resources_read,
                     )
                     tool_results.append(result_block)
+                    failed = bool(result_block.get("is_error"))
                     if block.name == "read_methodology_resource":
                         uri = str((block.input or {}).get("uri") or "").strip()
                         raw = result_block.get("content") or ""
-                        if uri and isinstance(raw, str):
+                        resource_reads.append({"uri": uri, "is_error": failed, "no_result": False})
+                        if uri and failed and uri not in failed_reads:
+                            failed_reads.append(uri)
+                        if uri and not failed and isinstance(raw, str):
                             resource_texts[uri] = raw
                     raw = result_block.get("content") or ""
                     try:
                         parsed = json.loads(raw) if isinstance(raw, str) else raw
                     except json.JSONDecodeError:
                         parsed = {"raw": raw}
-                    call_views = result_views(parsed)
+                    call_views = [] if failed else result_views(parsed)
                     views.extend(view for view in call_views if view not in views)
                     tool_calls.append({
                         "name": block.name,
                         "arguments": block.input,
                         "views": call_views,
                         "result": parsed if isinstance(parsed, dict) else {"raw": raw},
+                        "is_error": failed,
+                        "no_result": False,
                     })
                 messages.append({"role": "user", "content": tool_results})
             return {
@@ -206,6 +229,9 @@ def run_live(
                 "messages": messages,
                 "tool_calls": tool_calls,
                 "resources_read": resources_read,
+                "resources_failed": [uri for uri in failed_reads if uri not in resources_read],
+                "resource_reads": resource_reads,
+                "resource_lists": [],  # this client lists the notes with a tool in tool_calls
                 "resource_texts": resource_texts,
                 "views": views,
                 "final_answer": final_text,
@@ -432,8 +458,11 @@ def _sync_run_live(scenarios, repetitions, model, out_dir):
 
 
 def execute_live(scenarios: list[dict], repetitions: int, model: str, client_name: str,
-                 scorecard: Path | None) -> list[dict]:
-    """Resolve scenarios, ask the client, score with oracle numbers, write a scorecard."""
+                 scorecard: Path | None) -> tuple[list[dict], dict]:
+    """Resolve scenarios, ask the client, score with oracle numbers, write a scorecard.
+
+    Returns the rows, each with its failed calls, and the failed calls of the whole run.
+    """
     out_dir = require_live_out()
     gateway.gateway_url()
     oauth.access_token()  # refresh, or fail with the fixed login message, before any call
@@ -510,9 +539,11 @@ def execute_live(scenarios: list[dict], repetitions: int, model: str, client_nam
     rows = score_scenarios(
         results, scenario_map, answers, order=[row["id"] for row in resolved],
     )
+    for row in rows:
+        row["failed_calls"] = add_up([t for t in traces if t["scenario_id"] == row["id"]])
     if scorecard is not None:
-        write_scorecard(scorecard, rows)
-    return rows
+        write_scorecard(scorecard, rows, add_up(traces))
+    return rows, add_up(traces)
 
 
 def login_main(argv: list[str]) -> int:
@@ -600,11 +631,13 @@ def main(argv: list[str] | None = None) -> int:
             print("Live mode requires --repetitions 3.", file=sys.stderr)
             return 2
         scenarios = load_scenarios(args.scenarios or LIVE_SCENARIOS)
-        rows = execute_live(scenarios, args.repetitions, args.model, args.client, args.scorecard)
+        rows, failed_calls = execute_live(scenarios, args.repetitions, args.model, args.client, args.scorecard)
         passed = bool(rows) and all(row["result"] == "pass" for row in rows)
         print(json.dumps({
             "passed": passed,
-            "scenarios": [{"id": row["id"], "result": row["result"]} for row in rows],
+            "failed_calls": failed_calls,
+            "scenarios": [{"id": row["id"], "result": row["result"],
+                           "failed_calls": row["failed_calls"]} for row in rows],
         }))
         if any(row["result"] == "error" for row in rows):
             return 3

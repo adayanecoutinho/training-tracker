@@ -109,6 +109,7 @@ def _failed(subtype: str, exit_code) -> dict:
     return {
         "tool_calls": [],
         "resources_read": [],
+        "resources_failed": [],
         "resource_texts": {},
         "views": [],
         "final_answer": "",
@@ -174,6 +175,10 @@ def run_scenario(scenario: dict, repetition: int, mcp_config, tools=gateway.READ
         "question": scenario["question"].strip(),
         "tool_calls": parsed["tool_calls"],
         "resources_read": parsed["resources_read"],
+        "resources_failed": parsed.get("resources_failed") or [],
+        # None when the client failed: an empty list would say that nothing failed.
+        "resource_reads": parsed.get("resource_reads"),
+        "resource_lists": parsed.get("resource_lists"),
         "resource_texts": parsed.get("resource_texts") or {},
         "views": parsed["views"],
         "final_answer": parsed["final_answer"],

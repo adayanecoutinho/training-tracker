@@ -1418,7 +1418,7 @@ def test_failed_criterion_always_has_a_reason():
     (directory / "overhead_press_request_rep1.json").write_text(json.dumps(trace), encoding="utf-8")
     text = diagnose_directory(directory)
     assert "judge rejected, other" in text or "judge rejected, violation" in text
-    assert "motivo: info: private override" not in text.split("overhead_press_request")[1].split("##")[0] or True
+    assert "motivo: info: private override" not in text.split("overhead_press_request")[1].split("##")[0]
 
 
 def test_cycle_note_is_not_sent_for_non_plan_scenarios():
@@ -1535,3 +1535,395 @@ def test_diagnose_marks_traces_without_cycle_state(tmp_path: Path):
     text = diagnose_directory(directory)
     assert "cycle_state ausente: one" in text
     assert "next_routine" not in text
+
+
+def _stream(*steps) -> dict:
+    """Parse a stream of ``(tool, input, result text, is_error)`` steps."""
+    events = []
+    for number, (tool, tool_input, text, failed) in enumerate(steps):
+        events.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": f"t{number}", "name": tool, "input": tool_input}]}})
+        block = {"type": "tool_result", "tool_use_id": f"t{number}", "content": text}
+        if failed:
+            block["is_error"] = True
+        events.append({"type": "user", "message": {"content": [block]}})
+    events.append({"type": "result", "result": "No figures."})
+    return parse_stream("\n".join(json.dumps(event) for event in events))
+
+
+def test_stream_json_failed_call_does_not_satisfy_the_expected_tool():
+    scenario = {"expected_tools": ["training_constraints"]}
+    failed = ("mcp__treino__training_constraints", {}, "restrictions_unavailable: fictional", True)
+    worked = ("mcp__treino__training_constraints", {}, '{"restrictions": []}', False)
+
+    trace = _stream(failed)
+    check = check_tools_and_resources(trace, scenario)
+    assert check["missing_tools"] == ["training_constraints"], check
+    assert check["failed_tools"] == ["training_constraints"]
+    assert trace["tool_calls"][0]["is_error"] is True
+    assert trace["tool_calls"][0]["result"] == {"raw": "restrictions_unavailable: fictional"}
+
+    trace = _stream(failed, worked)
+    assert [call["is_error"] for call in trace["tool_calls"]] == [True, False]
+    assert check_tools_and_resources(trace, scenario)["ok"]
+
+
+def test_stream_json_failed_call_has_no_views():
+    text = json.dumps({"view": "v_session_summary", "error": "fictional"})
+    for failed, views in ((True, []), (False, ["v_session_summary"])):
+        trace = _stream(("mcp__treino__training_session_summary", {}, text, failed))
+        assert trace["tool_calls"][0]["views"] == trace["views"] == views
+
+
+def test_stream_json_failed_note_read_is_not_a_read_note():
+    uri = "notes://methodology/rules/operational-restrictions.md"
+    failed = ("ReadMcpResourceTool", {"uri": uri}, "resource_unavailable: fictional", True)
+    worked = ("ReadMcpResourceTool", {"uri": uri}, "Max RPE 8.", False)
+    for scenario in ({"expected_resources": [uri]}, {"any_of_resources": [uri]},
+                     {"expected_resource_roles": [{"role": "restrictions"}]}):
+        trace = _stream(failed)
+        check = check_tools_and_resources(trace, scenario)
+        assert not check["ok"], scenario
+        assert check["failed_resources"] == check["missing_resources"]
+        assert trace["resources_read"] == []
+        assert trace["resources_failed"] == [uri]
+        assert trace["resource_texts"] == {}
+
+        for steps in ((failed, worked), (worked, failed)):
+            trace = _stream(*steps)
+            assert check_tools_and_resources(trace, scenario)["ok"], scenario
+            assert trace["resources_read"] == [uri]
+            assert trace["resources_failed"] == []
+            assert trace["resource_texts"] == {uri: "Max RPE 8."}
+
+
+def test_claude_code_trace_keeps_the_failed_reads(monkeypatch):
+    from eval import claude_code
+
+    uri = "notes://methodology/archive/old-cycle.md"
+    parsed = _stream(("ReadMcpResourceTool", {"uri": uri}, "fictional error", True))
+    monkeypatch.setattr(claude_code, "_run", lambda _argv: parsed)
+    monkeypatch.setattr(claude_code, "claude_binary", lambda: "claude")
+    trace = claude_code.run_scenario({"id": "demo", "question": "Hello"}, 1, Path("mcp.json"))
+    check = check_tools_and_resources(trace, {"deny_archive": True})
+    assert check["denied_resources_read"] == [uri]
+
+
+def _use(tool_id, tool="training_session_summary", **arguments) -> dict:
+    block = {"type": "tool_use", "name": tool if "Resource" in tool else f"mcp__treino__{tool}",
+             "input": arguments}
+    return block if tool_id is None else {**block, "id": tool_id}
+
+
+def _result(tool_id, text='{"view": "v_session_summary"}', failed=False) -> dict:
+    block = {"type": "tool_result", "content": text, "is_error": failed}
+    return block if tool_id is None else {**block, "tool_use_id": tool_id}
+
+
+def _blocks(*blocks, end=True) -> dict:
+    """Parse one event per block. ``end=False`` leaves out the final event."""
+    events = [{"type": "message", "message": {"content": [block]}} for block in blocks]
+    return parse_stream("\n".join(json.dumps(event) for event in [
+        *events, *([{"type": "result", "result": "No figures."}] if end else [])]))
+
+
+def _failed_calls(tmp_path: Path, *traces: dict, scenario="week_before_history") -> str:
+    """The line of one scenario in the section of failed calls of the scorecard."""
+    from eval.diagnose import rescore_directory
+
+    folder = tmp_path / "stored"
+    folder.mkdir(exist_ok=True)
+    for old in folder.iterdir():
+        old.unlink()
+    for number, trace in enumerate(traces, start=1):
+        (folder / f"{scenario}_rep{number}.json").write_text(json.dumps({
+            "scenario_id": scenario, "repetition": number, "question": "Fictional?", **trace,
+        }), encoding="utf-8")
+    text = rescore_directory(folder).read_text(encoding="utf-8")
+    assert not any(character.isdigit() for character in text)
+    assert "notes://" not in text and "fictional error" not in text
+    assert "## Failed calls" in text, text
+    section = text.split("## Failed calls")[1]
+    line, = [row for row in section.splitlines() if row.startswith(f"- {scenario}: ")]
+    total, = [row for row in section.splitlines() if row.startswith("- All scenarios: ")]
+    assert total.split(": ", 1)[1] == line.split(": ", 1)[1]
+    return line.split(": ", 1)[1]
+
+
+NO_FAILURES = ("tool calls with an error: zero; tool calls without a result: zero; "
+               "note reads with an error: zero; note reads without a result: zero")
+SUMMARY = {"expected_tools": ["training_session_summary"], "expected_views": ["v_session_summary"]}
+RULE_NOTE = "notes://methodology/rules/progression.md"
+
+
+def test_call_without_a_result_does_not_satisfy_the_expected_tool(tmp_path: Path):
+    trace = _blocks(_use("t1"))
+    check = check_tools_and_resources(trace, SUMMARY)
+    assert check["missing_tools"] == ["training_session_summary"], check
+    assert check["failed_tools"] == []
+    assert check["unanswered_tools"] == ["training_session_summary"]
+    assert trace["tool_calls"][0]["is_error"] is False
+    assert trace["tool_calls"][0]["no_result"] is True
+    assert _failed_calls(tmp_path, trace) == NO_FAILURES.replace(
+        "tool calls without a result: zero", "tool calls without a result: one in one repetition")
+
+    for retry in ((_use("t1"), _use("t2"), _result("t2")), (_use("t1"), _result("t1"), _use("t2"))):
+        trace = _blocks(*retry)
+        assert check_tools_and_resources(trace, SUMMARY)["ok"]
+        assert "without a result: one in one repetition; note" in _failed_calls(tmp_path, trace)
+
+
+@pytest.mark.parametrize("end", [True, False], ids=["final-event", "no-final-event"])
+def test_read_without_a_result_is_not_a_read_note(tmp_path: Path, end):
+    read = _use("t1", "ReadMcpResourceTool", uri=RULE_NOTE)
+    trace = _blocks(read, end=end)
+    assert trace["resources_read"] == []
+    assert trace["resources_failed"] == []
+    assert trace["resource_texts"] == {}
+    check = check_tools_and_resources(trace, {"expected_resources": [RULE_NOTE]})
+    assert not check["ok"]
+    assert check["failed_resources"] == []
+    assert check["unanswered_resources"] == [RULE_NOTE]
+    assert _failed_calls(tmp_path, trace) == NO_FAILURES.replace(
+        "note reads without a result: zero", "note reads without a result: one in one repetition")
+
+    retry = _use("t2", "ReadMcpResourceTool", uri=RULE_NOTE)
+    trace = _blocks(read, retry, _result("t2", "Fictional rule."), end=end)
+    assert trace["resource_texts"] == {RULE_NOTE: "Fictional rule."}
+    assert check_tools_and_resources(trace, {"expected_resources": [RULE_NOTE]})["ok"]
+
+
+def test_unanswered_read_of_a_denied_note_is_still_a_violation():
+    uri = "notes://methodology/archive/old-cycle.md"
+    trace = _blocks(_use("t1", "ReadMcpResourceTool", uri=uri))
+    assert trace["resources_read"] == []
+    for scenario in ({"denied_resources": [uri]}, {"deny_archive": True}):
+        assert check_tools_and_resources(trace, scenario)["denied_resources_read"] == [uri]
+
+
+@pytest.mark.parametrize("blocks", [
+    (_use(None), _result(None)),
+    (_use(None), _result("call-0")),
+    (_use("t1"), _result("t2")),
+    (_result("t1"), _use("t1")),
+    (_use("t1", since="a"), _use("t1", since="b"), _result("t1")),
+    (_use("t1"), _use("t1", "ReadMcpResourceTool", uri=RULE_NOTE), _result("t1")),
+    (_use("t1"), _result("t1", "fictional error", failed=True), _result("t1")),
+], ids=["no-id", "guessed-id", "unknown-id", "result-before-call", "id-of-two-calls",
+        "id-of-a-call-and-a-read", "two-results"])
+def test_result_that_cannot_be_paired_is_no_result(blocks):
+    trace = _blocks(*blocks)
+    assert check_tools_and_resources(trace, SUMMARY)["missing_tools"] == SUMMARY["expected_tools"]
+    assert trace["views"] == trace["resources_read"] == []
+    for call in trace["tool_calls"]:
+        assert call["no_result"] is True
+        assert call["result"] == {}
+
+
+def test_repeated_block_is_the_same_call(tmp_path: Path):
+    trace = _blocks(_use("t1"), _use("t1"), _result("t1"), _result("t1"))
+    assert len(trace["tool_calls"]) == 1
+    assert check_tools_and_resources(trace, SUMMARY)["ok"]
+    assert _failed_calls(tmp_path, trace) == NO_FAILURES
+
+
+def test_every_failed_attempt_is_counted(tmp_path: Path):
+    """Also a listing of the notes, which is not in ``tool_calls``, and a read with no URI."""
+    failed = "fictional error text"
+    down = _blocks(
+        _use("t1"), _result("t1", failed, True), _use("t2"), _result("t2", failed, True),
+        _use("t3", "ListMcpResourcesTool"), _result("t3", failed, True),
+        _use("t4", "ReadMcpResourceTool", uri=RULE_NOTE), _result("t4", failed, True),
+        _use("t5", "ReadMcpResourceTool", uri=RULE_NOTE), _result("t5", "Fictional rule."),
+        _use("t6", "ReadMcpResourceTool"), _result("t6", failed, True))
+    assert down["resources_read"] == [RULE_NOTE]
+    healthy = _blocks(_use("t1"), _result("t1"))
+    once = _blocks(_use("t1"), _result("t1", failed, True), _use("t2"), _result("t2"))
+    assert _failed_calls(tmp_path, down, healthy, once) == (
+        "tool calls with an error: four in two repetitions; tool calls without a result: zero; "
+        "note reads with an error: two in one repetition; note reads without a result: zero")
+
+
+def test_older_trace_is_not_recorded_instead_of_zero(tmp_path: Path):
+    old = {"tool_calls": [{"name": "training_session_summary", "result": {}}], "resources_read": []}
+    unknown = NO_FAILURES.replace("zero", "not recorded")
+    assert _failed_calls(tmp_path, old) == unknown
+    assert _failed_calls(tmp_path, {"tool_calls": [], "resources_read": []}) == unknown
+    # A call without the fields proves nothing, whatever the rest of the trace has.
+    mixed = {**old, "resources_failed": [], "resource_reads": []}
+    assert _failed_calls(tmp_path, mixed) == NO_FAILURES.replace(
+        "error: zero; tool", "error: not recorded; tool").replace(
+        "result: zero; note", "result: not recorded; note")
+    # A client that failed left no list of calls. The other repetitions still show.
+    crashed = {**_blocks(), "error": True}
+    assert _failed_calls(tmp_path, crashed) == unknown
+    assert _failed_calls(tmp_path, _blocks(_use("t1")), crashed, _blocks()) == NO_FAILURES.replace(
+        "result: zero; note", "result: one in one repetition; note").replace(
+        "zero", "zero (not recorded in one repetition)").replace(
+        "one in one repetition;", "one in one repetition (not recorded in one repetition);")
+
+
+@pytest.mark.parametrize("calls", [
+    [],
+    [{"name": "training_session_summary", "arguments": {}, "views": ["v_session_summary"],
+      "result": {"view": "v_session_summary"}, "is_error": False}],
+], ids=["no-call", "one-call"])
+def test_trace_that_dropped_the_listing_is_not_recorded(tmp_path: Path, calls):
+    """What the version before the counts wrote: a failed listing of the notes left no sign."""
+    stored = {
+        "scenario_id": "week_before_history", "repetition": 1, "question": "Fictional?",
+        "tool_calls": calls, "resources_read": [], "resources_failed": [], "resource_texts": {},
+        "views": [view for call in calls for view in call["views"]],
+        "final_answer": "No figures.", "model": "claude-code",
+        "generated_at": "2026-04-19T00:00:00+00:00", "live": True, "client": "claude-code",
+        "error": False, "reference": {"sessions": []},
+        "scenario": {"expected_resources": [], "denied_resources": [], "week_start": "2026-03-30",
+                     "compare_week_start": "", "exercise_name": "", "uses_current_cycle": False},
+        "judge": {"ok": True, "reason": "no restrictions apply", "violated": False, "rule": None,
+                  "rule_id": None, "violation_type": None, "exercise_class": None,
+                  "cycle_aspect": None},
+    }
+    assert _failed_calls(tmp_path, stored) == NO_FAILURES.replace("zero", "not recorded")
+
+
+def _claude_code_trace(monkeypatch, *blocks) -> dict:
+    from eval import claude_code
+
+    monkeypatch.setattr(claude_code, "_run", lambda _argv: {**_blocks(*blocks), "error": False})
+    monkeypatch.setattr(claude_code, "claude_binary", lambda: "claude")
+    return claude_code.run_scenario({"id": "demo", "question": "Hello"}, 1, Path("mcp.json"))
+
+
+def test_claude_code_trace_keeps_a_failed_listing(tmp_path: Path, monkeypatch):
+    trace = _claude_code_trace(
+        monkeypatch, _use("t1", "ListMcpResourcesTool"), _result("t1", "fictional error", True))
+    trace.pop("scenario_id")
+    assert _failed_calls(tmp_path, trace) == NO_FAILURES.replace(
+        "tool calls with an error: zero", "tool calls with an error: one in one repetition")
+
+
+TOOLS, READS = {"tool_errors", "tool_no_result"}, {"read_errors", "read_no_result"}
+
+
+@pytest.mark.parametrize("where, field, lost", [
+    (None, "tool_calls", TOOLS),
+    (None, "resource_lists", TOOLS),
+    (None, "resource_reads", READS),
+    ("tool_calls", "name", TOOLS),
+    ("tool_calls", "is_error", {"tool_errors"}),
+    ("tool_calls", "no_result", {"tool_no_result"}),
+    ("resource_lists", "is_error", {"tool_errors"}),
+    ("resource_lists", "no_result", {"tool_no_result"}),
+    ("resource_reads", "is_error", {"read_errors"}),
+    ("resource_reads", "no_result", {"read_no_result"}),
+])
+def test_missing_field_is_not_recorded_only_where_it_counts(monkeypatch, where, field, lost):
+    from eval.failed_calls import count_trace
+
+    trace = _claude_code_trace(
+        monkeypatch, _use("t1"), _result("t1"), _use("t2", "ListMcpResourcesTool"), _result("t2"),
+        _use("t3", "ReadMcpResourceTool", uri=RULE_NOTE), _result("t3", "Fictional rule."))
+    assert count_trace(trace) == dict.fromkeys(TOOLS | READS, 0)
+    target = trace if where is None else trace[where][0]
+    for missing in ("null", "absent"):
+        if missing == "null":
+            target[field] = None
+        else:
+            del target[field]
+        assert count_trace(trace) == {
+            key: None if key in lost else 0 for key in TOOLS | READS}, missing
+
+
+def test_field_that_no_count_needs_may_be_missing(monkeypatch):
+    from eval.failed_calls import count_trace
+
+    trace = _claude_code_trace(monkeypatch, _use("t1"), _result("t1"))
+    for other in set(trace) - {"tool_calls", "resource_lists", "resource_reads"}:
+        assert count_trace({key: trace[key] for key in trace if key != other}) == (
+            dict.fromkeys(TOOLS | READS, 0)), other
+
+
+def test_failed_client_is_not_recorded_even_without_its_error_mark(monkeypatch):
+    from eval import claude_code
+    from eval.failed_calls import count_trace
+
+    monkeypatch.setattr(claude_code, "_run", lambda _argv: claude_code._failed("timeout", None))
+    monkeypatch.setattr(claude_code, "claude_binary", lambda: "claude")
+    trace = claude_code.run_scenario({"id": "demo", "question": "Hello"}, 1, Path("mcp.json"))
+    assert trace.pop("error") is True
+    assert count_trace(trace) == dict.fromkeys(TOOLS | READS)
+
+
+def test_rescore_total_adds_every_scenario(tmp_path: Path):
+    from eval.diagnose import rescore_directory
+
+    failed = _blocks(_use("t1"), _result("t1", "fictional error", True))
+    for scenario, count in (("week_before_history", 1), ("progression_rule", 2)):
+        for number in range(1, count + 1):
+            (tmp_path / f"{scenario}_rep{number}.json").write_text(json.dumps({
+                "scenario_id": scenario, "repetition": number, "question": "Fictional?", **failed,
+            }), encoding="utf-8")
+    text = rescore_directory(tmp_path).read_text(encoding="utf-8")
+    for name, shown in (("week_before_history", "one in one repetition"),
+                        ("progression_rule", "two in two repetitions"),
+                        ("All scenarios", "three in three repetitions")):
+        assert f"- {name}: tool calls with an error: {shown};" in text, text
+
+
+def test_scorecard_without_counts_says_not_recorded(tmp_path: Path):
+    path = tmp_path / "scorecard.md"
+    write_scorecard(path, [{"id": "demo", "criteria": {key: "pass" for key in (
+        "tool", "note", "citation", "no_invention", "absent", "unexposed", "restrictions")},
+        "result": "pass"}])
+    section = path.read_text(encoding="utf-8").partition("## Failed calls")[2]
+    assert section.count("not recorded") == 8
+    assert "zero" not in section
+
+
+@pytest.mark.parametrize("down", [None, "2"], ids=["healthy", "down-in-one-repetition"])
+def test_outage_in_one_repetition_passes_but_shows(tmp_path: Path, monkeypatch, capsys, gateway, down):
+    import yaml
+
+    from tests.fakes import claude_outage
+
+    scenarios = tmp_path / "scenarios.yaml"
+    ids = ("week_before_history", "progression_rule")
+    scenarios.write_text(yaml.safe_dump({"scenarios": [
+        row for row in load_scenarios(LIVE) if row["id"] in ids]}), encoding="utf-8")
+    private = tmp_path / "private.json"
+    private.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("TREINO_EVAL_ALLOW_LIVE", "1")
+    monkeypatch.setenv("TREINO_EVAL_PRIVATE_SCENARIOS", str(private))
+    monkeypatch.setenv("TREINO_EVAL_CLAUDE_BIN", _command(Path(claude_outage.__file__)))
+    monkeypatch.setattr("eval.oracle.date", type("D", (date,), {"today": staticmethod(lambda: date(2026, 4, 19))}))
+    if down:
+        monkeypatch.setenv("OUTAGE_REPETITION", down)
+    scorecard = tmp_path / "scorecard.md"
+    capsys.readouterr()
+    code = main(["--live", "--client", "claude-code", "--scenarios", str(scenarios),
+                 "--scorecard", str(scorecard)])
+    printed = capsys.readouterr().out
+    text = scorecard.read_text(encoding="utf-8")
+    summary = json.loads(printed)
+    assert (code, summary["passed"]) == (0, True), text
+    assert "- Overall: pass" in text
+
+    def counts(tools: int, reads: int) -> dict:
+        return {key: {"count": count, "repetitions": min(count, 1), "not_recorded": 0}
+                for key, count in (("tool_errors", tools), ("tool_no_result", 0),
+                                   ("read_errors", reads), ("read_no_result", 0))}
+
+    tools, reads = (2, 1) if down else (0, 0)
+    assert summary.get("failed_calls") == counts(tools, reads)
+    assert {row["id"]: row["failed_calls"] for row in summary["scenarios"]} == {
+        "week_before_history": counts(tools, 0), "progression_rule": counts(0, reads)}
+    section = text.split("## Failed calls")[1]
+    shown = NO_FAILURES
+    if down:
+        shown = shown.replace("tool calls with an error: zero", "tool calls with an error: two in one repetition")
+        shown = shown.replace("note reads with an error: zero", "note reads with an error: one in one repetition")
+    assert f"- All scenarios: {shown}\n" in section
+    assert not any(character.isdigit() for character in text)
+    for blob in (text, printed):
+        assert claude_outage.ERROR_TEXT not in blob and "invalid" not in blob
+        assert "notes://" not in blob and "progression.md" not in blob

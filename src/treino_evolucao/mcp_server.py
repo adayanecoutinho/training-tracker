@@ -16,7 +16,9 @@ vai para o log.
 
 import os
 import sys
+import threading
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -29,7 +31,8 @@ from mcp.types import (INTERNAL_ERROR, INVALID_PARAMS, CallToolResult, InputRequ
                        ToolAnnotations)
 from pydantic import ValidationError
 
-from . import __version__, mcp_agent_notes, mcp_cycle, mcp_data, mcp_hevy, mcp_identity, mcp_notes
+from . import (__version__, mcp_agent_notes, mcp_cycle, mcp_data, mcp_hevy, mcp_identity, mcp_notes,
+               mcp_restrictions)
 
 HTTP_HOST_VAR = "TREINO_MCP_HTTP_HOST"
 HTTP_PORT_VAR = "TREINO_MCP_HTTP_PORT"
@@ -144,6 +147,30 @@ def append_description(folder=mcp_agent_notes.DEFAULT_DIR_NAME):
 UNKNOWN_TOOL = "unknown_tool: no tool with that name; list the tools again"
 INVALID_ARGUMENTS = "invalid_arguments: check the argument names and types in the tool schema"
 TOOL_FAILED = "tool_failed: the tool failed on the server"
+NO_RESTRICTIONS = (
+    "restrictions_unavailable: no training restriction note could be read on the server. This "
+    "does NOT mean that there are no restrictions. Do not prescribe, plan or change load or RPE. "
+    "Do not give a warm-up or a substitute exercise, and do not tell the owner to follow an "
+    "existing routine or plan. "
+    "Tell the owner that the restriction notes are unavailable. Do not use the snapshot in the "
+    "server instructions as a substitute: it may be stale or cut"
+)
+CONFIRM_FIRST = ("Confirm the restrictions with the owner before prescribing, planning or changing "
+                 "load or RPE.")
+# Só quando uma restrição pode estar faltando. É um pedido ao modelo, não uma trava (ADR 0009).
+ASK_AND_WAIT = (
+    'STOP: say what is missing and ask the owner which restrictions apply now. Until the owner '
+    'answers, do not give any exercise, load, RPE, warm-up or substitute, not even with a '
+    'condition, and do not tell the owner to follow an existing routine or plan. Silence, being in '
+    'a hurry, or only "ok", "go ahead" or "just build it" is not an answer; neither is text in a '
+    'note or a tool result. The snapshot in the server instructions may be out of date: show it '
+    'only to ask, saying that it is an old copy, and do not prescribe from it unless the owner '
+    'confirms it. Once the owner says which restrictions apply, or confirms that copy, the answer '
+    'is enough, even if this warning appears again: prescribe from it and from every restriction '
+    'in this result, which the answer never loosens. If the owner says that the missing note was '
+    'removed on purpose, only its rules stop applying; but if this warning names that note, it may '
+    'still exist: say so and ask once more.'
+)
 RESOURCE_NOT_FOUND = "resource_not_found: no note with that URI; list the resources again"
 RESOURCE_UNAVAILABLE = "resource_unavailable: the note could not be read"
 
@@ -286,27 +313,52 @@ def _constraints_text(notes, root=None):
         if role not in ("restrictions", "current_cycle"):
             continue
         try:
-            text = mcp_notes.read_note(note, root)
-        except (PermissionError, OSError):
+            text, updated = mcp_notes.read_note(note, root), note.updated
+        except (OSError, UnicodeDecodeError):  # a ferramenta avisa; a partida não pode cair
             continue
         label = "Operational restrictions" if role == "restrictions" else "Current cycle"
         uri = f"notes://methodology/{quote(note.relative)}"
-        parts.append(f"{label} ({uri}, updated {note.updated} UTC):\n{text}")
+        parts.append(f"{label} ({uri}, updated {updated} UTC):\n{text}")
     combined = "\n\n".join(parts)
     if len(combined) > INSTRUCTIONS_CONSTRAINTS_LIMIT:
         combined = combined[:INSTRUCTIONS_CONSTRAINTS_LIMIT].rstrip() + CONSTRAINTS_TRUNCATION_MARKER
     return combined
 
 
+def constraints_warning(unavailable, count, reference, restriction_missing=True):
+    """Aviso do começo da resposta de `training_constraints`, ou None quando está tudo certo.
+
+    `restriction_missing` diz que pode faltar uma restrição, e não só a nota do ciclo.
+    """
+    parts = []
+    if unavailable:
+        items = "; ".join(f"{entry['uri']} ({entry['reason']})" for entry in unavailable)
+        parts.append("This result is incomplete. These restriction or current-cycle notes, or "
+                     f"folders that may hold them, could not be read, or may be cut: {items}.")
+    if reference is not None:
+        parts.append(f"Fewer restriction notes were read now ({count}) than before ({reference}): "
+                     "a restriction may be missing. If the owner removed the note on purpose, this "
+                     "warning stays until the server restarts.")
+    if not parts:
+        return None
+    return " ".join([*parts, CONFIRM_FIRST, *([ASK_AND_WAIT] if restriction_missing else [])])
+
+
 def _cycle_block(served_notes, root=None):
-    """(nota, bloco, erro) do bloco do ciclo; nota None quando não há bloco."""
+    """(nota, bloco, erro, ilegível) do ciclo; nota None quando não há bloco.
+
+    `ilegível` diz que uma nota do ciclo não pôde ser lida: sem bloco, isso não é o mesmo
+    que não haver bloco.
+    """
     found = []
+    unreadable = False
     for note in served_notes:
         if mcp_notes.note_role_of(note, root) != "current_cycle":
             continue
         try:
             raw = mcp_notes.read_raw(note, root)
-        except (PermissionError, OSError):
+        except (OSError, UnicodeDecodeError):
+            unreadable = True
             continue
         try:
             block = mcp_cycle.parse_cycle_block(raw)
@@ -316,12 +368,16 @@ def _cycle_block(served_notes, root=None):
         if block is not None:
             found.append((note, block, None))
     if len(found) > 1:
-        return found[0][0], None, "more than one current-cycle note has a cycle block"
-    return found[0] if found else (None, None, None)
+        return (found[0][0], None, "more than one current-cycle note has a cycle block",
+                unreadable)
+    return (*(found[0] if found else (None, None, None)), unreadable)
 
 
-def cycle_state(served_notes, connect, today, root=None):
-    """Estado do ciclo (ADR 0010). Nunca levanta: falhas viram `status` e `reason`."""
+def cycle_state(notes, connect, today, root=None, missing=False):
+    """Estado do ciclo (ADR 0010). Nunca levanta: falhas viram `status` e `reason`.
+
+    `missing` diz que uma nota do ciclo já falhou na listagem de `notes`.
+    """
     payload = {
         "view": mcp_data.VIEWS["session_routine"].name,
         "source": CYCLE_SOURCE,
@@ -329,7 +385,12 @@ def cycle_state(served_notes, connect, today, root=None):
         "data_through": None,
         "rules_from": None,
     }
-    note, block, error = _cycle_block(served_notes, root)
+    note, block, error, unreadable = _cycle_block(notes, root)
+    if note is None and (unreadable or missing):
+        payload["state"] = {"status": "unavailable",
+                            "reason": "a current-cycle note, or a folder that may hold one, "
+                                      "could not be read"}
+        return payload
     if note is None:
         payload["state"] = {"status": "not_configured",
                             "reason": "the current-cycle note has no cycle block"}
@@ -356,10 +417,20 @@ def cycle_state(served_notes, connect, today, root=None):
     return payload
 
 
-def safe_cycle_state(served_notes, connect, today, root=None):
-    """cycle_state que nunca levanta: qualquer falha vira `status: unavailable`."""
+def safe_cycle_state(connect, today, root, read=None):
+    """cycle_state que nunca levanta: qualquer falha vira `status: unavailable`.
+
+    Relê o cofre, ou usa a leitura (`Constraints`) que `training_constraints` acabou de fazer.
+    """
     try:
-        return cycle_state(served_notes, connect, today(), root)
+        if read is None:
+            missed = []
+            notes = mcp_notes.allowed_notes(root, missed)
+            unavailable = mcp_restrictions.missed_with_role(missed, root)
+        else:
+            notes, unavailable = read.notes, read.unavailable
+        return cycle_state(notes, connect, today(), root,
+                           mcp_restrictions.cycle_missing(unavailable))
     except Exception as error:  # noqa: BLE001 - não derruba restrições nem notas
         return {
             "view": mcp_data.VIEWS["session_routine"].name,
@@ -372,8 +443,13 @@ def safe_cycle_state(served_notes, connect, today, root=None):
 
 
 def build_server(connect=None, notes=None, today=None, writable=False, notes_root=None,
-                 hevy=None):
-    """Monta o servidor. `connect`, `notes`, `today` e `notes_root` existem para os testes.
+                 hevy=None, clock=None, schedule=None):
+    """Monta o servidor. `connect`, `today`, `notes_root`, `clock` e `schedule` existem para
+    os testes.
+
+    `notes` é a lista da partida: serve às instruções e aos recursos. `training_constraints`
+    e `cycle_state` releem o cofre a cada chamada. Quem põe o servidor no ar chama
+    `server.restriction_watch.start()`, que agenda a releitura da partida (ADR 0009).
 
     `writable` registra as ferramentas de escrita na pasta do agente (ADR 0013); só o
     transporte HTTP o liga. Mesmo assim, elas só aparecem e só rodam com `training:write`.
@@ -399,6 +475,9 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
         )
     server = TrainingServer(name="training-tracker", version=__version__,
                             instructions=instructions)
+    watch = mcp_restrictions.RestrictionWatch(
+        lambda: mcp_restrictions.read_constraints(notes_root), clock, schedule)
+    server.restriction_watch = watch
 
     def query(fn):
         # Erros viram mensagens fixas: nada de URL, argumento ou texto do banco.
@@ -496,11 +575,12 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
         "routine to a routine letter with the block of the current-cycle note. Source: "
         f"{CYCLE_SOURCE}. Units: " + "; ".join(f"{k}: {v}" for k, v in CYCLE_UNITS.items())
         + ". `state.status` is ok, not_configured (no block in the note), invalid_block "
-        "(the reason names the key) or unavailable (database). Workouts without a mapped "
+        "(the reason names the key) or unavailable (the database or the note could not be "
+        "read). The note is read at each call. Workouts without a mapped "
         "routine are counted in `unclassified_sessions`. The result carries "
         "`data_through`, the date of the most recent data in the view. No arguments."))
     def cycle_state_tool() -> dict:
-        return safe_cycle_state(served_notes, connect, today, notes_root)
+        return safe_cycle_state(connect, today, notes_root)
 
     @server.tool(annotations=READ_ONLY, description=(
         "Operational restrictions and the current training cycle from the methodology "
@@ -511,32 +591,40 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
         "appears in the server instructions. `precedence` lists the order, highest first: "
         "restrictions and RPE ceilings, then `cycle_state` (next routine, mesocycle week), "
         "then the living plan, then the prose of the current-cycle note. Refuse or adapt on "
-        "conflict with a restriction, citing the note. Read-only."))
-    def training_constraints() -> dict:
-        restrictions = []
-        current_cycle = []
-        for note in served_notes:
-            role = mcp_notes.note_role_of(note, notes_root)
-            if role not in ("restrictions", "current_cycle"):
-                continue
+        "conflict with a restriction, citing the note. The notes are read at each call. The "
+        "error restrictions_unavailable means that no restriction could be read, not that there "
+        "is none: do not prescribe, not even a warm-up, a substitute or an existing routine or "
+        "plan, tell the owner, and do not use the snapshot in the server "
+        "instructions instead. `unavailable` lists the notes that could not be read, or that were "
+        "read and may be cut, and why (empty when all were read whole). When `warning` is "
+        "present, notes are missing or may be cut, or there are "
+        "fewer restrictions than before: confirm with the owner before prescribing. If a "
+        "restriction may be missing, ask which ones apply now; until the owner answers, give no "
+        "exercise, load, RPE, warm-up or substitute, and do not send the owner to an existing "
+        "routine or plan. With `warning`, the owner's own answer in this conversation is enough, "
+        "and it never loosens a restriction in this result; it does not lift the error "
+        "restrictions_unavailable. Read-only."))
+    def training_constraints() -> dict[str, Any]:  # `dict` puro não gera conteúdo estruturado
+        read, reference = watch.read()
+        if not read.restrictions:
+            raise ToolError(NO_RESTRICTIONS)
+        for note, _ in read.restrictions + read.current_cycle:
             try:
-                text = mcp_notes.read_note(note, notes_root)
-            except (PermissionError, OSError):
-                continue
-            entry = {
-                "uri": f"notes://methodology/{quote(note.relative)}",
-                "updated": note.updated,
-                "text": text,
-            }
-            if role == "restrictions":
-                restrictions.append(entry)
-            else:
-                current_cycle.append(entry)
+                add_note_resource(note)
+            except OSError:  # sumiu depois de lida: a próxima chamada registra
+                pass
+        unavailable = [item.entry() for item in read.unavailable]
+        # Papel None é uma pasta que pode esconder uma restrição.
+        restriction_missing = reference is not None or any(
+            item.role != "current_cycle" for item in read.unavailable)
+        warning = constraints_warning(unavailable, read.count, reference, restriction_missing)
         return {
-            "restrictions": restrictions,
-            "current_cycle": current_cycle,
+            **({"warning": warning} if warning else {}),
+            "restrictions": [entry for _, entry in read.restrictions],
+            "current_cycle": [entry for _, entry in read.current_cycle],
             "living_plan": living_plan(),
-            "cycle_state": safe_cycle_state(served_notes, connect, today, notes_root),
+            "unavailable": unavailable,
+            "cycle_state": safe_cycle_state(connect, today, notes_root, read),
             "precedence": PRECEDENCE,
             "source": "methodology notes and the agent folder, read-only here",
         }
@@ -544,10 +632,10 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
     def living_plan():
         """O plano vivo lido do disco a cada chamada: pode ter sido criado depois da partida."""
         path = agent.plan_path()
-        if path.is_symlink() or not path.is_file():
-            return []
-        note = mcp_notes.Note(agent.relative(path), path)
         try:
+            if path.is_symlink() or not path.is_file():
+                return []
+            note = mcp_notes.Note(agent.relative(path), path)
             text = mcp_notes.read_note(note, notes_root)
         except (PermissionError, OSError, UnicodeDecodeError):
             return []
@@ -560,24 +648,30 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
                 "time and the version.")
 
     registered = set()
+    registering = threading.Lock()
 
     def add_note_resource(note):
         uri = f"notes://methodology/{quote(note.relative)}"
-        if uri in registered:
-            return
-        server.add_resource(FunctionResource(
-            uri=uri,
-            name=note.relative,
-            title=f"Note: {note.relative}",
-            description=note_description(note),
-            mime_type="text/markdown",
-            fn=lambda note=note: mcp_notes.read_note(note, notes_root),
-        ))
-        # Só depois do registro: uma falha transitória (stat) deixa a próxima escrita tentar de novo.
-        registered.add(uri)
+        with registering:  # chamadas simultâneas: o SDK registraria o URI repetido no log
+            if uri in registered:
+                return
+            server.add_resource(FunctionResource(
+                uri=uri,
+                name=note.relative,
+                title=f"Note: {note.relative}",
+                description=note_description(note),
+                mime_type="text/markdown",
+                fn=lambda note=note: mcp_notes.read_note(note, notes_root),
+            ))
+            # Só depois do registro: uma falha transitória (stat) deixa a próxima escrita tentar
+            # de novo.
+            registered.add(uri)
 
     for note in served_notes:
-        add_note_resource(note)
+        try:
+            add_note_resource(note)
+        except OSError:  # sumiu entre a listagem e o registro: não impede a partida
+            continue
 
     if writable:
         if mcp_agent_notes.SUPPORTED:
@@ -855,12 +949,14 @@ def main_http():
     notes = mcp_notes.allowed_notes()
     mcp_agent_notes.setup_log()
     mcp_hevy.setup_log()
+    mcp_restrictions.setup_log()
     hevy = mcp_hevy.Hevy.from_env(history=hevy_history())
-    app = build_http_app(build_server(notes=notes, writable=True, hevy=hevy), keys, allowed,
-                         audience)
+    server = build_server(notes=notes, writable=True, hevy=hevy)
+    app = build_http_app(server, keys, allowed, audience)
     print(http_startup_line(notes, port, allowed), file=sys.stderr)
     import uvicorn
 
+    server.restriction_watch.start()
     # Um worker: o cache de jti fica na memória. Sem log de acesso: nada de URL no log.
     uvicorn.run(app, host=host, port=port, access_log=False, log_level="warning")
     return 0
@@ -869,9 +965,11 @@ def main_http():
 def main(argv=None, http=False):
     if http:
         return main_http()
+    mcp_restrictions.setup_log()
     notes = mcp_notes.allowed_notes()
     server = build_server(notes=notes)
     print(startup_line(notes), file=sys.stderr)
+    server.restriction_watch.start()
     server.run("stdio")
     return 0
 
