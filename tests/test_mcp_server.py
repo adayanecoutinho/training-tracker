@@ -651,6 +651,26 @@ class LiveConstraintsTests(LiveConstraintsCase):
                 self.assertNotIn("warning", payload)
                 self.assertTrue(self.served(payload).endswith("\n\n" + text))
 
+    def test_delimiters_with_trailing_spaces_never_warn(self):
+        server = self.start()
+        for text in ("--- \ntags: [a]\n---\nRegra.\n", "---\ntags: [a]\n---  \nRegra.\n",
+                     "---\t\r\ntags: [a]\r\n--- \r\nRegra.\r\n",
+                     "\ufeff---\ntags: [a]\n---\nRegra.\n"):
+            with self.subTest(text):
+                self.note("rules/teto-rpe.md", text)
+                payload = self.constraints(server)
+                self.assertNotIn("warning", payload)
+                self.assertEqual(payload["unavailable"], [])
+                self.assertTrue(self.served(payload).endswith(text.lstrip("\ufeff")))
+
+    def test_note_with_only_an_indented_underlined_title_is_not_read(self):
+        server = self.start()
+        for text in ("  Teto de RPE\n  ===\n", "   Teto de RPE\n---\n", "Teto\n   --\n"):
+            with self.subTest(text):
+                self.note("rules/teto-rpe.md", text)
+                payload = self.constraints(server)
+                self.assert_missing(payload, "rules/teto-rpe.md", "empty")
+
     def test_incomplete_cycle_note_warns_and_keeps_the_computed_state(self):
         server = self.start()
         for text, status in (("---\ndescription: x\nCiclo ficticio.\n", "not_configured"),
@@ -852,6 +872,251 @@ class LiveConstraintsTests(LiveConstraintsCase):
                                          "rules/restricoes.md", "rules/teto-rpe.md"])
 
 
+class CutCycleBlockTests(LiveConstraintsCase):
+    """Nenhum id de um bloco cortado ou malformado sai, nas três saídas (ADR 0010)."""
+
+    LEFT_OUT = "> [Part of this note was left out: its front matter is cut or malformed"
+    HEADER = ("---\ndescription: fictícia\nnota: |\n  um\n ---\n  dois\nciclo_inicio: 2026-11-02\n"
+              "rotina_A: zq-a\nrotina_B:\n\n  - zq-b\n# rotina_C: zq-c\nrotina_D: [zq-d,\nzq-e]\n"
+              "rotina_F:\n  - zq-f\n# comentário\n  - zq-g\n")
+    BLOCK = ("ciclo_inicio: 2026-11-02\nciclo_semanas: 6\nfila_alternada: [A]\nsemana_conta_com: [A]\n"
+             "rotina_A: zq-a\n")
+
+    def outputs(self, server, uri="notes://methodology/current-cycle.md"):
+        """(`training_constraints`, recurso da nota, instruções de um servidor que parte agora)."""
+        async def run():
+            async with Client(server) as client:
+                result = await client.call_tool("training_constraints", {})
+                resource = await client.read_resource(uri)
+            async with Client(self.start()) as client:
+                return result, resource.contents[0].text, client.instructions
+        result, resource, instructions = call(run)
+        self.assertFalse(result.is_error, result.content[0].text)
+        return json.loads(result.content[0].text), resource, instructions
+
+    def assert_no_id(self, *outputs):
+        for output in outputs:
+            self.assertNotIn("zq", json.dumps(output))
+
+    def test_cut_at_any_line_never_shows_an_id_and_says_what_is_missing(self):
+        server = self.start()
+        path = self.root / "current-cycle.md"
+        cuts = []
+        # No fim de cada linha e um caractere antes; corte em todo caractere: test_mcp_cycle.py.
+        for newline in ("\n", "\r\n"):
+            whole = (self.HEADER + "Corpo zq-z.\n").replace("\n", newline).encode("utf-8")
+            ends = [index + 1 for index, byte in enumerate(whole) if byte == ord("\n")]
+            cuts += [whole[:size] for end in ends[1:] for size in (end - len(newline) - 1, end)]
+
+        async def run():
+            results = []
+            async with Client(server) as client:
+                for cut in cuts:
+                    path.write_bytes(cut)
+                    result = await client.call_tool("training_constraints", {})
+                    resource = await client.read_resource("notes://methodology/current-cycle.md")
+                    results.append((json.loads(result.content[0].text),
+                                    resource.contents[0].text, self.start().instructions))
+            return results
+
+        for cut, (payload, resource, instructions) in zip(cuts, call(run), strict=True):
+            with self.subTest(cut):
+                self.assert_no_id(payload, resource, instructions)
+                self.assert_missing(payload, "current-cycle.md", "incomplete")
+                texts = (payload["current_cycle"][0]["text"], resource, instructions)
+                text = cut.decode("utf-8")
+                key = text.find("ciclo_inicio")
+                for served in texts:
+                    if key < 0:
+                        self.assertIn(text.rstrip(), served)
+                    else:
+                        self.assertIn(text[:key] + "\n" + self.LEFT_OUT, served)
+                self.assertEqual(payload["cycle_state"]["state"]["status"],
+                                 "not_configured" if key < 0 else "invalid_block")
+
+    def test_item_after_a_heading_in_an_open_block_is_left_out_with_the_warning(self):
+        self.note("current-cycle.md", "---\ndescription: x\nrotina_A:\n  - zq-a\n  - zq-b\n# Nota\n"
+                  "\n- item real\n")
+        payload, resource, instructions = self.outputs(self.start())
+        self.assert_no_id(payload, resource, instructions)
+        self.assert_missing(payload, "current-cycle.md", "incomplete")
+        for served in (payload["current_cycle"][0]["text"], resource, instructions):
+            self.assertNotIn("item real", served)
+            self.assertIn(self.LEFT_OUT, served)
+
+    def test_malformed_block_is_left_out_of_every_output(self):
+        server = self.start()
+        for block in ("rotina_A: zq-a\n  Max RPE 8\n ---", "nota: x\n ---\n\"rotina_A\": zq-a",
+                      "ciclo_inicio: 2026-11-02\n ---\nrotina_A: zq-a", "rotina-A: zq-a",
+                      "  rotina_A: zq-a", "rotina_A: [zq-a,\nzq-b]",
+                      "rotina_A:\n  - zq-a\n# c\n  - zq-b"):
+            with self.subTest(block):
+                self.note("current-cycle.md", f"---\n{block}\n---\nFase.\n")
+                payload, resource, instructions = self.outputs(server)
+                self.assert_no_id(payload, resource, instructions)
+                self.assert_missing(payload, "current-cycle.md", "malformed")
+                for served in (payload["current_cycle"][0]["text"], resource, instructions):
+                    self.assertIn(self.LEFT_OUT, served)
+                    self.assertIn("\n\nFase.", served)
+                self.assertEqual(payload["cycle_state"]["state"]["status"], "invalid_block")
+
+    def test_text_next_to_a_valid_block_is_said_and_the_state_is_computed(self):
+        server = self.start()
+        for lines in ("nota: |\n  um\n ---\n", "Max RPE 8\n"):
+            with self.subTest(lines):
+                self.note("current-cycle.md", f"---\n{lines}{self.BLOCK}---\nFase.\n")
+                payload, resource, instructions = self.outputs(server)
+                self.assert_no_id(payload, resource, instructions)
+                self.assert_missing(payload, "current-cycle.md", "malformed")
+                self.assertIn(self.LEFT_OUT, payload["current_cycle"][0]["text"])
+                # O banco falso não conecta: o bloco foi lido, e só o cálculo ficou sem dados.
+                self.assertEqual(payload["cycle_state"]["rules"]["alternating"], ["A"])
+
+    def test_valid_block_with_a_comment_between_items_has_no_warning(self):
+        self.note("current-cycle.md", "---\n" + self.BLOCK.replace(
+            "rotina_A: zq-a", "rotina_A:\n  - zq-a\n  # versao curta\n  - zq-b") + "---\nFase.\n")
+        payload, resource, instructions = self.outputs(self.start())
+        self.assert_no_id(payload, resource, instructions)
+        self.assertNotIn("warning", payload)
+        self.assertTrue(payload["current_cycle"][0]["text"].endswith("`.\n\nFase.\n"))
+        self.assertEqual(payload["cycle_state"]["rules"]["alternating"], ["A"])
+
+    def test_cycle_note_with_no_text_left_keeps_the_invalid_block(self):
+        server = self.start()
+        for text in ("---\nrotina_A: zq-a\n", "---\nrotina_A: zq-a\n---\n# Ciclo\n"):
+            with self.subTest(text):
+                self.note("current-cycle.md", text)
+                payload = self.constraints(server)
+                self.assert_no_id(payload)
+                self.assert_missing(payload, "current-cycle.md", "withheld")
+                self.assertEqual(payload["cycle_state"]["state"]["status"], "invalid_block")
+
+    def test_archived_note_with_a_cut_block_is_marked(self):
+        for name, text in {"cortada": "---\ntags: [a]\nrotina_A:\n\n- zq-a\n",
+                           "malformada": "---\nrotina_A: zq-a\nsolto\n---\nFase.\n"}.items():
+            with self.subTest(name):
+                self.note("arquivo/ciclo-antigo.md", text)
+                payload, resource, instructions = self.outputs(
+                    self.start(), "notes://methodology/arquivo/ciclo-antigo.md")
+                self.assert_no_id(payload, resource, instructions)
+                self.assertIn(self.LEFT_OUT, resource)
+                self.assertNotIn("warning", payload)  # não é restrição nem o ciclo atual
+
+    def test_restriction_note_with_an_open_block_keeps_prose_like_a_key(self):
+        text = "---\nRotina A: sem stiff\nMax RPE 8\n"
+        self.note("rules/teto-rpe.md", text)
+        payload, resource, instructions = self.outputs(
+            self.start(), "notes://methodology/rules/teto-rpe.md")
+        self.assert_missing(payload, "rules/teto-rpe.md", "incomplete")
+        for served in (payload["restrictions"][1]["text"], resource):
+            self.assertTrue(served.endswith("\n\n" + text))
+        self.assertIn(text.rstrip(), instructions)
+
+    def test_misspelled_key_without_spaces_is_suspicious_in_a_restriction_note(self):
+        server = self.start()
+        for line in ("rotina-A: zq-a", "- rotina-A: zq-a", "Rotina-A : zq-a", "rotina\\_A: zq-a",
+                     "**rotina\\_A**: zq-a"):
+            with self.subTest(line):
+                self.note("rules/teto-rpe.md", f"---\n{line}\n---\nMax RPE 8\n")
+                payload = self.constraints(server)
+                self.assert_no_id(payload)
+                self.assert_missing(payload, "rules/teto-rpe.md", "malformed")
+                self.note("rules/teto-rpe.md", f"---\nMax RPE 8\n{line}\n")
+                payload = self.constraints(server)
+                self.assert_no_id(payload)
+                self.assert_missing(payload, "rules/teto-rpe.md", "incomplete")
+
+    def test_first_line_with_other_dashes_hides_the_block_and_warns(self):
+        server = self.start()
+        for opening in ("----", "--", "—", "\u200b---"):
+            with self.subTest(opening):
+                self.note("current-cycle.md", f"{opening}\nfoco: x\n{self.BLOCK}---\nFase.\n")
+                payload, resource, instructions = self.outputs(server)
+                self.assert_no_id(payload, resource, instructions)
+                self.assert_missing(payload, "current-cycle.md", "incomplete")
+                for served in (payload["current_cycle"][0]["text"], resource, instructions):
+                    self.assertIn(f"{opening}\nfoco: x\n\n{self.LEFT_OUT}", served)
+                self.assertEqual(payload["cycle_state"]["state"]["status"], "invalid_block")
+                self.note("current-cycle.md", f"{opening}\nfoco: x\n---\nFase.\n")
+                self.assertNotIn("warning", self.constraints(server))
+
+    def test_separator_next_to_the_opening_does_not_hide_the_block(self):
+        server = self.start()
+        for mark in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r"):
+            for opening in (f"{mark}---\n", f"---{mark}"):
+                with self.subTest(opening):
+                    self.note("current-cycle.md", f"{opening}{self.BLOCK}---\nFase.\n")
+                    payload, resource, instructions = self.outputs(server)
+                    self.assert_no_id(payload, resource, instructions)
+                    self.assert_missing(payload, "current-cycle.md", "withheld")
+                    self.assertIn(self.LEFT_OUT, resource)
+                    self.assertEqual(payload["cycle_state"]["state"]["status"], "invalid_block")
+
+    def test_whole_cycle_note_with_an_emoji_property_has_no_warning(self):
+        self.note("current-cycle.md", f"---\n🏋️ foco: x\n📅: 2026-01-01\n{self.BLOCK}---\nFase.\n")
+        payload = self.constraints(self.start())
+        self.assertNotIn("warning", payload)
+        self.assertEqual(payload["cycle_state"]["rules"]["alternating"], ["A"])
+
+    def test_restriction_note_with_an_open_block_is_cut_at_an_exact_key(self):
+        self.note("rules/teto-rpe.md", "---\nMax RPE 8\nrotina_A: zq-a\nSem stiff\n")
+        payload, resource, instructions = self.outputs(
+            self.start(), "notes://methodology/rules/teto-rpe.md")
+        self.assert_no_id(payload, resource, instructions)
+        self.assert_missing(payload, "rules/teto-rpe.md", "incomplete")
+        for served in (payload["restrictions"][1]["text"], resource, instructions):
+            self.assertIn("---\nMax RPE 8\n\n" + self.LEFT_OUT, served)
+            self.assertNotIn("Sem stiff", served)
+
+    def test_closed_restriction_note_keeps_prose_like_a_key(self):
+        text = "---\nRotina A: sem stiff\ntags: [a]\n---\nMax RPE 8\n"
+        self.note("rules/teto-rpe.md", text)
+        payload = self.constraints(self.start())
+        self.assertNotIn("warning", payload)
+        self.assertTrue(payload["restrictions"][1]["text"].endswith("\n\n" + text))
+
+    def test_rule_that_leaves_with_a_malformed_header_is_said(self):
+        server = self.start()
+        for text, kept in (("---\nrotina_A: zq-a\nnota: x\n ---\nMax RPE: 8\n---\nfim\n", "fim\n"),
+                           # O `---` no começo do corpo é texto, não outro front matter.
+                           ("---\nrotina_A: zq-a\n---\n---\nMax RPE: 8\n\n---\n",
+                            "---\nMax RPE: 8\n\n---\n")):
+            with self.subTest(text):
+                self.note("rules/teto-rpe.md", text)
+                payload = self.constraints(server)
+                self.assert_no_id(payload)
+                self.assert_missing(payload, "rules/teto-rpe.md", "malformed")
+                self.assertIn("could not be read, or may be cut or malformed: ", payload["warning"])
+                served = payload["restrictions"][1]["text"]
+                self.assertIn(self.LEFT_OUT, served)
+                self.assertTrue(served.endswith("\n\n" + kept))
+
+    def test_a_cut_restriction_note_does_not_touch_a_whole_one(self):
+        whole = "---\ntags: [a]\n---\nRotina A: sem stiff\n\n---\n\nrotina_A: no corpo\n"
+        self.note("rules/restricoes.md", whole)
+        self.note("rules/teto-rpe.md", "---\nMax RPE 8\nrotina_A: zq-a\nSem stiff\n")
+        payload, resource, instructions = self.outputs(
+            self.start(), "notes://methodology/rules/restricoes.md")
+        self.assert_no_id(payload, resource, instructions)
+        self.assert_missing(payload, "rules/teto-rpe.md", "incomplete")
+        for served in (payload["restrictions"][0]["text"], resource):
+            self.assertTrue(served.endswith("\n\n" + whole))
+        self.assertIn(whole.rstrip(), instructions)
+
+    def test_restriction_note_with_no_text_left_was_not_read(self):
+        server = self.start()
+        for text in ("---\n# Teto\nrotina_A: zq-a\nMax RPE 8\n",
+                     "---\nrotina_A: zq-a\nMax RPE 8\n---\n# Teto\n"):
+            with self.subTest(text):
+                self.note("rules/teto-rpe.md", text)
+                self.note("rules/restricoes.md", "Regra ficticia um.")
+                payload = self.constraints(server)
+                self.assert_missing(payload, "rules/teto-rpe.md", "withheld")
+                self.assertEqual(self.names(payload), ["restricoes.md"])
+                (self.root / "rules/restricoes.md").unlink()
+                self.assert_error(server)
+
+
 class RestrictionWatchTests(LiveConstraintsCase):
     """A quantidade de restrições contra a de antes, com relógio e agenda falsos (ADR 0009)."""
 
@@ -899,6 +1164,19 @@ class RestrictionWatchTests(LiveConstraintsCase):
         self.assertEqual([record.getMessage() for record in logs.records],
                          ["restrictions_event code=fewer_since_start read=2 start=3"])
         self.assert_quiet(server, 2)
+
+    def test_reread_with_a_malformed_or_withheld_note_keeps_the_start_count(self):
+        for text in ("---\nrotina_A: zq-a\n---\nRegra.\n", "---\nrotina_A: zq-a\n---\n"):
+            with self.subTest(text):
+                self.time = FakeTime()
+                self.note("rules/restricoes-2.md", "Regra ficticia dois.")
+                self.note("rules/teto-rpe.md", "Teto ficticio.")
+                server = self.start()
+                (self.root / "rules/restricoes-2.md").unlink()
+                self.note("rules/teto-rpe.md", text)
+                self.time.advance(120)
+                self.note("rules/teto-rpe.md", "Teto ficticio.")
+                self.assert_fewer(server, 2, 3)
 
     def test_rename_in_the_middle_of_the_start_reread_leaves_no_warning(self):
         server = self.start()

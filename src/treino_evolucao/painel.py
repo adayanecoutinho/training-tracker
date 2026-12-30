@@ -207,8 +207,7 @@ def parse_targets(text):
 
     lines, _end = mcp_cycle._front_matter_lines(text)
     if lines is None:
-        all_lines = text.splitlines()
-        if all_lines and all_lines[0].strip() == "---" and any(looks_like(x) for x in all_lines):
+        if mcp_cycle.starts_with_hyphens(text) and any(map(looks_like, text.splitlines())):
             raise mcp_cycle.BlockError("front matter with target keys is not closed")
         return None
     targets = {}

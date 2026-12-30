@@ -3,9 +3,11 @@
 Só dados fictícios: ids `rot-ficticia-*`, datas de 2026-11 e regras de exemplo.
 """
 
+import itertools
 import json
 import os
 import tempfile
+import time
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -223,6 +225,10 @@ class BlockTests(unittest.TestCase):
 
 
 ALT_A = "rot-ficticia-a-min"
+LEFT_OUT = ("> [Part of this note was left out: its front matter is cut or malformed, and it may "
+            "hold routine ids.]\n")
+# Quebram linha para `str.splitlines`, mas não para o front matter.
+SEPARATORS = ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r")
 INLINE_LIST = BLOCK.replace("rotina_A: rot-ficticia-a", f"rotina_A: [rot-ficticia-a, {ALT_A}]")
 BLOCK_LIST = BLOCK.replace("rotina_A: rot-ficticia-a",
                            f"rotina_A:\n  - rot-ficticia-a\n  - \"{ALT_A}\"")
@@ -298,7 +304,10 @@ class MultipleRoutineTests(unittest.TestCase):
         text = f"---\nrotina_A:\n  - rot-ficticia-a\n  - {ALT_A}\n# Nota\n\n- item real\n"
         stripped = mcp_cycle.strip_cycle_block(text)
         self.assertNotIn("rot-ficticia", stripped)
-        self.assertIn("- item real", stripped)
+        # `# Nota` pode ser um comentário do YAML, e o item depois dele, um id (ADR 0010).
+        self.assertNotIn("- item real", stripped)
+        self.assertIn(LEFT_OUT, stripped)
+        self.assertEqual(mcp_cycle.withhold_cycle_block(text)[1], "cut")  # gera o `warning`
         with self.assertRaises(mcp_cycle.BlockError):
             mcp_cycle.parse_cycle_block(text)
 
@@ -360,6 +369,229 @@ class StripTests(unittest.TestCase):
             cycle = mcp_notes.Note("current-cycle.md", root / "current-cycle.md")
             self.assertNotIn("rot-ficticia", mcp_notes.read_note(cycle, root))
             self.assertIsNotNone(mcp_cycle.parse_cycle_block(mcp_notes.read_raw(cycle, root)))
+
+
+class CutOrMalformedBlockTests(unittest.TestCase):
+    """O bloco cortado ou malformado não sai, e o que falta é dito (ADR 0010)."""
+
+    HEADER, BODY = BLOCK[:BLOCK.index("# Current")], BLOCK[BLOCK.index("# Current"):]
+
+    def assert_served(self, text, served):
+        self.assertEqual(mcp_cycle.strip_cycle_block(text), served)
+
+    def with_lines(self, lines, before="ciclo_inicio"):
+        """O bloco válido com linhas a mais antes de uma chave."""
+        return BLOCK.replace(f"{before}:", f"{lines}\n{before}:", 1)
+
+    def test_only_three_hyphens_at_the_start_of_the_line_close(self):
+        open_header = self.HEADER.removesuffix("---\n")
+        for closing in ("---\n", "---  \n", "---\t\n", "---\r\n", "--- \r\n"):
+            for start in ("", "\ufeff"):
+                with self.subTest(closing, start=start):
+                    text = start + open_header + closing + self.BODY
+                    self.assert_served(text, self.BODY)
+                    self.assertEqual(mcp_cycle.parse_cycle_block(text), block())
+        self.assert_served(open_header + "---", "")
+        for line in (" ---", "\t---", "----", "--- x", "- --", "--", "---\u00a0", "---\x0c",
+                     "x\u2028---", "x\x85---", "x\x0c---", "x\x0b---"):
+            with self.subTest(line):
+                self.assert_served(f"---\nnota: a\n{line}\nrotina_A: id-x\n",
+                                   f"---\nnota: a\n{line}\n\n{LEFT_OUT}")
+                # Se outro `---` fecha depois, sai o cabeçalho inteiro, com a marca.
+                self.assert_served(f"---\nnota: a\n{line}\nrotina_A: id-x\n---\nFase.\n",
+                                   f"{LEFT_OUT}\nFase.\n")
+
+    def test_opening_out_of_the_rule_hides_the_keys_as_an_open_block(self):
+        for opening in (" ---", "\t---", "---\u00a0", "\ufeff ---", "----", "--", "-", "—", "\u200b---",
+                        "--\u200b-", "\ufeff\u2060----", "- - -", " –– ", "\u2011\u2011\u2011"):
+            with self.subTest(opening):
+                self.assert_served(f"{opening}\nrotina_A: id-x\n---\nFase.\n",
+                                   f"{opening}\n\n{LEFT_OUT}")
+                with self.assertRaises(mcp_cycle.BlockError):
+                    mcp_cycle.parse_cycle_block(f"{opening}\nrotina_A: id-x\n---\nFase.\n")
+                self.assert_served(f"{opening}\ntags: a\n---\nFase.\n",
+                                   f"{opening}\ntags: a\n---\nFase.\n")
+        for mark in SEPARATORS:
+            for opening in (f"{mark}---", f"---{mark}", f"{mark}---{mark}", f"\ufeff{mark}{mark}---"):
+                if opening == "---\r":
+                    continue  # com o `\n`, é a abertura certa em CRLF
+                with self.subTest(opening):
+                    self.assert_served(f"{opening}\nfoco: x\nrotina_A: id-x\n---\nFase.\n",
+                                       f"{opening}\nfoco: x\n\n{LEFT_OUT}")
+                    self.assert_served(f"{opening}\nfoco: x\n", f"{opening}\nfoco: x\n")
+                    # Sem `\n` depois, a chave está na primeira linha, que sai inteira.
+                    self.assert_served(f"{opening}{mark}rotina_A: id-x\nFase.\n", f"\n{LEFT_OUT}")
+        for first in ("", "\u200b", "\x0c", "\x0ctexto", "- x", "--- x", "***", "===", "texto"):
+            with self.subTest(first):  # não é traço: o que vem depois é o corpo
+                self.assert_served(f"{first}\nrotina_A: no corpo\n", f"{first}\nrotina_A: no corpo\n")
+        # Só conta a primeira linha, e nela a primeira parte visível.
+        for text in ("\n---\nrotina_A: no corpo\n", "texto\x0c---\nrotina_A: no corpo\n"):
+            with self.subTest(text):
+                self.assert_served(text, text)
+
+    def test_open_block_is_served_only_up_to_the_first_key(self):
+        for key in ("rotina_A: id-x", "rotina_A:\n\n- id-x", "# rotina_A: id-x",
+                    "#rotina_A: id-x", "# Rotina A: id-x", "rotina_A: [id-w,\nid-x]",
+                    "rotina_A:\n- id-w\n# c\n- id-x", "  rotina_A: id-x", '"rotina_A": id-x',
+                    "'rotina_A' : id-x", "rotina-A: id-x", "- rotina_A: id-x", "Rotina A: id-x",
+                    "- - rotina_A: id-x", "{a: b, rotina_A: id-x}", "? rotina_A\n: id-x",
+                    "rotina_A\n  id-x", "rotina_A id-x", "ciclo_inicio: 2026-11-02\nid-x",
+                    "fila-alternada: [A]\nid-x", " ---\nrotina_A: id-x"):
+            for newline in ("\n", "\r\n"):
+                text = f"---\ndescription: x\n{key}\n# Nota\n\nid-x\n".replace("\n", newline)
+                with self.subTest(text):
+                    served = mcp_cycle.strip_cycle_block(text)
+                    self.assertNotIn("id-", served)
+                    self.assertTrue(served.startswith(f"---{newline}description: x{newline}"))
+                    self.assertTrue(served.endswith("\n" + LEFT_OUT))
+                    with self.assertRaises(mcp_cycle.BlockError) as raised:
+                        mcp_cycle.parse_cycle_block(text)
+                    self.assertNotIn("id-", str(raised.exception))
+
+    def test_block_cut_at_any_character_never_shows_an_id(self):
+        whole = ("---\ndescription: fictícia\nnota: |\n  um\n ---\n  dois\nciclo_inicio: 2026-11-02\n"
+                 "ciclo_semanas: 6\nfila_alternada: [A, B]\nsemana_conta_com:\n  - A\n  - B\n"
+                 "rotina_A: id-a\nrotina_B: [id-b, 'id-c']\nrotina_C:\n  - id-d\n- \"id-e\"\n"
+                 "rotina_D:\n\n  - id-f\n# rotina_E: id-g\nrotina_F: [id-h,\nid-i]\n"
+                 "rotina_G:\n  - id-j\n# comentário\n  - id-k\nCorpo id-z.\n")
+        for newline in ("\n", "\r\n"):
+            for start in ("", "\ufeff"):
+                text = start + whole.replace("\n", newline)
+                key = text.index("ciclo_inicio")
+                for size in range(len(text) + 1):
+                    cut = text[:size]
+                    complete = size >= key + len("ciclo_inicio")  # antes, ainda não há chave
+                    with self.subTest(cut):
+                        self.assert_served(cut, f"{text[:key]}\n{LEFT_OUT}" if complete else cut)
+
+    def test_malformed_closed_block_is_left_out_and_said(self):
+        for lines in ("nota: |\n  um\n ---\n  rotina_A: id-x", '"rotina_A": id-x',
+                      "rotina-A: id-x", "  rotina_A: id-x", "- rotina_A: id-x",
+                      "{rotina_A: id-x}", "meta: {a: b, rotina_A: id-x}", "? rotina_A\n: id-x",
+                      "rotina_A id-x", "rotina_A\n  - id-x", "rotina_A: id-x\n  Max RPE 8",
+                      "rotina_A: id-x\n  Max RPE 8\n ---", "rotina_A: id-x\n ---",
+                      "rotina_A: id-x\nMax RPE 8", "rotina_A: id-x\ntags: a\n\n- Max RPE 8",
+                      "rotina_A: id-x\nnota: x\n ---\nMax RPE: 8",
+                      "rotina_A: [id-w,\nid-x]", "rotina_A: [id-w,\n  id-x]",
+                      "rotina_A:\n- id-w\n# c\n- id-x", "rotina_A:\n\n- id-x",
+                      'meta: {"a": 1, rotina_A: id-x}', "meta: {a: 'b', rotina_A: id-x}",
+                      "meta: {a: {b: 1}, rotina_A: id-x}", "texto solto\n# rotina_A: id-x",
+                      "  rotina_A id-x", "- rotina_A id-x", "  rotina_A\n  : id-x",
+                      "nota: x rotina_A: id-x", "tags: [a]rotina_A: id-x", "meta: [rotina_A: id-x]",
+                      "**rotina_A**: id-x", "“rotina_A”: id-x", "&a rotina_A: id-x",
+                      "!!str rotina_A: id-x", "ROTINA_A: id-x", "Rotina semanal: id-x"):
+            for newline in ("\n", "\r\n"):
+                text = f"---\n{lines}\n---\nCorpo.\n".replace("\n", newline)
+                with self.subTest(text):
+                    self.assert_served(text, f"{LEFT_OUT}\nCorpo.{newline}")
+                    with self.assertRaises(mcp_cycle.BlockError) as raised:
+                        mcp_cycle.parse_cycle_block(text)
+                    self.assertNotIn("id-", str(raised.exception))
+
+    def test_no_combination_of_symbols_around_a_key_shows_the_id(self):
+        befores = ("", "  ", "\t", "\u00a0", "- ", "- - ", "? ", "> ", "* ", "**", "'", '"', "“", "`",
+                   "{", "[", "[[", "&a ", "*a ", "!!str ", "!x ", "%", "@", "| ", "nota: ", "nota: x ",
+                   "nota: &a {b: ", 'm: {"a": 1, ', "m: {a: {b: 1}, ", "m: [a, ", "t: [a]", "a, b ")
+        keys = ("rotina_A", "Rotina_a", "ROTINA_A1", "rotina\\_A", "fila_alternada", "ciclo_inicio")
+        openings = ("---", "----", "--", "—", "\u200b---", " ---\u00a0")
+        afters = (": ", " : ", ":", " ", "' : ", '": ', "**: ", "\n  : ", ":\n  - ", ": &a ", ": [a, ",
+                  ": {b: ")
+        around = (("", ""), ("solto\n", ""), ("tags: [a]\n", ""), ("", "\n ---"), ("# c\n", "\n# c"),
+                  ("a: |\n  b\n", "\nsolto"))
+        leaks = []
+        for opening, before, key, after, (above, below) in itertools.product(
+                openings, befores, keys, afters, around):
+            header = f"{opening}\n{above}{before}{key}{after}id-x{below}\n"
+            for text in (header, header + "---\nCorpo.\n"):
+                served = mcp_cycle.strip_cycle_block(text)
+                if "id-x" in served or LEFT_OUT not in served:
+                    leaks.append(text)
+        self.assertEqual(leaks[:5], [])
+
+    def test_error_names_the_key_and_never_its_value(self):
+        for line in ("rotina_A id-x nota: y", "- rotina_A id-x: y", "rotina id-x: y"):
+            with self.subTest(line), self.assertRaises(mcp_cycle.BlockError) as raised:
+                mcp_cycle.parse_cycle_block(f"---\n{line}\n---\n")
+            self.assertIn("rotina", str(raised.exception))
+            self.assertNotRegex(str(raised.exception), "id[-_]x")
+        # Até 8 letras ou números é o tamanho de um rótulo; mais que isso pode ser um id.
+        for lines, message in {
+                "rotina_E: x": "routine keys without a queue entry: rotina_E",
+                "rotina_abcd1234: x": "routine keys without a queue entry: rotina_abcd1234",
+                "rotina_abcd12345: x": "routine keys without a queue entry: rotina",
+                "rotina_ab_cd: x\nrotina_ef_gh: x": "routine keys without a queue entry: rotina",
+                "rotina_A: x": "rotina_A appears more than once",
+                "rotina_abcd12345: x\nrotina_abcd12345: y": "rotina appears more than once"}.items():
+            with self.subTest(lines), self.assertRaises(mcp_cycle.BlockError) as raised:
+                mcp_cycle.parse_cycle_block(self.with_lines(lines))
+            self.assertEqual(str(raised.exception), message)
+
+    def test_valid_block_in_a_simple_header_leaves_without_the_mark(self):
+        for name, text in {
+                "simples": BLOCK, "listas": BLOCK_LIST,
+                "comentário entre itens": BLOCK_LIST.replace("\n  - \"", "\n  # curta\n  - \""),
+                "comentário antes dos itens": BLOCK_LIST.replace("rotina_A:", "rotina_A:\n  # duas"),
+                "linha só com espaços": BLOCK_LIST.replace("\n  - \"", "\n  \n  - \""),
+                "comentário na fila": BLOCK.replace("[A, B]\nextras", "\n  # c\n- A\n  # c\n- B\nextras"),
+                "outras chaves": self.with_lines(
+                    "# c\n\nlista: # b\n- c\ntags:\n\n  - a\n'com aspas': 1\nnota: |\n  um\n\n  dois\n"
+                    "tags: !!seq\n- a\nt: &t\n- a\n\"a \\\" b\": x\na:b: c\nvazia:"),
+                "emoji e símbolos": self.with_lines(
+                    "🏋️ foco: x\n📅: 2026-01-01\nnota:\tx\n$x: 1\n(a): x\n→ meta: x\nvazia:\t"),
+                "lista de várias linhas": self.with_lines("aliases: [\n  b,\n]\nmapa: {\n  a: 1\n}"),
+                "chave comentada": self.with_lines("# rotina_Z: antiga")}.items():
+            for newline in ("\n", "\r\n"):
+                with self.subTest(name, newline=newline):
+                    note = text.replace("\n", newline)
+                    self.assert_served(note, self.BODY.replace("\n", newline))
+                    self.assertIsNotNone(mcp_cycle.parse_cycle_block(note))
+
+    def test_valid_block_next_to_loose_text_is_used_and_the_mark_stays(self):
+        # O texto solto pode ser parte da nota: sai com o cabeçalho, mas é dito.
+        for lines in ("Max RPE 8", "nota: |\n  um\n ---\n  dois", " ---\nMax RPE: 8", "a:b",
+                      "🏋️ Max RPE 8", "b]", "]]",
+                      *(f"{symbol}Max RPE: 8" for symbol in (*">*[]{}!|`+-~=&%@", "> ", "* ", "**"))):
+            with self.subTest(lines):
+                text = self.with_lines(lines)
+                self.assertEqual(mcp_cycle.parse_cycle_block(text), block())
+                self.assert_served(text, f"{LEFT_OUT}\n{self.BODY}")
+
+    def test_notes_without_a_key_are_served_as_before(self):
+        body = "# Nota\n\nrotina_A: no corpo\n\n---\n\n ---\nfim\n"
+        for name, header in {
+                "sem front matter": "", "sem bloco": "---\ntags: [a]\n---\n",
+                "multilinha": "---\nnota: |\n  um\n ---\n  dois\n---\n",
+                "solto": "---\ntexto solto\n---\n",
+                "chave comentada": "---\n# rotina_A: id-ficticio\n  # Rotina B: x\ntags: [a]\n---\n",
+                "espaço no fim": "--- \ntags: [a]\n---  \n"}.items():
+            with self.subTest(name):
+                self.assert_served(header + body, header + body)
+                self.assertIsNone(mcp_cycle.parse_cycle_block(header + body))
+        for text in ("", "\n---\na: 1\n", "texto\n---\n", "----\na: 1\n", "---\na: 1\nTexto.\n"):
+            with self.subTest(text):
+                self.assert_served(text, text)
+
+    def test_any_note_with_a_block_name_loses_the_header_with_the_mark(self):
+        for line in ("tags: [rotina_treino]", "description: trocar rotina_A e rotina_B"):
+            with self.subTest(line):
+                self.assert_served(f"---\n{line}\n---\nCorpo.\n", f"{LEFT_OUT}\nCorpo.\n")
+
+    def test_long_lines_are_served_in_linear_time(self):
+        size = mcp_notes.MAX_BYTES - 100
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "current-cycle.md").touch()
+            note = mcp_notes.Note("current-cycle.md", root / "current-cycle.md")
+            for name, text in {
+                    "rotina-": "---\n" + "rotina-" * (size // 7) + "!",
+                    "{,": "---\nx: " + "{," * (size // 2) + "\n---\nFase.\n",
+                    "{": "---\nx: " + "{" * size + "\n---\nFase.\n",
+                    "espaços": "---\nrotina_A: i\nabc" + " " * size + "x\n---\nFase.\n"}.items():
+                with self.subTest(name):
+                    (root / "current-cycle.md").write_text(text, encoding="utf-8")
+                    started = time.perf_counter()
+                    mcp_notes.read_note(note, root, doubts=[])
+                    self.assertLess(time.perf_counter() - started, 1)
 
 
 class TimezoneTests(unittest.TestCase):

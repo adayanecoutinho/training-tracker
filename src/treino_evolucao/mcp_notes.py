@@ -19,7 +19,7 @@ from urllib.parse import unquote
 from .env import ROOT, load_env
 from .mcp_agent_notes import folder_name as agent_folder_name
 from .mcp_agent_notes import version_of
-from .mcp_cycle import strip_cycle_block
+from .mcp_cycle import LEFT_OUT, front_matter_end, split_lines, withhold_cycle_block
 
 DIR_VAR = "TREINO_NOTES_DIR"
 DEFAULT_DIR = ROOT / "examples" / "notes"
@@ -289,15 +289,13 @@ def _is_title(lines, index):
     return bool(_HEADING.match(line) or (_UNDERLINED.match(line) and _UNDERLINE.match(below)))
 
 
-def _body_start(lines):
-    """(índice da primeira linha depois do front matter, True se ele abre e nunca fecha).
+class WithheldNoteError(EmptyNoteError):
+    """Nota em que não sobrou texto depois de tirar um front matter cortado ou malformado."""
 
-    Um `---` recuado é parte de um valor de várias linhas e não fecha o bloco.
-    """
-    if not lines or lines[0].strip() != "---":
-        return 0, False
-    end = next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
-    return (1, True) if end is None else (end + 1, False)
+
+def _has_text(lines):
+    return any(char.isalnum() for index in range(len(lines))
+               if not _is_title(lines, index) for char in lines[index])
 
 
 def check_text(text):
@@ -307,12 +305,11 @@ def check_text(text):
     matter que nunca fecha, o arquivo pode ter sido cortado. Não dá para saber onde o bloco
     acabaria: tudo depois do `---` conta como texto, e quem lê recebe o aviso (ADR 0009).
     """
-    lines = text.splitlines()
-    start, never_closes = _body_start(lines)
-    if not any(char.isalnum() for index in range(start, len(lines))
-               if not _is_title(lines, index) for char in lines[index]):
+    lines = split_lines(text)
+    end = front_matter_end(lines)
+    if not _has_text(lines[end or 0:]):
         raise EmptyNoteError
-    return never_closes
+    return end == 0
 
 
 def read_note(note, root=None, doubts=None):
@@ -321,13 +318,20 @@ def read_note(note, root=None, doubts=None):
     Vale para toda nota, não só a do ciclo atual: um ciclo arquivado com o bloco
     também não pode levar os ids das rotinas ao cliente (ADR 0010). A versão é o hash
     curto dos bytes brutos, o `base_version` de `write_agent_note` (ADR 0013). Com
-    a lista `doubts`, uma nota sem texto levanta EmptyNoteError, e a que pode estar cortada
-    põe `incomplete` na lista; o texto servido é o mesmo.
+    a lista `doubts`, uma nota sem texto levanta EmptyNoteError, a que pode estar cortada põe
+    `incomplete` na lista, e a de bloco malformado, `malformed`; o texto servido é o mesmo.
     """
     data = read_bytes(note, root)
     raw = _decode(data)
-    if doubts is not None and check_text(raw):
-        doubts.append("incomplete")
+    served, withheld = withhold_cycle_block(
+        raw, restriction=note_role_of(note, root) == "restrictions")
+    if doubts is not None:
+        if withheld:
+            if not _has_text(split_lines(served.replace(LEFT_OUT, ""))):
+                raise WithheldNoteError
+            doubts.append("incomplete" if withheld == "cut" else "malformed")
+        elif check_text(raw):
+            doubts.append("incomplete")
     header = (f"> Note `{note.relative}`, last updated {note.updated} (file modification time, "
               f"UTC), version `{version_of(data)}`.\n\n")
-    return header + strip_cycle_block(raw)
+    return header + served

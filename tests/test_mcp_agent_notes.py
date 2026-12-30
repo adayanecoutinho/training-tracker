@@ -118,8 +118,28 @@ class ContentTests(unittest.TestCase):
         for text in ("---\nciclo_inicio: 2026-01-05\n---\n# Plano\n",
                      "\ufeff---\nrotina_A: id-ficticio\n---\n",
                      "---\ntags: [x]\n  - rotina-b: y\n# sem fim do front matter\n",
-                     '---\n"ciclo_semanas": 6\n---\n'):
+                     '---\n"ciclo_semanas": 6\n---\n',
+                     "---\nnota:\n ---\nrotina_A: id-ficticio\n---\n"):
             self.assertRefused("cycle_block_refused", text)
+
+    def test_first_line_with_only_dashes_refuses_a_cycle_key_and_nothing_else(self):
+        for opening in (" ---", "---\u00a0", "----", "--", "—", "\u200b---", "---\x0c", "----\x0c"):
+            for rest in ("rotina_A: id-ficticio\n", "\n# Plano\n- rotina-b: id-ficticio\n---\n"):
+                self.assertRefused("cycle_block_refused", f"{opening}\n{rest}")
+            self.assertRefused("cycle_block_refused", f"{opening}\x0crotina_A: id-ficticio\n")
+        for mark in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r"):
+            for start in (f"{mark}---\n", f"---{mark}", f"{mark}---{mark}"):
+                self.assertRefused("cycle_block_refused", f"{start}rotina_A: id-ficticio\n")
+            check_content(f"{mark}---\n# Plano\n".encode("utf-8"))
+        for text in ("----\n# Plano\n", "—\nfoco: x\n---\n", "--\ntexto\n", "\u200b---\na: {b\n"):
+            check_content(text.encode("utf-8"))
+        for text in (" ---\n# Plano\n", "---\u00a0\na: 1\n---\n"):
+            self.assertRefused("front_matter_refused", text)
+
+    def test_indented_hyphens_do_not_close_the_front_matter(self):
+        for text in ("---\na: 1\n ---\n# Plano\n", "---\na: 1\n ---\n---\n# Plano\n"):
+            self.assertRefused("front_matter_refused", text)
+        check_content(b"---\r\na: 1\r\n---  \r\n# Plano\r\n")
 
     def test_only_a_plain_block_mapping_is_accepted(self):
         for text in ("---\n{ciclo: x}\n---\n", "---\nmeta: {ciclo_inicio: 2026-01-05}\n---\n",

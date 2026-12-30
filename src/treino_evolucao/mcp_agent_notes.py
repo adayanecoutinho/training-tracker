@@ -443,14 +443,17 @@ def check_content(data):
     if len(data) > MAX_BYTES:
         raise AgentNoteError("too_large")
     text = data.decode("utf-8").lstrip("\ufeff")
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
+    lines = [line.rstrip("\r\n") for line in mcp_cycle.split_lines(text)]
+    if not mcp_cycle.may_open_block(text):
         return
-    end = next((index for index in range(1, len(lines)) if lines[index].strip() == "---"),
-               None)
+    after = mcp_cycle.front_matter_end(lines)
+    end = after - 1 if after else None  # linha do `---` que fecha
     block = lines[1:] if end is None else lines[1:end]
-    if any(mcp_cycle._looks_like_cycle_key(line) for line in block):
+    checked = text.splitlines()[1:] if end is None else "\n".join(block).splitlines()
+    if any(mcp_cycle._looks_like_cycle_key(line) for line in checked):
         raise AgentNoteError("cycle_block_refused")
+    if not mcp_cycle.starts_with_hyphens(text):
+        return  # `----` ou `—` não abre front matter: é só texto
     if end is None or lines[0] != lines[0].rstrip() or lines[0] != "---":
         raise AgentNoteError("front_matter_refused")
     list_open = False

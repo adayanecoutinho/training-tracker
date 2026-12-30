@@ -692,6 +692,11 @@ class MuscleTargetTests(unittest.TestCase):
                                  {"status": "invalid_block"})
         self.assertEqual(painel.load_targets(self.note("---\nmeta_series_quadriceps: 10\n")),
                          {"status": "invalid_block"})
+        # O mesmo fim de front matter do bloco do ciclo (ADR 0010).
+        for text in ("\ufeff---\nmeta_series_quadriceps: 10\n", "---\nmeta_series_quadriceps: 10\n ---\n",
+                     "---\nmeta_series_quadriceps: 10\n---\u00a0\n"):
+            with self.subTest(text):
+                self.assertEqual(painel.load_targets(self.note(text)), {"status": "invalid_block"})
 
     def test_missing_variable_file_or_block(self):
         with patch.dict(os.environ, {painel.TARGETS_NOTE_VAR: ""}), patch.object(painel, "load_env"):

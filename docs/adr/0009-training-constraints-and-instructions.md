@@ -128,7 +128,8 @@ starting.
    server from starting.
 5. **A front matter that never closes always warns.** The file may have been cut, so the
    note goes into `unavailable` as `incomplete`, and the result starts with the
-   `warning`. The text that was read is still served, because a warning must not hide a
+   `warning`. The text that was read is still served, except what may hold routine ids
+   ([0010](0010-computed-cycle-state.md)), because a warning must not hide a
    restriction: such a note alone in the vault is a success with a warning, not an error.
    With no text after the `---`, it is `empty`. An indented `---` is part of a value and
    does not close the front matter. An incomplete note counts as read in item 7, but not as
@@ -198,6 +199,8 @@ a cut note could still count as read whole, with no warning.
 - A note that starts with `---` as a separator and never closes it always warns. While it
   does, the count at startup does not go down either, so a false warning about fewer
   notes can stay until the restart. Both are on the safe side.
+- A note that is still cut in the read 2 minutes after the start, while another note was
+  removed: the warning about fewer notes stays until the restart.
 - A cut that leaves no text after the `---` counts as an empty note, and so as an absent
   one in the read 2 minutes after the start.
 - Two kinds of note without restrictions still count as read: a title of two or more

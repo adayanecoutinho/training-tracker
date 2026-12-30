@@ -8,14 +8,16 @@ as outras propriedades da nota são ignoradas. As regras da fila (quais fichas
 alternam, quais são extras da semana e o que faz a semana contar) vêm do bloco,
 nunca do código.
 
-O mapa de rotinas (ids opacos do Hevy) não sai do servidor: `strip_cycle_block`
-remove as chaves do ciclo antes de a nota ser servida, e o estado devolve só a
-letra da ficha. Mensagens de erro citam o nome da chave, nunca o valor.
+O mapa de rotinas (ids opacos do Hevy) não sai do servidor: `withhold_cycle_block`
+tira o bloco antes de a nota ser servida, e o estado devolve só a letra da ficha.
+Mensagens de erro citam o nome da chave, nunca o valor.
 """
 
 from __future__ import annotations
 
+import io
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
@@ -26,6 +28,12 @@ SCALAR_KEYS = ("ciclo_inicio", "ciclo_semanas")
 REQUIRED_KEYS = ("ciclo_inicio", "ciclo_semanas", "fila_alternada", "semana_conta_com")
 _LABEL = re.compile(r"^[A-Za-z0-9]{1,8}$")
 _KEY_LINE = re.compile(r"^([A-Za-z0-9_]+)\s*:(.*)$")
+
+LEFT_OUT = ("> [Part of this note was left out: its front matter is cut or malformed, and it may "
+            "hold routine ids.]\n")
+_NOT_A_PROPERTY = ">*#[]{}!|`+-~=&%@"  # começo de texto Markdown ou de valor em fluxo
+KEY_NAMES = (ROUTINE_PREFIX, *LIST_KEYS, *SCALAR_KEYS)
+_SHOWN_KEY = re.compile(r"rotinas?|rotina_[a-z0-9]{1,8}|" + "|".join((*LIST_KEYS, *SCALAR_KEYS)))
 
 
 def is_cycle_key(key: str) -> bool:
@@ -47,6 +55,33 @@ def _looks_like_cycle_key(line: str) -> bool:
         return False
     key = _loose_key(line)
     return key.startswith("rotina") or is_cycle_key(key)
+
+
+def _suspicious(line: str, restriction: bool = False) -> bool:
+    """Linha que pode ter uma chave do ciclo, e portanto um id.
+
+    Vale um nome do bloco com `_` (ou `\\_`, o escape do Markdown) em qualquer posição, ou uma
+    chave frouxa atrás de símbolos.
+    Numa nota de restrição, a chave frouxa não pode ter espaço: "Rotina A: sem stiff" é regra.
+    """
+    lowered = line.lower().replace("\\", "")
+    if any(name in lowered for name in KEY_NAMES):
+        return True
+    start = next((index for index, char in enumerate(lowered) if char.isalnum()), len(lowered))
+    if restriction:
+        return lowered[start:].partition(":")[0].replace("-", "_").startswith(KEY_NAMES)
+    return _looks_like_cycle_key(lowered[start:])
+
+
+def _shown_key(line: str) -> str:
+    """Nome da chave para a mensagem de erro; nunca um texto que possa conter um id.
+
+    O rótulo aparece se tem o tamanho do de uma ficha (até 8 letras ou números).
+    """
+    key, written = _loose_key(line), line.partition(":")[0]
+    if not _SHOWN_KEY.fullmatch(key):
+        return "rotina"
+    return written if written.lower() == key else key
 
 
 def _strict_cycle_line(line: str) -> bool:
@@ -75,15 +110,49 @@ def today_sao_paulo(now: datetime | None = None) -> date:
     return local_date(now or datetime.now(timezone.utc))
 
 
+def split_lines(text: str):
+    """Linhas com o seu fim. Só `\\n` acaba uma linha; U+2028, U+0085 e `\\x0c` são texto."""
+    return io.StringIO(text, newline="\n").readlines()
+
+
+def _is_delimiter(line: str) -> bool:
+    return line.removesuffix("\n").removesuffix("\r").rstrip(" \t") == "---"
+
+
+def front_matter_end(lines):
+    """Índice da primeira linha depois do front matter; 0 se ele nunca fecha; None sem ele.
+
+    Abre na primeira linha do arquivo, depois de um BOM, se houver, e fecha na seguinte que
+    também é `---` no começo da linha, com só espaços ou tabulações depois.
+    """
+    if not lines or not _is_delimiter(lines[0].removeprefix("\ufeff")):
+        return None
+    return next((index + 1 for index in range(1, len(lines)) if _is_delimiter(lines[index])), 0)
+
+
+def starts_with_hyphens(text: str) -> bool:
+    """True se a primeira linha é `---`, também recuado ou com outro espaço Unicode."""
+    return (text.removeprefix("\ufeff").splitlines() or [""])[0].strip() == "---"
+
+
+def may_open_block(text: str) -> bool:
+    """True se a primeira linha só tem traços, fora espaços e caracteres invisíveis.
+
+    Só `---` abre front matter, mas depois de `----` ou `—` também pode vir o bloco do ciclo.
+    Um separador como `\\x0c` ou U+2028, antes ou depois dos traços, não os esconde.
+    """
+    for part in "".join(split_lines(text)[:1]).splitlines():
+        kinds = {unicodedata.category(char) for char in part if not char.isspace()}
+        if kinds - {"Cf"}:
+            return kinds <= {"Pd", "Cf"}
+    return False
+
+
 def _front_matter_lines(text: str):
     """Linhas do front matter (sem os delimitadores) e o índice de fim, ou (None, 0)."""
-    lines = text.splitlines(keepends=True)
-    if not lines or lines[0].strip() != "---":
-        return None, 0
-    for index in range(1, len(lines)):
-        if lines[index].strip() == "---":
-            return lines[1:index], index + 1
-    return None, 0
+    lines = split_lines(text)
+    end = front_matter_end(lines)
+    return (lines[1:end - 1], end) if end else (None, 0)
 
 
 def _unquote(value: str) -> str:
@@ -109,35 +178,61 @@ def _cycle_entries(lines):
     return entries
 
 
-def _drop_cycle_lines(lines):
-    """Linhas sem as que parecem chave do ciclo nem os itens indentados ou `- ` logo abaixo."""
-    kept, dropping = [], False
-    for line in lines:
-        if _looks_like_cycle_key(line):
-            dropping = True
+def _is_simple(header) -> bool:
+    """Só linhas em branco, comentários, propriedades, itens `- ` e linhas recuadas.
+
+    Um `---` recuado, ou qualquer outra linha solta, pode ser texto da nota.
+    """
+    for line in header:
+        text = line.strip()
+        if text == "---":
+            return False
+        if (not text or text[0] == "#" or line[0] in " \t" or text in ("-", "]", "}")
+                or text.startswith("- ")):
             continue
-        if dropping and line.strip() and (line[:1] in (" ", "	") or line.lstrip().startswith("- ")):
-            continue
-        dropping = False
-        kept.append(line)
-    return kept
+        if text[0] in _NOT_A_PROPERTY or not (": " in f"{text} " or ":\t" in text):
+            return False
+    return True
+
+
+def _has_block(header, restriction: bool = False) -> bool:
+    """True se o front matter fechado pode ter o bloco, e não só chaves em comentário."""
+    found = [line for line in header if _suspicious(line, restriction)]
+    return bool(found) and not (
+        all(line.lstrip().startswith("#") for line in found) and _is_simple(header))
+
+
+def withhold_cycle_block(text: str, restriction: bool = False):
+    """(texto que pode ser servido, None | "cut" | "malformed"); a marca LEFT_OUT diz o que saiu.
+
+    - Front matter fechado que pode ter o bloco: sai inteiro. Só fica sem a marca se é simples
+      e o cálculo lê o bloco como válido.
+    - Front matter que nunca fecha: não dá para saber onde o bloco acabaria, então tudo sai,
+      da primeira linha suspeita em diante, com a marca.
+    """
+    lines = split_lines(text)
+    end = front_matter_end(lines)
+    if not end:
+        first = next((index for index, line in enumerate(lines) if _suspicious(line, restriction)),
+                     None) if may_open_block(text) else None
+        if first is None:
+            return text, None
+        return "".join(lines[:first]) + "\n" + LEFT_OUT, "cut"
+    header = lines[1:end - 1]
+    if not _has_block(header, restriction):
+        return text, None
+    body = "".join(lines[end:]).lstrip("\r\n")
+    try:
+        if _is_simple(header) and parse_cycle_block(text):
+            return body, None
+    except BlockError:
+        pass
+    return LEFT_OUT + "\n" + body, "malformed"
 
 
 def strip_cycle_block(text: str) -> str:
-    """Remove o front matter inteiro quando ele tem qualquer chave do ciclo, válida ou não.
-
-    Falha fechado: uma chave `rotina` indentada, entre aspas ou com hífen também tira o
-    front matter. Sem delimitador de fim, as linhas que parecem chave do ciclo saem.
-    """
-    all_lines = text.splitlines(keepends=True)
-    lines, end = _front_matter_lines(text)
-    if lines is None:
-        if all_lines and all_lines[0].strip() == "---":
-            return "".join(_drop_cycle_lines(all_lines))
-        return text
-    if not any(_looks_like_cycle_key(line) for line in lines):
-        return text
-    return "".join(all_lines[end:]).lstrip("\r\n")
+    """Só o texto de `withhold_cycle_block`."""
+    return withhold_cycle_block(text)[0]
 
 
 class BlockError(ValueError):
@@ -190,17 +285,19 @@ def _routine_ids(key, raw, items):
 
 def parse_cycle_block(text: str) -> CycleBlock | None:
     """Bloco do ciclo da nota bruta; None se não houver chave do ciclo; BlockError se inválido."""
-    lines, _end = _front_matter_lines(text)
-    if lines is None:
-        all_lines = text.splitlines()
-        if all_lines and all_lines[0].strip() == "---" and any(
-                _looks_like_cycle_key(line) for line in all_lines):
-            raise BlockError("front matter with cycle keys is not closed with ---")
+    lines = split_lines(text)
+    end = front_matter_end(lines)
+    if not end:
+        if may_open_block(text) and any(map(_suspicious, lines)):
+            raise BlockError("front matter with cycle keys is not opened and closed with ---")
         return None
+    lines = lines[1:end - 1]
     loose = [line for line in lines if _looks_like_cycle_key(line)]
     if not loose:
+        if _has_block(lines):
+            raise BlockError("cycle key names outside a key_name: value line")
         return None
-    bad = sorted({_loose_key(line) for line in loose if not _strict_cycle_line(line)})
+    bad = sorted({_shown_key(line) for line in loose if not _strict_cycle_line(line)})
     if bad:
         raise BlockError("cycle keys must start the line, unquoted, as key_name: value: "
                          + ", ".join(bad))
@@ -208,7 +305,7 @@ def parse_cycle_block(text: str) -> CycleBlock | None:
     fields = {}
     for key, raw, items, _span in entries:
         if key in fields:
-            raise BlockError(f"{key} appears more than once")
+            raise BlockError(f"{_shown_key(key)} appears more than once")
         fields[key] = (raw, items)
     missing = [key for key in REQUIRED_KEYS if key not in fields]
     if missing:
@@ -244,8 +341,8 @@ def parse_cycle_block(text: str) -> CycleBlock | None:
                 keys = sorted((ROUTINE_PREFIX + owner, key))
                 raise BlockError(f"{keys[0]} and {keys[1]} share the same routine id")
             routines[routine_id] = label
-    extra_keys = [key for key in fields if key.startswith(ROUTINE_PREFIX)
-                  and key[len(ROUTINE_PREFIX):] not in labels]
+    extra_keys = {_shown_key(key) for key in fields if key.startswith(ROUTINE_PREFIX)
+                  and key[len(ROUTINE_PREFIX):] not in labels}
     if extra_keys:
         raise BlockError("routine keys without a queue entry: " + ", ".join(sorted(extra_keys)))
     return CycleBlock(start, planned, alternating, extras, counts_with, routines)

@@ -315,7 +315,8 @@ def constraints_warning(unavailable, count, reference):
     if unavailable:
         items = "; ".join(f"{entry['uri']} ({entry['reason']})" for entry in unavailable)
         parts.append("This result is incomplete. These restriction or current-cycle notes, or "
-                     f"folders that may hold them, could not be read, or may be cut: {items}.")
+                     "folders that may hold them, could not be read, or may be cut or malformed: "
+                     f"{items}.")
     if reference is not None:
         parts.append(f"Fewer restriction notes were read now ({count}) than before ({reference}): "
                      "a restriction may be missing. If the owner removed the note on purpose, this "
@@ -574,8 +575,8 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
         "error restrictions_unavailable means that no restriction could be read, not that there "
         "is none: do not prescribe, tell the owner, and do not use the snapshot in the server "
         "instructions instead. `unavailable` lists the notes that could not be read, or that were "
-        "read and may be cut, and why (empty when all were read whole). When `warning` is "
-        "present, notes are missing or may be cut, or there are "
+        "read and may be cut or malformed, and why (empty when all were read whole). When "
+        "`warning` is present, notes are missing or may be cut or malformed, or there are "
         "fewer restrictions than before: confirm with the owner before prescribing. Read-only."))
     def training_constraints() -> dict[str, Any]:  # `dict` puro não gera conteúdo estruturado
         read, reference = watch.read()

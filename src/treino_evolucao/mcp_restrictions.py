@@ -26,7 +26,11 @@ REASONS = {
     "not_utf8": "not_utf8: the text is not UTF-8",
     "empty": "empty: no text besides front matter and headings",
     "incomplete": "incomplete: the front matter never closes, so the file may be cut; the text "
-                  "that was read is served",
+                  "that was read is served, except a part that the note marks as left out",
+    "malformed": "malformed: the front matter with the cycle block is malformed and was left out, "
+                 "as the note marks; the text after it is served",
+    "withheld": "withheld: the front matter is cut or malformed and may hold routine ids, and no "
+                "other text is left to serve",
     "not_found": "not_found: it was listed but was gone when it was read",
     "outside_vault": "outside_vault: a link to a place that is not served",
     "bad_name": "bad_name: the file name is not UTF-8, so the note cannot be served",
@@ -77,8 +81,8 @@ class Constraints:
     def complete(self):
         """False quando pode haver uma restrição que não foi lida, ou não inteira.
 
-        Nota vazia é nota ausente. A incompleta conta em `count`, mas não vale como aberta: um
-        arquivo cortado sugere envio em andamento.
+        Nota vazia é nota ausente. A incompleta e a malformada contam em `count`, mas não valem
+        como abertas: um arquivo cortado sugere envio em andamento.
         """
         return all(item.role == "current_cycle" or item.code == "empty"
                    for item in self.unavailable)
@@ -116,7 +120,7 @@ def cycle_missing(unavailable):
 def read_constraints(root):
     """Relê o cofre. Uma nota que falha entra em `unavailable` e não derruba as outras.
 
-    A incompleta é servida e também entra em `unavailable`.
+    A incompleta e a de bloco malformado são servidas e também entram em `unavailable`.
     """
     missed = []
     result = Constraints(notes=mcp_notes.allowed_notes(root, missed))
@@ -133,6 +137,8 @@ def read_constraints(root):
             code = "not_found"
         except UnicodeDecodeError:
             code = "not_utf8"
+        except mcp_notes.WithheldNoteError:
+            code = "withheld"
         except mcp_notes.EmptyNoteError:
             code = "empty"
         except OSError:
