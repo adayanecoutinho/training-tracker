@@ -136,15 +136,16 @@ starting.
    below it, but has text among its properties, gets the same treatment: the closing `---`
    may be one from the body. Text there is a line that is not a property, a comment, blank or
    indented, or a list item that is not right below its key or another item. With only
-   properties and headings, the note is still `empty`. The name of a property, in quotes or not, has only
-   letters, numbers, spaces, `_`, `.`, `/` and `-`. A key with anything else, such as a
-   parenthesis, a comma or an apostrophe, counts as text: a note with such a
-   property and no body is `incomplete`, with the warning, and not `empty`. A line that starts with
-   `#` inside the front matter is a comment there, even if it was a heading or a tag of
-   the body, so it does not count as text. An indented `---` is part of a value and
-   does not close the front matter. An incomplete note counts as read in item 7, but not as
-   opened: a cut file suggests a transfer in progress. The computed cycle state does not
-   change ([0010](0010-computed-cycle-state.md)).
+   properties and headings, the note is still `empty`. The name of a property, in quotes or
+   not, starts with a letter, a number or `_`, and has only letters, numbers, spaces, `_`,
+   `.`, `/` and `-`. A key with anything else, such as a parenthesis, a comma or an
+   apostrophe, counts as text, and so does `.x: 1`: a note with such a property and no body
+   is `incomplete`, with the warning, and not `empty`. A line that starts with `#` inside
+   the front matter is a comment there, even if it was a heading or a tag of the body, so it
+   does not count as text. An indented `---` is part of a value and does not close the front
+   matter. An incomplete note counts as read in item 7, but not as opened: a cut file
+   suggests a transfer in progress. The computed cycle state does not change
+   ([0010](0010-computed-cycle-state.md)).
 6. **A failure of the current-cycle note alone is not an error.** It appears in
    `unavailable`.
 7. **Fewer restrictions than before is a warning**, with the same request to
@@ -217,6 +218,12 @@ a cut note could still count as read whole, with no warning.
   loss: a single line of text right above a `---`, with no blank line between them, and
   text between a forgotten `---` and a later `---` when every line looks like a property
   (`Max RPE: 8`), is indented, or is a list right below a key with no value.
+- A note that has only a property with an unusual name, such as `peso (kg): 60`, and is the
+  only restriction: since 2026-12-30, the answer is a success with the `warning`, where it
+  was the error `restrictions_unavailable`, and no rule is served. The warning tells the model to stop and
+  ask which restrictions apply. It stays this way because, if more names counted as
+  properties, a text such as `Evitar (sempre): stiff` would make the note count as empty,
+  and it would not be served.
 - Text between a forgotten `---` and a later `---`, with more text below, is served with no
   warning: the note looks whole, and nothing is removed from it
   ([0010](0010-computed-cycle-state.md), revision of 2026-12-30).

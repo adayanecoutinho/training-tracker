@@ -146,6 +146,17 @@ class McpServerTests(unittest.TestCase):
         for phrase in ("not served", "archived cycles are unavailable", "use only numbers"):
             self.assertNotIn(phrase, instructions)
 
+    def test_instructions_say_first_that_the_cycle_is_an_estimate(self):
+        with patch.dict(os.environ, {"TREINO_NOTES_DIR": str(NOTES)}):
+            instructions = mcp_server.build_server(connect=FakeConn).instructions
+        self.assertIn(
+            "use the computed cycle_state (also returned inside training_constraints). "
+            "When the status of cycle_state is not ok, the next routine and the mesocycle week could "
+            "not be computed. Then, in every answer that gives one of them or plans a session, say "
+            "that first, and say that the next routine and the week you give are your own "
+            "estimate, before you name them. "
+            "Precedence, highest first: ", instructions)
+
     def test_tool_descriptions_carry_data_facts(self):
         async def run():
             async with Client(self.server()) as client:
@@ -740,6 +751,21 @@ class LiveConstraintsTests(LiveConstraintsCase):
                     self.assert_incomplete(server, f"---\n{lines}\n---\n".replace("\n", newline))
                     self.assert_incomplete(server, f"---\n{lines}\n---\n\n# Teto\n"
                                            .replace("\n", newline))
+
+    def test_only_restriction_with_an_unusual_property_name_is_a_warning(self):
+        """Sucesso com aviso, e não erro: a linha pode ser uma regra, e é servida (ADR 0009)."""
+        server = self.start()
+        (self.root / "rules/restricoes.md").unlink()
+        for line in ("peso (kg): 60", "Evitar (sempre): stiff", "a, b: 1", "d'agua: 1", ".x: 1"):
+            with self.subTest(line):
+                self.note("rules/teto-rpe.md", f"---\n{line}\n---\n")
+                payload = self.constraints(server)
+                self.assertEqual(self.names(payload), ["teto-rpe.md"])
+                self.assert_missing(payload, "rules/teto-rpe.md", "incomplete")
+                self.assertIn("ask the owner which restrictions apply", payload["warning"])
+                self.assertTrue(self.served(payload).endswith(f"\n\n---\n{line}\n---\n"))
+        self.note("rules/teto-rpe.md", "---\npeso: 60\n---\n")
+        self.assert_error(server)
 
     def test_front_matter_with_only_properties_is_still_empty(self):
         server = self.start()

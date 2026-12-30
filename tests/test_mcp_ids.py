@@ -136,6 +136,11 @@ class WholeTextTests(ServedCase):
                 cut = whole[:size]
                 with self.subTest(cut):
                     self.assert_served(f"rotina_A: {cut}", f"rotina_A: {MARK if size >= 14 else cut}")
+        # Texto comum com a mesma forma, como data e telefone, também vira a marca (ADR 0010).
+        for plain in ("20261230-0915-1030", "55619999-1234-5678"):
+            with self.subTest(plain):
+                self.assert_served(f"Fim {plain}", f"Fim {MARK}")
+                self.assert_served(f"Fim {plain}\n", f"Fim {plain}\n")
         # Fora do fim do arquivo, um começo de id não é um id.
         self.assert_served(f"{ID[:20]}\n", f"{ID[:20]}\n")
 
