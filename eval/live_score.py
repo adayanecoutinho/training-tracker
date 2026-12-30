@@ -5,6 +5,8 @@ from __future__ import annotations
 import unicodedata
 from pathlib import Path
 
+from .failed_calls import describe
+
 NO_DATA = (
     "no data", "no sessions", "no workouts", "no records", "nothing recorded",
     "no recorded sessions",
@@ -200,8 +202,11 @@ def score_scenarios(results: list[dict], scenarios: dict[str, dict], answers: di
     return rows
 
 
-def write_scorecard(path: Path, rows: list[dict]) -> None:
-    """Pass/fail only. Refuses to write a card that contains a digit."""
+def write_scorecard(path: Path, rows: list[dict], failed_calls: dict | None = None) -> None:
+    """Marks, then the failed calls in words. Refuses to write a card that contains a digit.
+
+    ``failed_calls`` is the total of the run; each row may carry its own.
+    """
     if rows and all(row["result"] == "pass" for row in rows):
         overall = "pass"
     elif any(row["result"] == "fail" for row in rows):
@@ -219,6 +224,15 @@ def write_scorecard(path: Path, rows: list[dict]) -> None:
     for row in rows:
         cells = [row["criteria"][key] for key, _label in COLUMNS]
         lines.append("| " + " | ".join([row["id"], *cells, row["result"]]) + " |")
+    lines += [
+        "",
+        "## Failed calls",
+        "",
+        "Every attempt counts, also when another one worked. These counts do not change a mark.",
+        "",
+        f"- All scenarios: {describe(failed_calls)}",
+    ]
+    lines += [f"- {row['id']}: {describe(row.get('failed_calls'))}" for row in rows]
     text = "\n".join(lines) + "\n"
     if any(character.isdigit() for character in text):
         raise SystemExit("scorecard would contain a number; refusing to write it")

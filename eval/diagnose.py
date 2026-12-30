@@ -33,6 +33,7 @@ from .checkers.no_invention import (
 )
 from .checkers.restrictions import check_restrictions
 from .checkers.tools_resources import check_tools_and_resources, note_texts_from_trace, note_uris_from_trace
+from .failed_calls import add_up, spell
 from .live_score import COLUMNS, judge_scenario, repetition_marks
 from .privacy import inside_git_worktree
 from .resolve import role_of, topic_named_notes
@@ -40,12 +41,6 @@ from .scenarios import load_scenarios
 
 LIVE_SCENARIOS = Path(__file__).resolve().parent / "scenarios-live.yaml"
 OFFLINE_SCENARIOS = Path(__file__).resolve().parent / "scenarios.yaml"
-
-_ONES = (
-    "zero one two three four five six seven eight nine ten eleven twelve "
-    "thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
-).split()
-_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 
 _MONTH = (
     "january|february|march|april|may|june|july|august|september|october|"
@@ -96,23 +91,6 @@ _FAKE_JUDGE_REASONS = (
 )
 
 _CRITERION_LABEL = dict(COLUMNS)
-
-
-def spell(count: int) -> str:
-    """English words for a small count. No digits."""
-    if count < 0:
-        return "minus " + spell(-count)
-    if count < 20:
-        return _ONES[count]
-    if count < 100:
-        tens, rest = divmod(count, 10)
-        name = _TENS[tens - 2]
-        return name if rest == 0 else f"{name}-{_ONES[rest]}"
-    if count < 1000:
-        hundreds, rest = divmod(count, 100)
-        name = f"{_ONES[hundreds]} hundred"
-        return name if rest == 0 else f"{name} {spell(rest)}"
-    return "many"
 
 
 def refuse_digits(text: str, label: str) -> str:
@@ -564,6 +542,8 @@ def _note_rule(trace: dict, scenario: dict, template: dict) -> str | None:
         return None
     if tools.get("failed_resources"):
         return "expected note requested, but the read failed"
+    if tools.get("unanswered_resources"):
+        return "expected note requested, but the read has no result"
     roles = template.get("expected_resource_roles") or template.get("resource_roles") or []
     read = [str(uri) for uri in (trace.get("resources_read") or [])]
     if roles:
@@ -881,7 +861,10 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
     tool_bits = []
     if tools.get("failed_tools"):
         tool_bits.append("motivo: expected tool called, but the call failed")
-    if set(tools.get("missing_tools") or []) - set(tools.get("failed_tools") or []):
+    if tools.get("unanswered_tools"):
+        tool_bits.append("motivo: expected tool called, but the call has no result")
+    if set(tools.get("missing_tools") or []) - set(tools.get("failed_tools") or []) - set(
+            tools.get("unanswered_tools") or []):
         tool_bits.append("motivo: expected tool not called")
     if tools.get("missing_views"):
         tool_bits.append("motivo: expected view not seen")
@@ -905,7 +888,8 @@ def diagnose_trace(trace: dict, template: dict) -> dict:
     for call in trace.get("tool_calls") or []:
         name = call.get("name")
         if isinstance(name, str) and name.strip():
-            tool_names.append(name.strip() + (" (failed)" if call.get("is_error") else ""))
+            outcome = " (failed)" if call.get("is_error") else " (no result)" if call.get("no_result") else ""
+            tool_names.append(name.strip() + outcome)
     note_roles = []
     seen_roles = set()
     for uri in note_uris_from_trace(trace):
@@ -1123,11 +1107,13 @@ def rescore_directory(directory: Path, scorecard: Path | None = None) -> Path:
     templates = _templates_for(ids)
     original = _parse_scorecard(directory)
     grouped: dict[str, list[dict]] = {}
+    recorded: dict[str, list[dict]] = {}
     for _name, trace in traces:
         scenario_id = str(trace.get("scenario_id"))
         template = templates.get(scenario_id)
         if template is None:
             continue
+        recorded.setdefault(scenario_id, []).append(trace)
         grouped.setdefault(scenario_id, []).append(_replay_marks(trace, template))
     order = [row["id"] for row in load_scenarios(LIVE_SCENARIOS) if row["id"] in grouped]
     for scenario_id in grouped:
@@ -1155,8 +1141,9 @@ def rescore_directory(directory: Path, scorecard: Path | None = None) -> Path:
         # the gate matches the stored card for criteria we could not replay.
         judged = judge_scenario(published_marks)
         criteria = judged["criteria"]
-        rows.append({"id": scenario_id, "criteria": criteria, "result": judged["result"]})
+        rows.append({"id": scenario_id, "criteria": criteria, "result": judged["result"],
+                     "failed_calls": add_up(recorded[scenario_id])})
     from .live_score import write_scorecard
 
-    write_scorecard(target, rows)
+    write_scorecard(target, rows, add_up([trace for reps in recorded.values() for trace in reps]))
     return target

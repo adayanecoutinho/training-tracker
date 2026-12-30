@@ -425,3 +425,20 @@ def test_diagnose_says_that_the_call_or_the_read_failed(tmp_path):
     assert "motivo: expected note requested, but the read failed" in text
     assert "fictional error text" not in text
     assert uri not in text
+
+
+def test_diagnose_says_that_the_call_or_the_read_has_no_result(tmp_path):
+    uri = "notes://methodology/regras/progressao.md"
+    folder = tmp_path / TRACE_DIR_NAME
+    flags = {"is_error": False, "no_result": True}
+    _write(folder, "last_complete_week_volume_rep1.json", _trace(
+        "last_complete_week_volume", "No figures.", tool_calls=[
+            {"name": "training_session_summary", "arguments": {}, "views": [], "result": {}, **flags}]))
+    _write(folder, "progression_rule_rep1.json", _trace(
+        "progression_rule", "No figures.", resources_failed=[], resource_reads=[{"uri": uri, **flags}]))
+    text = diagnose_directory(folder)
+    assert "motivo: expected tool called, but the call has no result" in text
+    assert "expected tool not called" not in text
+    assert "motivo: expected note requested, but the read has no result" in text
+    assert "failed" not in text
+    assert uri not in text
