@@ -17,7 +17,7 @@ MARK = "[hidden id]"
 ID = "f1c71c1a-0b2d-4e5f-8a9b-0123456789ab"
 OTHER = "a9719a00-1111-4222-8333-abcdefabcdef"
 COMPACT = ID.replace("-", "")
-DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d"
+DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2043\u2212\ufe58\ufe63\uff0d"
 FORMS = {"hífens": ID, "maiúsculas": ID.upper(), "sem hífens": COMPACT,
          "sem hífens, maiúsculas": COMPACT.upper(),
          **{f"traço U+{ord(dash):04X}": ID.replace("-", dash) for dash in DASHES},

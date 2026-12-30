@@ -88,8 +88,10 @@ cycle from [0010](0010-computed-cycle-state.md). It is the only part of the tool
 that reads the database. Any failure of that computation returns `status:
 unavailable` in that field, and the restrictions and the notes are still served.
 The front matter that holds the cycle block is removed before the note is served
-or embedded, so the routine ids do not reach the instructions. The computed state is not embedded, because it would
-go stale after each workout.
+or embedded, so the routine ids do not reach the instructions. *Superseded by the
+revision of 2026-12-30 of [0010](0010-computed-cycle-state.md): the note is served and
+embedded whole, and only the ids are hidden.* The computed state is not embedded,
+because it would go stale after each workout.
 
 ## Revision 2026-12-09 (ADR 0011)
 
@@ -134,7 +136,12 @@ starting.
    below it, but has text among its properties, gets the same treatment: the closing `---`
    may be one from the body. Text there is a line that is not a property, a comment, blank or
    indented, or a list item that is not right below its key or another item. With only
-   properties and headings, the note is still `empty`. An indented `---` is part of a value and
+   properties and headings, the note is still `empty`. The name of a property, in quotes or not, has only
+   letters, numbers, spaces, `_`, `.`, `/` and `-`. A key with anything else, such as a
+   parenthesis, a comma or an apostrophe, counts as text: a note with such a
+   property and no body is `incomplete`, with the warning, and not `empty`. A line that starts with
+   `#` inside the front matter is a comment there, even if it was a heading or a tag of
+   the body, so it does not count as text. An indented `---` is part of a value and
    does not close the front matter. An incomplete note counts as read in item 7, but not as
    opened: a cut file suggests a transfer in progress. The computed cycle state does not
    change ([0010](0010-computed-cycle-state.md)).

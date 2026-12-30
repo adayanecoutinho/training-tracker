@@ -498,7 +498,10 @@ class CycleTests(unittest.TestCase):
         self.assertIn('segunda, 02/03: força, ficha A, Corrida</span><b class="lt" '
                       'aria-hidden="true">A</b>', cal)
         self.assertIn("quinta, 19/03: força, ficha C", cal)
-        self.assertNotIn("rotina-", page)
+        ids = re.findall(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", CYCLE_NOTE)
+        self.assertEqual(len(ids), 5)  # A, C e D com um id, B com dois
+        for routine_id in ids:
+            self.assertNotIn(routine_id, page)
 
     def test_cycle_section_from_the_computed_state(self):
         _, page = self.page()

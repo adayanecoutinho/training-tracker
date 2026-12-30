@@ -95,7 +95,9 @@ The cycle block is stripped from every served note, not only the current-cycle o
 - A UUID that is not a routine id, or any code of 32 hexadecimal characters, such as the one in some page links, also becomes the mark. The rest of the line stays.
 - An id split by a space, a line break or an invisible character is not recognized.
 - At the end of the file, a piece shorter than two groups and a hyphen is shown. It does not identify the routine. So is a cut id written with no hyphens.
-- A code that does not have the form of a UUID is shown. It matches no Hevy routine.
+- An id cut at the end of the file and followed by a line break, a space or a period is shown, almost whole. Text appended to a record that ends in a cut id also makes that id appear. This is true of the notes and of the dashboard.
+- Plain text with the form of the start of a UUID, such as `20261230-0915-1030`, becomes the mark when it is the end of the file.
+- A code in any other form is shown, even when a person can still tell the routine from it. An id written with `_` in place of the hyphens is shown in the text of the note. Only the error of an invalid block does not show it.
 - An id in a file name is shown in the address of the note.
 - If the agent deletes, translates or rewrites the mark in its plan instead of copying it, the id is lost with no refusal. The previous version stays in the history ([0013](0013-agent-writes-notes-in-its-own-folder.md)).
 

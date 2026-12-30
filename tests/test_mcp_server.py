@@ -1125,6 +1125,26 @@ class HiddenIdOutputTests(LiveConstraintsCase):
                 piece = instructions.split("Ficha ")[1].split("\n")[0]
                 self.assertTrue(f"{self.MARK} ficticia.".startswith(piece), piece)
 
+    def test_instructions_hide_the_ids_before_the_cut(self):
+        # A marca é mais curta que o id: cortar a nota antes da troca perderia texto que cabe.
+        limit = mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT
+        line = "Ficha {} ficticia.\n"
+        for name, count, fits in (("cabe só com a marca", 100, True), ("não cabe", 300, False)):
+            with self.subTest(name):
+                self.note("rules/restricoes.md", line.format(self.ID) * count)
+                self.assertGreater(len(line.format(self.ID)) * count, limit)
+                expected = line.format(self.MARK) * count
+                self.assertEqual(len(expected) < limit, fits)
+                text = mcp_server._constraints_text(mcp_notes.allowed_notes(), self.root)
+                self.assertIn(text, self.start().instructions)
+                start = text.index("Ficha ")
+                if fits:
+                    self.assertTrue(text[start:].startswith(expected), text[start:][-60:])
+                    self.assertNotIn(mcp_server.CONSTRAINTS_TRUNCATION_MARKER, text)
+                else:
+                    self.assertEqual(text, text[:start] + expected[:limit - start].rstrip()
+                                     + mcp_server.CONSTRAINTS_TRUNCATION_MARKER)
+
     def test_error_of_the_block_never_shows_an_id(self):
         deformed = self.ID.replace("-", "_")
         for line in (f"rotina_B {self.ID}: x", f"- rotina-{self.ID}: x", f"rotina_{deformed}: x",
