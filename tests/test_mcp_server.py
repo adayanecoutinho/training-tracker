@@ -454,6 +454,23 @@ class LiveConstraintsCase(unittest.TestCase):
         self.assertIn("Confirm the restrictions with the owner before prescribing",
                       payload["warning"])
 
+    def outputs(self, server):
+        """{saída: texto} de tudo que leva texto de nota ao cliente, com um servidor novo no fim."""
+        async def run():
+            async with Client(server) as client:
+                constraints = (await client.call_tool("training_constraints", {})).content[0].text
+                state = (await client.call_tool("cycle_state", {})).content[0].text
+                resources = {str(item.uri).split("methodology/")[1]:
+                             (await client.read_resource(item.uri)).contents[0].text
+                             for item in (await client.list_resources()).resources}
+            async with Client(self.start()) as client:
+                return json.loads(constraints), state, resources, client.instructions
+        payload, state, resources, instructions = call(run)
+        self.assertEqual(json.loads(state), payload["cycle_state"])
+        return {"payload": payload, "restrictions": payload["restrictions"],
+                "current_cycle": payload["current_cycle"], "living_plan": payload["living_plan"],
+                "state": payload["cycle_state"], "resources": resources, "instructions": instructions}
+
     def assert_fewer(self, server, now, before):
         warning = self.constraints(server).get("warning", "")
         self.assertIn(f"Fewer restriction notes were read now ({now}) than before ({before})",
@@ -579,7 +596,7 @@ class LiveConstraintsTests(LiveConstraintsCase):
         good = self.root / "rules/restricoes.md"
         rest = ("aliases:\n  - \ntags:\n- treino\nnota: |\n  um\n  ===\n  ---\n  dois\n\n# comentário\n"
                 "rpe max: 8\n---\n")
-        cuts = []
+        cuts, header_with_text = [], []
         for first in ("description: fictícia\n", "Restrições fictícias\n"):  # com e sem `chave:`
             for newline in ("\n", "\r\n"):
                 whole = ("---\n" + first + rest).replace("\n", newline).encode("utf-8")
@@ -592,7 +609,15 @@ class LiveConstraintsTests(LiveConstraintsCase):
                         code = "empty"  # nada depois do `---`, ou o bloco já fechou
                     else:
                         code = "incomplete"
+                    if size >= closing and not first.startswith("description:"):
+                        # Fechou, sem corpo, e a linha solta pode ser do texto (ADR 0009).
+                        code = "incomplete"
+                        header_with_text.append(cut)
                     cuts.append((cut, code))
+        # Só o cabeçalho já fechado: sem a quebra final, com ela e, em CRLF, com metade dela.
+        self.assertEqual(len(header_with_text), 2 + 3)
+        for cut in header_with_text:
+            self.assertRegex(cut, rb"\A---\r?\nRestri\xc3\xa7\xc3\xb5es [^:\n]*\n(?s:.*)\n---\r?\n?\Z")
 
         async def run():  # um cliente só: são centenas de cortes
             results = []
@@ -627,6 +652,26 @@ class LiveConstraintsTests(LiveConstraintsCase):
                      "\ufeff---\ndescription: x\n# Teto\nMax RPE 8.\n"):
             with self.subTest(text):
                 self.assert_incomplete(server, text)
+
+    def test_delimiters_with_trailing_spaces_never_warn(self):
+        server = self.start()
+        for text in ("--- \ntags: [a]\n---\nRegra.\n", "---\ntags: [a]\n---  \nRegra.\n",
+                     "---\t\r\ntags: [a]\r\n--- \r\nRegra.\r\n",
+                     "\ufeff---\ntags: [a]\n---\nRegra.\n",
+                     "---\nRotina A: sem stiff\ntags: [a]\n---\nMax RPE 8\n"):
+            with self.subTest(text):
+                self.note("rules/teto-rpe.md", text)
+                payload = self.constraints(server)
+                self.assertNotIn("warning", payload)
+                self.assertEqual(payload["unavailable"], [])
+                self.assertTrue(self.served(payload).endswith("\n\n" + text.lstrip("\ufeff")))
+
+    def test_note_with_only_an_indented_underlined_title_is_not_read(self):
+        server = self.start()
+        for text in ("  Teto de RPE\n  ===\n", "   Teto de RPE\n---\n", "Teto\n   --\n"):
+            with self.subTest(text):
+                self.note("rules/teto-rpe.md", text)
+                self.assert_missing(self.constraints(server), "rules/teto-rpe.md", "empty")
 
     def test_note_that_arrives_whole_stops_warning_on_the_next_call(self):
         server = self.start()
@@ -670,17 +715,39 @@ class LiveConstraintsTests(LiveConstraintsCase):
     def test_incomplete_cycle_note_warns_and_keeps_the_computed_state(self):
         server = self.start()
         for text, status in (("---\ndescription: x\nCiclo ficticio.\n", "not_configured"),
-                             ("---\ndescription: x\nrotina_a: rot-ficticia\n", "invalid_block")):
+                             ("---\ndescription: x\nrotina_a: f1c71c1a-0000-4000-8000-00000000000a\n", "invalid_block")):
             with self.subTest(status):
                 self.note("current-cycle.md", text)
                 payload = self.constraints(server)
                 self.assert_missing(payload, "current-cycle.md", "incomplete")
                 self.assertEqual(self.names(payload), ["restricoes.md", "teto-rpe.md"])
                 self.assertIn("description: x", payload["current_cycle"][0]["text"])
-                self.assertNotIn("rot-ficticia", json.dumps(payload))
+                self.assertNotIn("f1c71c1a", json.dumps(payload))
                 self.assertEqual(payload["cycle_state"]["state"]["status"], status)
                 direct = json.loads(self.call(server, "cycle_state").content[0].text)
                 self.assertEqual(direct["state"]["status"], status)
+
+    def test_text_between_properties_and_a_later_delimiter_is_served_with_a_warning(self):
+        """Sem o `---` final, outro mais abaixo fecha o cabeçalho e a nota fica sem corpo."""
+        server = self.start()
+        for lines in ("tags: [a]\nSem stiff ficticio.", "tags: [a]\n- Sem stiff ficticio.",
+                      "tags:\n- a\n\n- Sem stiff ficticio.", "tags:\n\nSem stiff ficticio.",
+                      "tags:\n  - a\nSem barra, nunca: ficticio.", "1. Sem stiff ficticio.",
+                      "* Sem stiff ficticio.", "> Sem stiff ficticio.", "a: b\nMax RPE:8",
+                      "nota: |\n  um\n---- \n  dois\nSem stiff.", "- Sem stiff ficticio."):
+            for newline in ("\n", "\r\n"):
+                with self.subTest(lines, newline=newline):
+                    self.assert_incomplete(server, f"---\n{lines}\n---\n".replace("\n", newline))
+                    self.assert_incomplete(server, f"---\n{lines}\n---\n\n# Teto\n"
+                                           .replace("\n", newline))
+
+    def test_front_matter_with_only_properties_is_still_empty(self):
+        server = self.start()
+        for lines in ("rpe max: 8\ndescrição: x\n\"com aspas\": 1\n'outra' : 2", "tags:\n- a\n  b\n- c",
+                      "tags: # comentário\n- a", "tags:\n  - a\n# comentário\n\nvazia:\n...",
+                      "nota: |\n  Sem stiff\n\n  Sem barra\nurl: https://exemplo.test"):
+            with self.subTest(lines):
+                self.assert_not_read(server, f"---\n{lines}\n---\n# Teto\n", "empty")
 
     @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
                          "exige Linux e usuário sem privilégio")
@@ -814,7 +881,7 @@ class LiveConstraintsTests(LiveConstraintsCase):
 
     def test_cycle_state_reads_the_same_notes(self):
         server = self.start()
-        self.note("current-cycle.md", "---\nciclo_inicio: ontem\nrotina_A: id-ficticio\n---\nFase.\n")
+        self.note("current-cycle.md", "---\nciclo_inicio: ontem\nrotina_A: f1c71c1a-0000-4000-8000-00000000000a\n---\nFase.\n")
         for name in ("current-cycle.md", "ciclo-atual.md"):
             if name != "current-cycle.md":
                 self.rename("current-cycle.md", name)
@@ -953,6 +1020,146 @@ class LiveConstraintsTests(LiveConstraintsCase):
             names = call(run)
         self.assertEqual(sorted(names), ["current-cycle.md", "rules/restricao-nova.md",
                                          "rules/restricoes.md", "rules/teto-rpe.md"])
+
+
+class HiddenIdOutputTests(LiveConstraintsCase):
+    """Cada saída com texto de nota serve o texto inteiro, sem nenhum id (ADR 0010)."""
+
+    ID = "f1c71c1a-0b2d-4e5f-8a9b-0123456789ab"
+    MARK = "[hidden id]"
+    BLOCK = ("ciclo_inicio: 2026-11-02\nciclo_semanas: 6\nfila_alternada: [A]\nsemana_conta_com: [A]\n"
+             "rotina_A: {id}\n")
+    RULES = "- Sem stiff ficticio.\n- Sem barra ficticia.\n- Max RPE 7.\n"
+    CYCLE = "notes://methodology/current-cycle.md"
+
+    def assert_cycle_text(self, expected, block_used=True):
+        """A nota do ciclo sai com `expected` nas três saídas, e o bloco continua valendo."""
+        outputs = self.outputs(self.start())
+        for name, text in (("training_constraints", outputs["current_cycle"][0]["text"]),
+                           ("recurso", outputs["resources"]["current-cycle.md"]),
+                           ("instruções", outputs["instructions"])):
+            with self.subTest(name):
+                self.assertIn(expected.rstrip(), text)
+                self.assertNotIn("f1c7", text)
+        if block_used:  # o banco falso não abre: o bloco foi lido, e só faltam os treinos
+            self.assertEqual(outputs["state"]["rules"]["alternating"], ["A"])
+        return outputs
+
+    def test_text_between_the_block_and_a_later_delimiter_is_not_lost(self):
+        text = "---\n" + self.BLOCK + self.RULES + "\n# Fase\nBase.\n\n---\n\nFim.\n"
+        self.note("current-cycle.md", text.format(id=self.ID))
+        self.assert_cycle_text(text.format(id=self.MARK))
+
+    def test_note_that_ends_at_a_later_delimiter_is_not_empty(self):
+        for name, head in (("bloco", self.BLOCK), ("tags", "tags: [ficticia]\n")):
+            text = "---\n" + head + self.RULES + "---\n"
+            for relative in ("current-cycle.md", "rules/teto-rpe.md"):
+                with self.subTest(name, note=relative):
+                    path = self.note(relative, text.format(id=self.ID))
+                    payload = self.constraints(self.start())
+                    self.assert_missing(payload, relative, "incomplete")
+                    entries = payload["restrictions"] + payload["current_cycle"]
+                    served = {entry["uri"].split("methodology/")[1]: entry["text"] for entry in entries}
+                    self.assertTrue(served[relative].endswith("\n\n" + text.format(id=self.MARK)))
+                    path.write_bytes(b"Texto ficticio.")
+
+    def test_restriction_in_a_property_next_to_the_block_is_served(self):
+        text = "---\nrestricao: sem stiff\n" + self.BLOCK + "---\nFase.\n"
+        self.note("current-cycle.md", text.format(id=self.ID))
+        self.assert_cycle_text(text.format(id=self.MARK))
+
+    def test_cut_restriction_note_with_a_line_like_a_cycle_key_keeps_the_rule(self):
+        for line in ("Rotina A: sem stiff", "rotina_A: {id}\nSem stiff", "tags: [rotina_treino]\nSem stiff"):
+            with self.subTest(line):
+                text = f"---\n{line}\nMax RPE 7\n"
+                self.note("rules/teto-rpe.md", text.format(id=self.ID))
+                payload = self.constraints(self.start())
+                self.assert_missing(payload, "rules/teto-rpe.md", "incomplete")
+                self.assertTrue(payload["restrictions"][1]["text"]
+                                .endswith("\n\n" + text.format(id=self.MARK)))
+
+    def test_restriction_note_with_a_routine_property_hides_only_the_id(self):
+        for key in ("rotina", "Rotina-A", "rotina\\_A", "ficha"):
+            with self.subTest(key):
+                self.note("rules/teto-rpe.md", f"---\n{key}: {self.ID}\n---\nMax RPE 7.\n")
+                payload = self.constraints(self.start())
+                self.assertNotIn("warning", payload)
+                self.assertTrue(payload["restrictions"][1]["text"]
+                                .endswith(f"\n\n---\n{key}: {self.MARK}\n---\nMax RPE 7.\n"))
+
+    def test_no_output_has_an_id_in_any_form(self):
+        plan = f"{mcp_notes.agent_folder_name()}/Plano do ciclo.md"
+        relatives = {"restrictions": "rules/teto-rpe.md", "current_cycle": "current-cycle.md",
+                     "archive": "archive/ciclo atual.md", "living_plan": plan}
+        for form, value in {"hífens": self.ID, "maiúsculas": self.ID.upper(),
+                            "sem hífens": self.ID.replace("-", ""),
+                            "outro traço": self.ID.replace("-", "\u2013")}.items():
+            text = "---\n" + self.BLOCK + "---\nFicha {id}, *{id}*.\nFim: "
+            for relative in relatives.values():  # e um id cortado no fim do arquivo
+                self.note(relative, (text + self.ID[:20]).format(id=value))
+            outputs = self.outputs(self.start())
+            expected = (text + self.MARK).format(id=self.MARK)
+            served = {name: outputs[name][-1]["text"]
+                      for name in ("restrictions", "current_cycle", "living_plan")}
+            served |= {f"recurso {name}": outputs["resources"][quote(relative)]
+                       for name, relative in relatives.items()}
+            for name, output in served.items():
+                with self.subTest(form, output=name):
+                    self.assertTrue(output.endswith("\n\n" + expected), output)
+                    self.assertNotIn("f1c7", output.lower())
+            with self.subTest(form, output="instruções"):
+                self.assertEqual(outputs["instructions"].count(expected), 2)
+                self.assertNotIn("f1c7", outputs["instructions"].lower())
+            with self.subTest(form, output="tudo"):
+                self.assertNotIn("f1c7", json.dumps(outputs).lower())
+
+    def test_id_on_the_cut_of_the_instructions_leaves_no_piece(self):
+        self.note("rules/restricoes.md", f"Ficha {self.ID} ficticia.")
+        whole = mcp_server._constraints_text(mcp_notes.allowed_notes(), self.root)
+        start = whole.index("Ficha ") + len("Ficha ")
+        for limit in range(start + 1, start + len(self.ID)):
+            with self.subTest(limit - start), \
+                    patch.object(mcp_server, "INSTRUCTIONS_CONSTRAINTS_LIMIT", limit):
+                instructions = self.start().instructions
+                self.assertIn(mcp_server.CONSTRAINTS_TRUNCATION_MARKER, instructions)
+                piece = instructions.split("Ficha ")[1].split("\n")[0]
+                self.assertTrue(f"{self.MARK} ficticia.".startswith(piece), piece)
+
+    def test_instructions_hide_the_ids_before_the_cut(self):
+        # A marca é mais curta que o id: cortar a nota antes da troca perderia texto que cabe.
+        limit = mcp_server.INSTRUCTIONS_CONSTRAINTS_LIMIT
+        line = "Ficha {} ficticia.\n"
+        for name, count, fits in (("cabe só com a marca", 100, True), ("não cabe", 300, False)):
+            with self.subTest(name):
+                self.note("rules/restricoes.md", line.format(self.ID) * count)
+                self.assertGreater(len(line.format(self.ID)) * count, limit)
+                expected = line.format(self.MARK) * count
+                self.assertEqual(len(expected) < limit, fits)
+                text = mcp_server._constraints_text(mcp_notes.allowed_notes(), self.root)
+                self.assertIn(text, self.start().instructions)
+                start = text.index("Ficha ")
+                if fits:
+                    self.assertTrue(text[start:].startswith(expected), text[start:][-60:])
+                    self.assertNotIn(mcp_server.CONSTRAINTS_TRUNCATION_MARKER, text)
+                else:
+                    self.assertEqual(text, text[:start] + expected[:limit - start].rstrip()
+                                     + mcp_server.CONSTRAINTS_TRUNCATION_MARKER)
+
+    def test_error_of_the_block_never_shows_an_id(self):
+        deformed = self.ID.replace("-", "_")
+        for line in (f"rotina_B {self.ID}: x", f"- rotina-{self.ID}: x", f"rotina_{deformed}: x",
+                     f"rotina_{deformed.upper()}: x", f"rotina_{deformed}: x\nrotina_{deformed}: y",
+                     f"rotina_A: {self.ID}", f"rotina_{self.ID.replace('-', '')}: x"):
+            with self.subTest(line):
+                self.note("current-cycle.md",
+                          f"---\n{self.BLOCK}{line}\n---\nFase.\n".format(id=self.ID))
+                server = self.start()
+                for state in (self.constraints(server)["cycle_state"],
+                              json.loads(self.call(server, "cycle_state").content[0].text)):
+                    self.assertEqual(state["state"]["status"], "invalid_block")
+                    self.assertRegex(state["state"]["reason"], "on line [78]|rotina_A appears")
+                    for piece in ("f1c7", "0b2d", "0123456789ab"):
+                        self.assertNotIn(piece, state["state"]["reason"].lower())
 
 
 class RestrictionWatchTests(LiveConstraintsCase):

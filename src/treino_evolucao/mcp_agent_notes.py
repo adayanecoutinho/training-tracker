@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from . import mcp_cycle
+from .mcp_ids import HIDDEN_ID
 
 try:  # Linux no servidor; sem fcntl a escrita fica desligada.
     import fcntl
@@ -79,6 +80,10 @@ MESSAGES = {
                             "current-cycle note; remove the cycle keys from the front matter"),
     "front_matter_refused": ("front_matter_refused: the front matter must be a plain block "
                              "mapping of `key: value` lines and `- item` lists, closed by `---`"),
+    "hidden_id_refused": (f"hidden_id_refused: the text has `{HIDDEN_ID}`, the mark that replaces a "
+                          "routine id when a note is served; saving it would lose the id. Put the "
+                          "id back, read from the Hevy routines, or, to remove the mark, first "
+                          "tell the owner that the id will leave the note"),
     "unsafe_folder": ("unsafe_folder: the agent folder has a link or special file where a "
                       "folder or note belongs; ask the server owner to check it"),
     "unsupported_platform": "unsupported_platform: writing is off on this server",
@@ -217,6 +222,7 @@ class AgentFolder:
         category, parts = self.parse(path)
         data = _encode(content)
         check_content(data)
+        _refuse_hidden_id(content)
         with _Contained(self) as box:
             directory = box.directory(parts[:-1], create=False)
             old = box.read(directory, parts[-1]) if directory is not None else None
@@ -244,6 +250,7 @@ class AgentFolder:
         """
         category, parts = self.parse(path, append=True)
         addition = _encode(text)
+        _refuse_hidden_id(text)  # só o texto novo: um registro antigo pode já ter a marca
         with _Contained(self) as box:
             directory = box.directory(parts[:-1], create=True)
             old = box.read(directory, parts[-1]) or b""
@@ -413,6 +420,12 @@ def _encode(text):
     if len(data) > MAX_BYTES:
         raise AgentNoteError("too_large")
     return data
+
+
+def _refuse_hidden_id(text):
+    """A marca de um id escondido não pode virar conteúdo: o id sumiria da nota (ADR 0013)."""
+    if HIDDEN_ID in text:
+        raise AgentNoteError("hidden_id_refused")
 
 
 _FM_KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_ -]*:(?:[ \t]|$)")

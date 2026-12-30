@@ -575,7 +575,7 @@ def build_server(connect=None, notes=None, today=None, writable=False, notes_roo
         "routine to a routine letter with the block of the current-cycle note. Source: "
         f"{CYCLE_SOURCE}. Units: " + "; ".join(f"{k}: {v}" for k, v in CYCLE_UNITS.items())
         + ". `state.status` is ok, not_configured (no block in the note), invalid_block "
-        "(the reason names the key) or unavailable (the database or the note could not be "
+        "(the reason names the key or the line) or unavailable (the database or the note could not be "
         "read). The note is read at each call. Workouts without a mapped "
         "routine are counted in `unclassified_sessions`. The result carries "
         "`data_through`, the date of the most recent data in the view. No arguments."))

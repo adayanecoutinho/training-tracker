@@ -167,6 +167,14 @@ class ReadTests(Case):
         self.assertEqual(first["sets"][1], {"type": "normal", "weight_kg": 20,
                                             "rep_range": {"start": 8, "end": 10}})
 
+    def test_uppercase_routine_id_is_accepted_to_read_and_to_update(self):
+        routine_id = "F1C71C1A-0B2D-4E5F-8A9B-0123456789AB"
+        self.add_routine(routine_id=routine_id)
+        self.assertEqual(self.hevy.get_routine(routine_id)["routine_id"], routine_id)
+        result, _ = self.update(routine_id, proposal(rest=120))
+        self.assertEqual((result["result"], result["routine_id"]), ("updated", routine_id))
+        self.assertEqual(self.fake.writes(), [("PUT", f"/v1/routines/{routine_id}")])
+
     def test_templates_come_from_history_first_then_the_cached_catalog(self):
         found = self.hevy.find_templates("exercicio a")
         self.assertEqual([(item["template_id"], item["source"]) for item in found["templates"]],

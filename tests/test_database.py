@@ -163,7 +163,7 @@ class QuickStartDatabaseTests(unittest.TestCase):
             # Com um bloco fictício, a consulta do ciclo roda com o papel (WHERE e ORDER BY).
             block = painel.mcp_cycle.parse_cycle_block(
                 "---\nciclo_inicio: 2000-01-03\nciclo_semanas: 6\nfila_alternada: [A, B]\n"
-                "semana_conta_com: [A, B]\nrotina_A: id-ficticio-a\nrotina_B: id-ficticio-b\n---\n")
+                "semana_conta_com: [A, B]\nrotina_A: f1c71c1a-0000-4000-8000-00000000000a\nrotina_B: f1c71c1a-0000-4000-8000-00000000000b\n---\n")
             cycle = painel.collect_cycle(conn, {"status": "ok", "block": block}, last_day)
             self.assertEqual(cycle["status"], "ok")
             conn.execute("SET default_transaction_read_only = off")
@@ -215,8 +215,8 @@ class QuickStartDatabaseTests(unittest.TestCase):
         note.parent.mkdir(parents=True, exist_ok=True)
         start = (last_day - timedelta(days=21)).isoformat()
         note.write_text(f"---\nciclo_inicio: {start}\nciclo_semanas: 6\nfila_alternada: [A, B]\n"
-                        "semana_conta_com: [A, B]\nrotina_A: id-ficticio-a\n"
-                        "rotina_B: id-ficticio-b\n---\n", encoding="utf-8")
+                        "semana_conta_com: [A, B]\nrotina_A: f1c71c1a-0000-4000-8000-00000000000a\n"
+                        "rotina_B: f1c71c1a-0000-4000-8000-00000000000b\n---\n", encoding="utf-8")
         env = {**env, "TREINO_PAINEL_CYCLE_NOTE": str(note)}
         page = self.root / "data" / "painel" / "index.html"
         ok = subprocess.run([sys.executable, "-m", "treino_evolucao", *args],
