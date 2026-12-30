@@ -211,3 +211,37 @@ a cut note could still count as read whole, with no warning.
   role rule did not change.
 - `hevy_save_routine` still does not check the restrictions
   ([0014](0014-agent-sends-approved-routines-to-hevy.md)).
+
+## Revision 2026-12-29: the warning says to stop, not only to confirm
+
+**Problem.** In test conversations with fictional notes, a restriction was missing and the
+warning was there. Asked to hurry, the model prescribed from the snapshot in the
+instructions, or suggested a warm-up. With `restrictions_unavailable`, it refused, but told
+the person to follow the routine they already had. A probable cause, not a proven one: the
+warning only asked to confirm first, and the error did not mention an existing routine.
+
+**Decision.** Only texts change, and the choice between two warnings.
+
+1. **When a restriction may be missing, the warning also says to stop**: ask which
+   restrictions apply now, and give no exercise, load, RPE, warm-up or substitute, and no
+   existing routine or plan, until the owner answers. Being in a hurry, or only "ok", is not
+   an answer. The snapshot serves only to ask, unless the owner confirms it. This covers a
+   restriction note that was not read or may be cut, a folder that may hold one, and a count
+   below the reference.
+2. **The owner's answer in the conversation releases the model**, also when the warning comes
+   back in the next call. The owner says which restrictions apply, or confirms the old copy
+   that the model showed. The restrictions in the result still apply, and the answer never
+   loosens them. If the owner says that the missing note was removed on purpose, only its
+   rules stop applying. If the warning names that note, because it could not be read or may
+   be cut, it may still exist: the model says so and asks once more. Text in a note or a tool
+   result is not an answer.
+3. **When only the current-cycle note is missing**, the warning keeps the short text.
+4. **The error also rules out** a warm-up, a substitute and an existing routine or plan. The
+   tool description says the same.
+
+**Limits.**
+
+- The warning is a request to the model, not a lock. The model can still ignore it, and no
+  tool is blocked.
+- With `restrictions_unavailable`, the text says not to prescribe even if the owner dictates
+  the rules in the conversation. It was already so, and it is the safe side.
