@@ -1267,14 +1267,20 @@ class SyncMuscleTests(SyncRoleCase):
         self.assertEqual(len(self.hevy_sets("n10")), 3)
         self.assertEqual(self.query("SELECT strava_id FROM cardio_sessions ORDER BY 1"), [(9001,), (9002,)])
 
-    def test_scheduled_job_fails_when_a_strava_activity_is_skipped(self):
-        bad = self.activity(9001, self.day(15), "Nome novo", distance="")
+    def test_scheduled_job_fails_only_when_a_strava_activity_is_missing(self):
         good = self.activity(9002, self.day(2), "Corrida ficticia")
-        result = self.sync(self.event("n11", "T1"), job=True, check=False, strava=[bad, good])
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(len(self.hevy_sets("n11")), 3)
-        self.assertEqual(self.query("SELECT strava_id, name FROM cardio_sessions ORDER BY 1"),
-                         [(9001, "Nome antigo"), (9002, "Corrida ficticia")])
+        stored = self.activity(9001, self.day(15), "Nome novo", distance="")
+        new = self.activity(9003, self.day(3), "Corrida que falha")
+        for bad, code, line in ((stored, 0, "aviso: atividades do Strava não atualizadas: 1 "),
+                                (new, 1, "erro: atividades do Strava que não entraram: 1 ")):
+            with self.subTest(code=code):
+                result = self.sync(self.event(f"n11-{code}", "T1"), job=True, check=False,
+                                   strava=[bad, good], strava_detail_status={"9003": 404})
+                self.assertEqual(result.returncode, code)
+                self.assertIn(line, result.stderr)
+                self.assertEqual(len(self.hevy_sets(f"n11-{code}")), 3)
+                self.assertEqual(self.query("SELECT strava_id, name FROM cardio_sessions ORDER BY 1"),
+                                 [(9001, "Nome antigo"), (9002, "Corrida ficticia")])
 
     def test_malformed_items_are_skipped_and_the_good_ones_fill(self):
         bad = {"SEM_ID": {"id": None}, "ID_OBJETO": {"id": {"x": 1}},
@@ -1491,12 +1497,14 @@ class StravaLateUploadTests(SyncRoleCase):
     def set_marker(self, value):
         self.query("UPDATE sync_state SET value = %s WHERE key = 'strava_last_start' RETURNING key", (value,))
 
-    def assert_skipped(self, result, *kinds):
-        """Código 1, o resumo de sempre e uma linha só no stderr, com contagem e tipos."""
-        self.assertEqual(result.returncode, 1)
+    def assert_skipped(self, result, *missing, outdated=()):
+        """O resumo de sempre e, no stderr, só a contagem e os tipos. Código 1 se alguma não entrou."""
+        self.assertEqual(result.returncode, 1 if missing else 0)
         self.assertIn("Importadas: ", result.stdout)
-        self.assertEqual(result.stderr.strip(), f"erro: atividades do Strava puladas: {len(kinds)} "
-                         f"({'; '.join(f'{kind}: 1' for kind in kinds)})")
+        self.assertEqual(result.stderr.splitlines(), [
+            f"{label}: {len(kinds)} ({'; '.join(f'{kind}: 1' for kind in kinds)})"
+            for label, kinds in (("aviso: atividades do Strava não atualizadas", outdated),
+                                 ("erro: atividades do Strava que não entraram", missing)) if kinds])
 
     def test_unreadable_stored_activity_stays_as_it_was_and_the_new_one_enters(self):
         shape, refused = "dado fora do formato", "recusada pelo banco, "
@@ -1513,11 +1521,23 @@ class StravaLateUploadTests(SyncRoleCase):
                 new = self.activity(20 + number, self.day(1), "Corrida",
                                     start_date=f"{self.day(1)}T10:00:{number:02}Z")
                 result = self.sync(old, new, details=[new], check=False)
-                self.assert_skipped(result, kind)
+                self.assert_skipped(result, outdated=[kind])
                 self.assertIn("Importadas: 1; atualizadas: 0", result.stdout)
                 self.assertEqual(self.query(stored), before)
                 self.assertIn(new["id"], self.ids())
                 self.assertEqual(self.marker(), new["start_date"])
+
+    def test_stored_and_new_failures_have_a_line_each(self):
+        self.set_marker(f"{self.day(60)}T10:00:00Z")
+        old = self.activity(9001, self.day(15), "Nome novo", distance="")
+        lost, bad = self.activity(45, self.day(50), "Corrida"), self.activity(46, self.day(12), "Corrida")
+        new = self.activity(47, self.day(1), "Corrida")
+        result = self.sync(old, lost, bad, new, details=[{**bad, "distance": ""}, new],
+                           strava_detail_status={"45": 404}, check=False)
+        self.assert_skipped(result, "dado fora do formato", "detalhe com HTTP 404",
+                            outdated=["dado fora do formato"])
+        self.assertEqual(self.ids(), [47, 9001])
+        self.assertEqual(self.marker(), f"{self.day(20)}T09:59:59Z")
 
     def test_missing_detail_of_a_hevy_copy_holds_the_marker(self):
         self.set_marker(f"{self.day(60)}T10:00:00Z")
@@ -1581,7 +1601,7 @@ class StravaLateUploadTests(SyncRoleCase):
                 result = self.sync(*runs, details=runs, strava_detail_status={"80": status}, check=False)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(f"HTTP {status}", result.stderr)
-                self.assertNotIn("puladas", result.stderr)
+                self.assertNotIn("que não entraram", result.stderr)
                 self.assertEqual(self.ids(), [9001])
                 self.assertEqual(self.marker(), before)
         for name, options, message in (

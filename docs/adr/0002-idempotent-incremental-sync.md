@@ -15,7 +15,8 @@ The sync runs unattended on a schedule. It can be interrupted, re-run by hand or
 - Revised 2026-12-30: one Strava activity that cannot be read or saved is skipped and counted, and the others still enter.
   - **Failure of one activity:** its detail answers 404, its data does not have the expected shape, or the database refuses a value (data or integrity error). What was stored stays as it was.
   - **General failure:** 401, 403, 5xx, network, database connection or permission, and any error in a page of the list, including a 404 or an answer that is not a list. It stops the sync and the cursor does not move. A 429 waits and tries again, as before.
-  - **Output:** the sync goes to the end, saves the cursor, prints one line on stderr with the count and the kinds of failure, without any data of the activity, and exits with code 1.
+  - **Output:** the sync goes to the end and saves the cursor. Then stderr gets the count and the kinds of failure, without any data of the activity: one line that starts with `aviso:` for the stored activities, one that starts with `erro:` for the others.
+  - **Exit code:** 0 when only stored activities failed, because nothing is missing from the database, which keeps the old values. 1 when an activity that is not stored failed, or when the sync cannot tell, because something may be missing. This includes a Hevy copy whose detail answers 404.
   - **Cursor:** a failure in a stored activity does not hold it. A failure in one that is not stored holds it at 30 days minus one second after the start of that activity, so the next sync reads it again. This includes a Hevy copy, which is never stored. If the start cannot be read, or the sync cannot tell whether it is stored, the cursor does not move.
   - **Two syncs at once:** the write keeps the later of the new cursor and the one in the database. All cursors are in UTC with the same format, so they are compared as text, byte by byte.
 - Without a cursor, `sync.py` imports the local backup first.
@@ -28,7 +29,8 @@ The sync runs unattended on a schedule. It can be interrupted, re-run by hand or
 - **Fetch by an `updated_at` window.** Would miss deletions, which only the events endpoint reports.
 - **Import the whole catalogue in every sync.** Would overwrite muscles adjusted by hand and add exercises that were never used.
 - **Stop at the first bad activity.** Simple, but with the 30 days read again, one bad activity would block all new ones in every sync.
-- **Skip a bad activity and exit with success.** Nobody would know that it is missing.
+- **Always exit with success after a skip.** Nobody would know that a new activity is missing.
+- **Always exit with failure after a skip.** A stored activity with a bad value would keep the job in failure for weeks, with nothing missing, and would hide other failures.
 - **Hard delete.** Loses history; soft delete keeps it and the views filter it out.
 
 ## Consequences
@@ -44,7 +46,10 @@ The sync runs unattended on a schedule. It can be interrupted, re-run by hand or
 - An edit made in Strava enters by itself within the window. A field removed there, such as the heart rate, stays in the database. A stored activity that becomes a strength session in Strava stays as cardio, as before.
 - An activity deleted by hand from the database comes back in the next sync, if it is still in Strava and in the window.
 - Calories are the exception: the list does not have them, so an edit made in Strava does not enter and a value set by hand is not replaced.
-- A permanent failure makes every sync exit with code 1, while the other activities still enter. If the activity is not stored, the cursor stays held and the window grows: one more request for each 100 activities. It ends when the activity is fixed or deleted in Strava. If it was stored, it also ends when it leaves the window, and the database keeps the old values.
+- A permanent failure repeats in every sync, while the other activities still enter. It ends when the activity is fixed or deleted in Strava.
+  - **Not stored:** every sync exits with code 1, the cursor stays held and the window grows: one more request for each 100 activities.
+  - **Stored:** every sync warns and exits with code 0. It also ends when the activity leaves the window, and the database keeps the old values.
+- While an activity that is not stored fails in every sync, the job is already in failure. An alert that is sent only when the state changes gives no new notice for another failure of Hevy or Strava in that time.
 - With a cursor in the future, which never goes back, a new activity that keeps failing leaves the window 30 days after its start.
 - The list takes no extra request with up to 100 activities in the window. A Hevy copy recognized only by its description takes one request in each sync.
 - Analytics must always filter `deleted_at IS NULL` (the views do).

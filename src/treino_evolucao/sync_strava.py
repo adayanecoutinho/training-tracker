@@ -1,6 +1,7 @@
 """Cardio incremental, sem persistir mapas, coordenadas ou JSON bruto.
 
-Uma atividade que não dá para ler ou gravar é pulada e contada, e o sync sai com código 1.
+Uma atividade que não dá para ler ou gravar é pulada e contada. O sync sai com código 1 se
+alguma delas não está no banco; se todas já estavam, só avisa, porque nada falta.
 Falha geral (rede, token, banco, página da lista) para o sync, sem mover o marcador (ADR 0002).
 """
 import math
@@ -137,7 +138,7 @@ def sync_activity(client, activity):
 
 def main(argv=None):
     client = Client()
-    done, skipped = Counter(), Counter()
+    done, missing, outdated = Counter(), Counter(), Counter()
     with connect() as conn:
         row = conn.execute("SELECT value FROM sync_state WHERE key='strava_last_start'").fetchone()
     after = read_after(row[0] if row else None, time.time())
@@ -164,9 +165,10 @@ def main(argv=None):
             try:
                 done[sync_activity(client, activity)] += 1
             except Skipped as failure:
-                skipped[failure.kind] += 1
                 if failure.stored:
+                    outdated[failure.kind] += 1
                     continue
+                missing[failure.kind] += 1
                 if failure.stored is None or start is None:
                     stuck = True
                 else:
@@ -185,11 +187,12 @@ def main(argv=None):
         total = conn.execute('SELECT count(*) FROM cardio_sessions').fetchone()[0]
     print(f"Importadas: {done['nova']}; atualizadas: {done['atualizada']}; ignoradas por serem "
           f"cópias do Hevy: {done['copia']}; total no banco: {total}", flush=True)
-    if skipped:
-        kinds = '; '.join(f'{kind}: {count}' for kind, count in sorted(skipped.items()))
-        print(f'erro: atividades do Strava puladas: {skipped.total()} ({kinds})', file=sys.stderr)
-        return 1
-    return 0
+    for label, failures in (('aviso: atividades do Strava não atualizadas', outdated),
+                            ('erro: atividades do Strava que não entraram', missing)):
+        if failures:
+            kinds = '; '.join(f'{kind}: {count}' for kind, count in sorted(failures.items()))
+            print(f'{label}: {failures.total()} ({kinds})', file=sys.stderr)
+    return 1 if missing else 0
 
 
 if __name__ == '__main__':
