@@ -307,6 +307,15 @@ class ErrorMessageTests(unittest.TestCase):
                 self.assertEqual(self.reason(BLOCK.replace(old, new)),
                                  "cycle keys must start the line, unquoted, as key_name: value: " + names)
 
+    def test_label_with_the_start_of_an_id_is_shown(self):
+        # Aceito (ADR 0010): um rótulo vai até 8 letras ou números, e 8 não identificam a rotina.
+        self.assertTrue(IDS["A"].startswith("f1c71c1a-"))
+        for label, shown in (("f1c71c1a", "rotina_f1c71c1a"),
+                             ("f1c71c1a0", "unrecognized routine key on line 9")):
+            with self.subTest(label), self.assertRaises(mcp_cycle.BlockError) as raised:
+                mcp_cycle.parse_cycle_block(BLOCK.replace("rotina_B:", f"rotina_{label}: x\nrotina_B:"))
+            self.assertEqual(str(raised.exception), f"routine keys without a queue entry: {shown}")
+
     def test_id_in_the_value_never_shows(self):
         routine_id = IDS["A"]
         for old, new, message in (
