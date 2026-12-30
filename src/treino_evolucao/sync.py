@@ -1,12 +1,14 @@
 """Sincroniza eventos atualizados/removidos do Hevy; reexecução segura."""
 
+import sys
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import hevy
 from .db import connect
 from .env import ROOT
-from .import_hevy import import_backup, upsert_workout
+from .import_hevy import fill_muscles, import_backup, upsert_workout, without_muscle
 
 STATE_KEY = "hevy_events_since"
 
@@ -69,8 +71,49 @@ def sync():
     print(f"Sync: {len(events)} eventos ({updated} atualizados, {deleted} removidos)")
 
 
+def read_catalogue():
+    """Itens de todas as páginas do catálogo; ValueError se a resposta não tiver a forma dele.
+
+    Não usa hevy.paginate, que confia na forma. Os itens são conferidos em fill_muscles.
+    """
+    templates, page = [], 1
+    while True:
+        data = hevy.get("/v1/exercise_templates", page=page, pageSize=100)
+        items = data.get("exercise_templates") if isinstance(data, dict) else None
+        count = data.get("page_count", 1) if isinstance(data, dict) else None
+        if not isinstance(items, list) or type(count) not in (int, str):
+            raise ValueError("resposta sem forma de catálogo")
+        templates += items
+        if page >= int(count):
+            return templates
+        page += 1
+
+
+def sync_muscles():
+    """Completa pelo catálogo do Hevy os exercícios usados que estão sem músculo.
+
+    Roda depois de sync(), em outra conexão: os treinos e o cursor já estão gravados, e uma
+    falha do catálogo só avisa. A lista sai do banco, não dos eventos, então a próxima
+    rodada tenta de novo. Sem pendência, não consulta o catálogo.
+    """
+    with connect() as conn:
+        missing = without_muscle(conn)
+    if not missing:
+        return
+    try:
+        templates = read_catalogue()
+    except (OSError, HTTPException, ValueError) as error:  # rede, corpo cortado, forma
+        print(f"aviso: catálogo do Hevy indisponível ({type(error).__name__}); "
+              f"exercícios sem músculo: {len(missing)}", file=sys.stderr)
+        return
+    with connect() as conn:
+        filled = fill_muscles(conn, missing, templates)
+    print(f"Músculos do catálogo: {filled} exercícios preenchidos, {len(missing) - filled} seguem sem músculo")
+
+
 def main(argv=None):
     sync()
+    sync_muscles()
     return 0
 
 

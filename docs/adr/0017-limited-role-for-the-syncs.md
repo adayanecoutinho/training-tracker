@@ -40,5 +40,6 @@ The chat and the dashboard have their own read-only roles. The scheduled syncs a
 - **This is not protection against data loss.** The role can still delete every set and mark every workout as removed, because the sync needs both rights. The backup stays the protection.
 - The first load and the imports run with the admin role. A Hevy sync without `hevy_events_since` imports the local backup, and `treino import-hevy` does the same: with this role, both fail and write nothing when the backup has body measurements.
 - A sync that starts to use another table or column needs a new grant. `SyncRoleTests` in `tests/test_database.py` runs both syncs and the report with the role, so CI shows the missing right. It also compares what the role can do, rights from `PUBLIC` included, with the list above.
+- Since 2026-12-29 the Hevy sync also fills empty `primary_muscle`, `secondary_muscles` and `equipment` from the Hevy catalogue (0002). The grants above already cover it.
 - Writing a new workout or set with this role has not been seen in production yet: Hevy had no new event, so for now only the database tests cover it.
 - Like any role, `treino_sync` can change its own password and its own session settings, so the timeout is a guard against mistakes, not against an attacker.

@@ -211,7 +211,7 @@ flowchart TB
 
 Left out: the map of Hevy exercise templates, the sync cursors and the tables that are still little used (body measurements, daily check-ins and training blocks).
 
-1. **Hevy.** `dump.py` saves the full history to `data/raw/*.json`. `import_hevy.py` loads it in one transaction. Afterwards, `sync.py` reads `/v1/workouts/events` from the cursor in `sync_state` (`hevy_events_since`), applies `updated` events as upserts and `deleted` events as soft deletes (`deleted_at`), oldest first.
+1. **Hevy.** `dump.py` saves the full history to `data/raw/*.json`. `import_hevy.py` loads it in one transaction. Afterwards, `sync.py` reads `/v1/workouts/events` from the cursor in `sync_state` (`hevy_events_since`), applies `updated` events as upserts and `deleted` events as soft deletes (`deleted_at`), oldest first. Then, only if a used exercise with a Hevy template has no primary muscle, it reads the Hevy catalogue and fills what is empty; a catalogue failure is a warning, and the next sync tries again ([ADR 0002](docs/adr/0002-idempotent-incremental-sync.md)).
 2. **Strava.** `sync_strava.py` pages activities from the last stored start time (one second of overlap), skips strength sessions, because Hevy is their source, stores only summary fields (no maps, coordinates or location) and advances `strava_last_start` only after all pages succeed.
 3. **Obsidian.** `import_obsidian.py` parses the markdown log tables. On a date that already has a Hevy workout it only fills missing RIR and notes on matching sets; otherwise it creates an `obsidian` workout with a deterministic id.
 4. **Catalogue.** `apply_aliases.py` applies the reviewed CSV and merges exercises that share a canonical name, re-pointing their sets.
@@ -234,6 +234,7 @@ Left out: the map of Hevy exercise templates, the sync cursors and the tables th
 
 - for sample workouts, effective sets and tonnage from `v_session_summary` must equal the values recomputed from the raw JSON backup;
 - the whole `v_weekly_volume_by_muscle` must equal an independent aggregation of all sets in Python (week start, primary 1, distinct secondary 0.5);
+- it prints how many sets have no primary muscle, because the volume per muscle leaves them out without an error;
 - table counts are printed so two databases can be compared side by side.
 
 When the data moved between databases, per-table counts were compared and all matched.

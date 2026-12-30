@@ -62,6 +62,8 @@ def weekly_volume_check(conn):
         raise AssertionError(f"Divergências no volume semanal: {len(differences)}")
     print(f"Volume semanal conferido: {len(rows)} séries, "
           f"{len(actual)} combinações semana/músculo, iguais às da view")
+    # As visões somam só o que tem músculo: a série sem músculo some do volume sem erro.
+    print(f"Séries sem músculo principal: {sum(not primary for _, primary, _ in rows)} de {len(rows)}")
 
 
 def main(argv=None):
